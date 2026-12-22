@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-22
+
 This release corrects results. An audit against systems with known answers
 (`docs/audit/2026-12-koopman-audit.md`) found that several defaults and
 diagnostics gave misleading output. Numbers produced with 0.16 or earlier will
-change, usually for the better. `tests/known_answers/` now guards the fixes.
+change, usually for the better. `tests/known_answers/` now guards the fixes. Saved models
+still load (`FORMAT_VERSION` stays 1), but some should be trained again, as listed under
+Migration.
 
 ### Migration
 
@@ -1783,6 +1787,7 @@ claimed wall-time percentages.
 - Built-in benchmarks: synthetic diffusion, 2D grid, IEEE 118-bus, and METR-LA traffic loaders
 - Sphinx documentation, Jupyter tutorials, pytest suite with CI, and Apache-2.0 packaging for PyPI
 
+[0.17.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.16.0...0.17.0
 [0.16.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.15.0...0.16.0
 [0.15.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.14.0...0.15.0
 [0.14.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.13.0...0.14.0
