@@ -1,0 +1,1636 @@
+{
+  "schema": "pems07_benchmark_v1",
+  "status": "benchmark",
+  "protocol": {
+    "dataset": "PEMS07 flow, vehicles per 5 minutes",
+    "history_steps": 12,
+    "horizon_steps": 12,
+    "split": [
+      0.6,
+      0.2,
+      0.2
+    ],
+    "scaling": "channel z-score of observed training readings",
+    "masking": "targets equal to 0 are excluded",
+    "aggregation": "pooled over test windows, sensors, and observed targets",
+    "steps_total": 12096,
+    "steps_train_val_test": [
+      7257,
+      2419,
+      2420
+    ],
+    "test_windows": 799,
+    "num_sensors": 50,
+    "num_edges": 98,
+    "sensors": [
+      0,
+      2,
+      13,
+      39,
+      42,
+      73,
+      74,
+      84,
+      114,
+      116,
+      171,
+      178,
+      236,
+      247,
+      277,
+      285,
+      303,
+      308,
+      310,
+      318,
+      359,
+      365,
+      370,
+      385,
+      386,
+      400,
+      407,
+      419,
+      427,
+      465,
+      475,
+      488,
+      490,
+      496,
+      500,
+      502,
+      521,
+      525,
+      528,
+      537,
+      567,
+      605,
+      618,
+      662,
+      723,
+      730,
+      771,
+      772,
+      790,
+      831
+    ]
+  },
+  "settings": {
+    "num_nodes": 50,
+    "days": 42,
+    "graph": "mirrored",
+    "seeds": [
+      0
+    ],
+    "epochs": 40,
+    "patience": 8,
+    "batch_size": 16,
+    "windows_per_epoch": 512,
+    "hidden": 32,
+    "origin_stride": 3,
+    "weekly_mean": true,
+    "quick": false
+  },
+  "environment": {
+    "python": "3.12.7",
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "processor": "arm64",
+    "torch": "2.13.0",
+    "torch_geometric": "2.8.0.post1",
+    "numpy": "2.4.6",
+    "koopman_graph": "0.16.0",
+    "threads": 2,
+    "git_commit": "7a49e59bb499c8b99c50227d1d816c44e6e6d581",
+    "git_dirty": true,
+    "data_sha256": {
+      "PEMS07.npz": "a07887e610aa986276209bc9384d14ed7858fdcad1ded67f53dca19eb828600b",
+      "PEMS07_adj.csv": "1daec786a3ec7fe793db35d5822f19468e5c83c224845ffce5ae151bf7e4b20c"
+    }
+  },
+  "references": {
+    "hold_last": {
+      "15min": {
+        "mae": 38.54877554247804,
+        "rmse": 58.130678334114315,
+        "mape_percent": 10.555737339584638,
+        "mae_skill": 0.0
+      },
+      "30min": {
+        "mae": 49.38599060404262,
+        "rmse": 71.95144240189467,
+        "mape_percent": 14.225001176204055,
+        "mae_skill": 0.0
+      },
+      "60min": {
+        "mae": 71.90370332934228,
+        "rmse": 100.77409690729361,
+        "mape_percent": 22.09980019379806,
+        "mae_skill": 0.0
+      },
+      "mean_1_12": {
+        "mae": 51.39371547732818,
+        "rmse": 74.54038309587229,
+        "mape_percent": 15.098766032890062,
+        "mae_skill": 0.0
+      }
+    },
+    "damped_persistence": {
+      "15min": {
+        "mae": 38.916854604606044,
+        "rmse": 57.52747761655809,
+        "mape_percent": 11.563529250457401,
+        "mae_skill": -0.009548398281092219
+      },
+      "30min": {
+        "mae": 50.04676524483235,
+        "rmse": 70.80080377264206,
+        "mape_percent": 16.042144149750204,
+        "mae_skill": -0.013379799265090364
+      },
+      "60min": {
+        "mae": 72.48969992212446,
+        "rmse": 97.62215008559171,
+        "mape_percent": 25.949337161082862,
+        "mae_skill": -0.008149741468782556
+      },
+      "mean_1_12": {
+        "mae": 51.919961424140276,
+        "rmse": 73.08322962927286,
+        "mape_percent": 17.158295074808862,
+        "mae_skill": -0.010239499945168262
+      }
+    },
+    "historical_average": {
+      "15min": {
+        "mae": 34.75351433218951,
+        "rmse": 58.53690492605174,
+        "mape_percent": 9.945176024380771,
+        "mae_skill": 0.09845348281183197
+      },
+      "30min": {
+        "mae": 34.757634306134115,
+        "rmse": 58.56180410530846,
+        "mape_percent": 9.949542919761505,
+        "mae_skill": 0.2962045737867828
+      },
+      "60min": {
+        "mae": 34.73786177984045,
+        "rmse": 58.53410057496632,
+        "mape_percent": 9.963237997319355,
+        "mae_skill": 0.516883551592193
+      },
+      "mean_1_12": {
+        "mae": 34.922312325999535,
+        "rmse": 58.98744588335342,
+        "mape_percent": 10.33927490152636,
+        "mae_skill": 0.3204945001221956
+      }
+    },
+    "linear_graph_filter": {
+      "15min": {
+        "mae": 29.610544031973518,
+        "rmse": 48.378139837633164,
+        "mape_percent": 8.48490531763599,
+        "mae_skill": 0.23186810436184202
+      },
+      "30min": {
+        "mae": 31.50883966146869,
+        "rmse": 51.88501758437717,
+        "mape_percent": 9.033639573175117,
+        "mae_skill": 0.3619883032397966
+      },
+      "60min": {
+        "mae": 33.3653646427512,
+        "rmse": 55.08297393228587,
+        "mape_percent": 9.76967179475664,
+        "mae_skill": 0.5359715411329091
+      },
+      "mean_1_12": {
+        "mae": 31.37395427072075,
+        "rmse": 51.62776425690755,
+        "mape_percent": 9.450839549380357,
+        "mae_skill": 0.3895371451678551
+      }
+    }
+  },
+  "models": {
+    "shared_autoregression": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 27.845684868717687,
+              "rmse": 47.42799348048642,
+              "mape_percent": 7.251643938822305,
+              "mae_skill": 0.17416735720074528
+            },
+            "30min": {
+              "mae": 29.853225822756865,
+              "rmse": 50.97797035324259,
+              "mape_percent": 7.979373949919205,
+              "mae_skill": 0.18206503193883972
+            },
+            "60min": {
+              "mae": 31.974606336194174,
+              "rmse": 54.29527674969802,
+              "mape_percent": 8.554209325786951,
+              "mae_skill": 0.20393508296714302
+            },
+            "mean_1_12": {
+              "mae": 29.81728217923997,
+              "rmse": 50.7682458188822,
+              "mape_percent": 7.94296447159638,
+              "mae_skill": 0.18199784884449222
+            }
+          },
+          "train_seconds": 0.6,
+          "eval_seconds": 0.6
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 27.845684868717687,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.42799348048642,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.251643938822305,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17416735720074528,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 29.853225822756865,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.97797035324259,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.979373949919205,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.18206503193883972,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 31.974606336194174,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.29527674969802,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.554209325786951,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.20393508296714302,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 29.81728217923997,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.7682458188822,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.94296447159638,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.18199784884449222,
+            "std": null
+          }
+        }
+      }
+    },
+    "symmetric_1": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 27.960443441051822,
+              "rmse": 47.40148196277955,
+              "mape_percent": 7.275476986575138,
+              "mae_skill": 0.17076390795820084
+            },
+            "30min": {
+              "mae": 29.97871403742495,
+              "rmse": 50.93335806057087,
+              "mape_percent": 8.00707264363729,
+              "mae_skill": 0.17862683737099005
+            },
+            "60min": {
+              "mae": 32.0812581315278,
+              "rmse": 54.22897684479056,
+              "mape_percent": 8.577895706155275,
+              "mae_skill": 0.20127979609008273
+            },
+            "mean_1_12": {
+              "mae": 29.933957023153425,
+              "rmse": 50.72527266914738,
+              "mape_percent": 7.969198437184895,
+              "mae_skill": 0.1787970113995091
+            }
+          },
+          "train_seconds": 0.7,
+          "eval_seconds": 0.9
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 27.960443441051822,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.40148196277955,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.275476986575138,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17076390795820084,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 29.97871403742495,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.93335806057087,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.00707264363729,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17862683737099005,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.0812581315278,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.22897684479056,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.577895706155275,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.20127979609008273,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 29.933957023153425,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.72527266914738,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.969198437184895,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1787970113995091,
+            "std": null
+          }
+        }
+      }
+    },
+    "symmetric_2": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.054487500457952,
+              "rmse": 47.38170187606404,
+              "mape_percent": 7.294617075184981,
+              "mae_skill": 0.16797479882028254
+            },
+            "30min": {
+              "mae": 30.070163491057194,
+              "rmse": 50.89832838930522,
+              "mape_percent": 8.025292835546836,
+              "mae_skill": 0.17612125534846435
+            },
+            "60min": {
+              "mae": 32.162872426200266,
+              "rmse": 54.1846728466002,
+              "mape_percent": 8.594299034437384,
+              "mae_skill": 0.19924786249771853
+            },
+            "mean_1_12": {
+              "mae": 30.02366776962629,
+              "rmse": 50.68778613696094,
+              "mape_percent": 7.9877814164880325,
+              "mae_skill": 0.17633590233009622
+            }
+          },
+          "train_seconds": 0.7,
+          "eval_seconds": 1.5
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.054487500457952,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.38170187606404,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.294617075184981,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.16797479882028254,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.070163491057194,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.89832838930522,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.025292835546836,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17612125534846435,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.162872426200266,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.1846728466002,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.594299034437384,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.19924786249771853,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.02366776962629,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.68778613696094,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.9877814164880325,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17633590233009622,
+            "std": null
+          }
+        }
+      }
+    },
+    "symmetric_3": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.081008498976107,
+              "rmse": 47.36967576215267,
+              "mape_percent": 7.29934140406886,
+              "mae_skill": 0.16718825302695106
+            },
+            "30min": {
+              "mae": 30.089709693645165,
+              "rmse": 50.89563401091691,
+              "mape_percent": 8.029393810695321,
+              "mae_skill": 0.1755857178261735
+            },
+            "60min": {
+              "mae": 32.170494568620974,
+              "rmse": 54.18544927828708,
+              "mape_percent": 8.595767877509683,
+              "mae_skill": 0.19905809565243027
+            },
+            "mean_1_12": {
+              "mae": 30.049682600665125,
+              "rmse": 50.680710282241854,
+              "mape_percent": 7.993176949712444,
+              "mae_skill": 0.17562221596445793
+            }
+          },
+          "train_seconds": 1.0,
+          "eval_seconds": 1.9
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.081008498976107,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.36967576215267,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.29934140406886,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.16718825302695106,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.089709693645165,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.89563401091691,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.029393810695321,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1755857178261735,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.170494568620974,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.18544927828708,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.595767877509683,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.19905809565243027,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.049682600665125,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.680710282241854,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.993176949712444,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17562221596445793,
+            "std": null
+          }
+        }
+      }
+    },
+    "random_walk_1": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 27.958377567269157,
+              "rmse": 47.4005039617506,
+              "mape_percent": 7.274503090073245,
+              "mae_skill": 0.17082517655380813
+            },
+            "30min": {
+              "mae": 29.977414952555765,
+              "rmse": 50.93143636084135,
+              "mape_percent": 8.006481113376687,
+              "mae_skill": 0.17866243040697527
+            },
+            "60min": {
+              "mae": 32.082190260859264,
+              "rmse": 54.22748260610575,
+              "mape_percent": 8.578027648931123,
+              "mae_skill": 0.2012565890660113
+            },
+            "mean_1_12": {
+              "mae": 29.93253037860181,
+              "rmse": 50.72395198807436,
+              "mape_percent": 7.968698790416302,
+              "mae_skill": 0.17883614971886164
+            }
+          },
+          "train_seconds": 0.8,
+          "eval_seconds": 0.9
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 27.958377567269157,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.4005039617506,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.274503090073245,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17082517655380813,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 29.977414952555765,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.93143636084135,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.006481113376687,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17866243040697527,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.082190260859264,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.22748260610575,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.578027648931123,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.2012565890660113,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 29.93253037860181,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.72395198807436,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.968698790416302,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17883614971886164,
+            "std": null
+          }
+        }
+      }
+    },
+    "random_walk_2": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.0499213115031,
+              "rmse": 47.38025954250227,
+              "mape_percent": 7.293068717022451,
+              "mae_skill": 0.16811022044520885
+            },
+            "30min": {
+              "mae": 30.06282375768435,
+              "rmse": 50.89555425599674,
+              "mape_percent": 8.023318707627821,
+              "mae_skill": 0.17632235336773827
+            },
+            "60min": {
+              "mae": 32.157440307373534,
+              "rmse": 54.18153369415407,
+              "mape_percent": 8.592861553533847,
+              "mae_skill": 0.1993831047952357
+            },
+            "mean_1_12": {
+              "mae": 30.01674788388472,
+              "rmse": 50.68440032928638,
+              "mape_percent": 7.98595939148719,
+              "mae_skill": 0.1765257412761252
+            }
+          },
+          "train_seconds": 0.9,
+          "eval_seconds": 1.3
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.0499213115031,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.38025954250227,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.293068717022451,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.16811022044520885,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.06282375768435,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.89555425599674,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.023318707627821,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17632235336773827,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.157440307373534,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.18153369415407,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.592861553533847,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1993831047952357,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.01674788388472,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.68440032928638,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.98595939148719,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1765257412761252,
+            "std": null
+          }
+        }
+      }
+    },
+    "random_walk_3": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.079203710255204,
+              "rmse": 47.3677555962812,
+              "mape_percent": 7.298361313472118,
+              "mae_skill": 0.16724177849942934
+            },
+            "30min": {
+              "mae": 30.085541301921346,
+              "rmse": 50.89330630739311,
+              "mape_percent": 8.02815431502639,
+              "mae_skill": 0.1756999256967644
+            },
+            "60min": {
+              "mae": 32.165019304688514,
+              "rmse": 54.18179822396598,
+              "mape_percent": 8.594317143757106,
+              "mae_skill": 0.19919441212439237
+            },
+            "mean_1_12": {
+              "mae": 30.044320265024606,
+              "rmse": 50.675980433342836,
+              "mape_percent": 7.991668937020659,
+              "mae_skill": 0.17576932535098067
+            }
+          },
+          "train_seconds": 0.8,
+          "eval_seconds": 1.5
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.079203710255204,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.3677555962812,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.298361313472118,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.16724177849942934,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.085541301921346,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.89330630739311,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.02815431502639,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1756999256967644,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.165019304688514,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.18179822396598,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.594317143757106,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.19919441212439237,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.044320265024606,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.675980433342836,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.991668937020659,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17576932535098067,
+            "std": null
+          }
+        }
+      }
+    },
+    "dual_random_walk_1": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 27.958387188033086,
+              "rmse": 47.40050571690118,
+              "mape_percent": 7.274504938634572,
+              "mae_skill": 0.1708248912262631
+            },
+            "30min": {
+              "mae": 29.97742264027026,
+              "rmse": 50.931437972917614,
+              "mape_percent": 8.006482772414556,
+              "mae_skill": 0.17866221977477947
+            },
+            "60min": {
+              "mae": 32.0821914824498,
+              "rmse": 54.22748221946983,
+              "mape_percent": 8.578027918040336,
+              "mae_skill": 0.20125655865233372
+            },
+            "mean_1_12": {
+              "mae": 29.932536851481853,
+              "rmse": 50.723952025839,
+              "mape_percent": 7.968700204694547,
+              "mae_skill": 0.1788359721429924
+            }
+          },
+          "train_seconds": 1.0,
+          "eval_seconds": 1.2
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 27.958387188033086,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.40050571690118,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.274504938634572,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1708248912262631,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 29.97742264027026,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.931437972917614,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.006482772414556,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17866221977477947,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.0821914824498,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.22748221946983,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.578027918040336,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.20125655865233372,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 29.932536851481853,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.723952025839,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.968700204694547,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1788359721429924,
+            "std": null
+          }
+        }
+      }
+    },
+    "dual_random_walk_2": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.049957928101808,
+              "rmse": 47.3802654143725,
+              "mape_percent": 7.293076282486885,
+              "mae_skill": 0.168109134489427
+            },
+            "30min": {
+              "mae": 30.0628458964316,
+              "rmse": 50.89555715736852,
+              "mape_percent": 8.0233234358938,
+              "mae_skill": 0.17632174679826296
+            },
+            "60min": {
+              "mae": 32.15744734129357,
+              "rmse": 54.18153288456686,
+              "mape_percent": 8.592862847821808,
+              "mae_skill": 0.199382929673237
+            },
+            "mean_1_12": {
+              "mae": 30.016775302795185,
+              "rmse": 50.68440073933695,
+              "mape_percent": 7.985965244630816,
+              "mae_skill": 0.17652498907048797
+            }
+          },
+          "train_seconds": 1.2,
+          "eval_seconds": 1.9
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.049957928101808,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.3802654143725,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.293076282486885,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.168109134489427,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.0628458964316,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.89555715736852,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.0233234358938,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17632174679826296,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.15744734129357,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.18153288456686,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.592862847821808,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.199382929673237,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.016775302795185,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.68440073933695,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.985965244630816,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17652498907048797,
+            "std": null
+          }
+        }
+      }
+    },
+    "dual_random_walk_3": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.079306080911948,
+              "rmse": 47.36776004408566,
+              "mape_percent": 7.298382496686815,
+              "mae_skill": 0.1672387424444569
+            },
+            "30min": {
+              "mae": 30.085642633358578,
+              "rmse": 50.893310162388936,
+              "mape_percent": 8.02817644248719,
+              "mae_skill": 0.17569714936276393
+            },
+            "60min": {
+              "mae": 32.16505158213778,
+              "rmse": 54.18179587215792,
+              "mape_percent": 8.594323458595793,
+              "mae_skill": 0.19919360851965984
+            },
+            "mean_1_12": {
+              "mae": 30.044455986716002,
+              "rmse": 50.675977850417496,
+              "mape_percent": 7.991698117810427,
+              "mae_skill": 0.1757656019856232
+            }
+          },
+          "train_seconds": 1.2,
+          "eval_seconds": 2.3
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.079306080911948,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.36776004408566,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.298382496686815,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1672387424444569,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.085642633358578,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.893310162388936,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.02817644248719,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17569714936276393,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.16505158213778,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.18179587215792,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.594323458595793,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.19919360851965984,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.044455986716002,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.675977850417496,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.991698117810427,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1757656019856232,
+            "std": null
+          }
+        }
+      }
+    },
+    "laplacian_1": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.017003088401232,
+              "rmse": 47.40033865892192,
+              "mape_percent": 7.283964109314212,
+              "mae_skill": 0.1690864917529047
+            },
+            "30min": {
+              "mae": 30.031283582270806,
+              "rmse": 50.915836718675486,
+              "mape_percent": 8.01777577391149,
+              "mae_skill": 0.17718650830103377
+            },
+            "60min": {
+              "mae": 32.12176949660477,
+              "rmse": 54.20800554823101,
+              "mape_percent": 8.587192590911414,
+              "mae_skill": 0.20027119332137922
+            },
+            "mean_1_12": {
+              "mae": 29.978573643729877,
+              "rmse": 50.715271954856725,
+              "mape_percent": 7.97854664412313,
+              "mae_skill": 0.1775730067638942
+            }
+          },
+          "train_seconds": 1.1,
+          "eval_seconds": 0.8
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.017003088401232,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.40033865892192,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.283964109314212,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1690864917529047,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.031283582270806,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.915836718675486,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.01777577391149,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17718650830103377,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.12176949660477,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.20800554823101,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.587192590911414,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.20027119332137922,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 29.978573643729877,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.715271954856725,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.97854664412313,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1775730067638942,
+            "std": null
+          }
+        }
+      }
+    },
+    "laplacian_2": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.109892337334443,
+              "rmse": 47.373873675523015,
+              "mape_percent": 7.304380255047477,
+              "mae_skill": 0.16633163137522622
+            },
+            "30min": {
+              "mae": 30.094861581454538,
+              "rmse": 50.882408663809365,
+              "mape_percent": 8.030035011179141,
+              "mae_skill": 0.17544456359326632
+            },
+            "60min": {
+              "mae": 32.17223487992337,
+              "rmse": 54.173451318192214,
+              "mape_percent": 8.596604437682508,
+              "mae_skill": 0.19901476749514224
+            },
+            "mean_1_12": {
+              "mae": 30.052041692945746,
+              "rmse": 50.67480976049489,
+              "mape_percent": 7.993325378516037,
+              "mae_skill": 0.17555749703572654
+            }
+          },
+          "train_seconds": 0.7,
+          "eval_seconds": 1.2
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.109892337334443,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.373873675523015,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.304380255047477,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.16633163137522622,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.094861581454538,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.882408663809365,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.030035011179141,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17544456359326632,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.17223487992337,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.173451318192214,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.596604437682508,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.19901476749514224,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.052041692945746,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.67480976049489,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.993325378516037,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17555749703572654,
+            "std": null
+          }
+        }
+      }
+    },
+    "laplacian_3": {
+      "seeds": [
+        {
+          "seed": 0,
+          "metrics": {
+            "15min": {
+              "mae": 28.116961131117055,
+              "rmse": 47.36171949403682,
+              "mape_percent": 7.30443451248571,
+              "mae_skill": 0.16612198881558293
+            },
+            "30min": {
+              "mae": 30.11146042241635,
+              "rmse": 50.872827071446906,
+              "mape_percent": 8.033496518710983,
+              "mae_skill": 0.1749897794927956
+            },
+            "60min": {
+              "mae": 32.1753905912464,
+              "rmse": 54.17335378885096,
+              "mape_percent": 8.596877005884732,
+              "mae_skill": 0.19893620042707183
+            },
+            "mean_1_12": {
+              "mae": 30.06451800272509,
+              "rmse": 50.664228381541385,
+              "mape_percent": 7.995067260333401,
+              "mae_skill": 0.17521522411572532
+            }
+          },
+          "train_seconds": 0.8,
+          "eval_seconds": 1.3
+        }
+      ],
+      "summary": {
+        "15min": {
+          "mae": {
+            "mean": 28.116961131117055,
+            "std": null
+          },
+          "rmse": {
+            "mean": 47.36171949403682,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.30443451248571,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.16612198881558293,
+            "std": null
+          }
+        },
+        "30min": {
+          "mae": {
+            "mean": 30.11146042241635,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.872827071446906,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.033496518710983,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.1749897794927956,
+            "std": null
+          }
+        },
+        "60min": {
+          "mae": {
+            "mean": 32.1753905912464,
+            "std": null
+          },
+          "rmse": {
+            "mean": 54.17335378885096,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 8.596877005884732,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.19893620042707183,
+            "std": null
+          }
+        },
+        "mean_1_12": {
+          "mae": {
+            "mean": 30.06451800272509,
+            "std": null
+          },
+          "rmse": {
+            "mean": 50.664228381541385,
+            "std": null
+          },
+          "mape_percent": {
+            "mean": 7.995067260333401,
+            "std": null
+          },
+          "mae_skill": {
+            "mean": 0.17521522411572532,
+            "std": null
+          }
+        }
+      }
+    }
+  },
+  "wall_seconds": 30.9
+}
