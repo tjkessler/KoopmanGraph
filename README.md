@@ -192,7 +192,7 @@ If KoopmanGraph helps your research, please cite it:
   publisher    = {Zenodo},
   doi          = {10.5281/zenodo.25541814},
   url          = {https://github.com/tjkessler/KoopmanGraph},
-  version      = {0.17.0},
+  version      = {0.17.1},
 }
 ```
 

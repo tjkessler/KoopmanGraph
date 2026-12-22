@@ -13,7 +13,7 @@ authors:
 repository-code: "https://github.com/tjkessler/KoopmanGraph"
 url: "https://koopmangraph.readthedocs.io/"
 license: Apache-2.0
-version: 0.17.0
+version: 0.17.1
 date-released: 2026-12-22
 doi: 10.5281/zenodo.25541814
 identifiers:
