@@ -13,7 +13,7 @@
 [![Tests](https://github.com/tjkessler/KoopmanGraph/actions/workflows/ci.yml/badge.svg)](https://github.com/tjkessler/KoopmanGraph/actions/workflows/ci.yml)
 [![Documentation Status](https://readthedocs.org/projects/koopmangraph/badge/?version=latest)](https://koopmangraph.readthedocs.io/en/latest/?badge=latest)
 [![codecov](https://codecov.io/gh/tjkessler/KoopmanGraph/graph/badge.svg)](https://codecov.io/gh/tjkessler/KoopmanGraph)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25541814.svg)](https://doi.org/10.5281/zenodo.25541814)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25542712.svg)](https://doi.org/10.5281/zenodo.25542712)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 [Documentation](https://koopmangraph.readthedocs.io/) ·
@@ -190,7 +190,7 @@ If KoopmanGraph helps your research, please cite it:
   title        = {KoopmanGraph: Interpretable linear models of dynamics on networks},
   year         = {2026},
   publisher    = {Zenodo},
-  doi          = {10.5281/zenodo.25541814},
+  doi          = {10.5281/zenodo.25542712},
   url          = {https://github.com/tjkessler/KoopmanGraph},
   version      = {0.17.1},
 }
