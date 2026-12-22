@@ -1,4 +1,4 @@
-"""Graph Neural Network decoders for latent-to-physical reconstruction."""
+"""Decoders: graph neural networks from latent coordinates to node features."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from koopman_graph.nn.gnn import (
     build_sage_convs,
     build_transformer_convs,
     clear_diff_conv_support_caches,
+    layer_channels,
     validate_diffusion_steps,
     validate_gat_attention,
     validate_optional_edge_dim,
@@ -19,20 +20,28 @@ from koopman_graph.nn.gnn import (
 
 
 class GNNDecoder(BaseGNNModule):
-    """GCN decoder that maps latent node features back to physical space.
+    """Decoder with graph convolutions (GCN).
 
-    Applies stacked Graph Convolutional Network layers with configurable hidden
-    activation. The final layer maps directly to ``out_channels`` without an
-    activation, producing per-node physical feature predictions.
+    Counterpart of :class:`~koopman_graph.nn.GNNEncoder`, with the same layers. The
+    activation is applied between layers, not after the last one.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent dimension per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden GCN channel width.
+        Width between layers.
     out_channels : int
-        Output physical feature dimension per node.
+        Number of features per node.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph import GNNDecoder
+    >>> edge_index = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    >>> decoder = GNNDecoder(latent_dim=8, hidden_channels=16, out_channels=3)
+    >>> decoder(torch.randn(3, 8), edge_index).shape
+    torch.Size([3, 3])
     """
 
     def __init__(
@@ -43,26 +52,32 @@ class GNNDecoder(BaseGNNModule):
         *,
         num_layers: int = 2,
         activation: ActivationName = "relu",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the GCN decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Input latent dimension per node.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden GCN channel width for intermediate layers.
+            Width between layers.
         out_channels : int
-            Output physical feature dimension per node.
+            Number of features per node.
         num_layers : int, optional
-            Number of GCN layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features.
+            Default is ``True``. Without it, the layers only average over neighbors and
+            cannot pass on every node signal; ``False`` rebuilds models trained with
+            release 0.16 or earlier.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive.
+            If a size is not positive.
         """
         validate_positive_dims(
             latent_dim=latent_dim,
@@ -72,6 +87,7 @@ class GNNDecoder(BaseGNNModule):
         )
 
         self.latent_dim = latent_dim
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.out_channels = out_channels
 
@@ -86,37 +102,32 @@ class GNNDecoder(BaseGNNModule):
                 out_channels,
                 num_layers,
             ),
+            root_channels=(
+                layer_channels(latent_dim, hidden_channels, out_channels, num_layers)
+                if root_weight
+                else None
+            ),
         )
 
 
 class GATDecoder(BaseGNNModule):
-    """GAT decoder that maps latent node features back to physical space.
+    """Decoder with graph attention (GAT).
 
-    Applies stacked Graph Attention Network layers with configurable hidden
-    activation. The final layer maps directly to ``out_channels`` without an
-    activation, producing per-node physical feature predictions.
-
-    Constructor arguments mirror :class:`~koopman_graph.nn.encoder.GATEncoder`
-    with the I/O dimensions swapped (``latent_dim`` in, ``out_channels`` out)
-    and the same ``heads`` / ``dropout`` / activation defaults.
-
-    Scalar ``edge_weight`` arguments are accepted for API symmetry with
-    :class:`~koopman_graph.nn.decoder.GNNDecoder` but are ignored because
-    :class:`~torch_geometric.nn.GATConv` does not consume scalar edge weights.
-    Multi-dimensional edge *feature* vectors remain unsupported.
+    Counterpart of :class:`~koopman_graph.nn.GATEncoder`, with the same options and
+    defaults. Edge weights are accepted but ignored.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent dimension per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden GAT channel width.
+        Width between layers.
     out_channels : int
-        Output physical feature dimension per node.
+        Number of features per node.
     heads : int
-        Number of attention heads per GAT layer.
+        Number of attention heads per layer.
     dropout : float
-        Dropout probability inside GAT attention.
+        Probability of dropping an attention weight.
     """
 
     def __init__(
@@ -129,31 +140,37 @@ class GATDecoder(BaseGNNModule):
         activation: ActivationName = "relu",
         heads: int = 1,
         dropout: float = 0.0,
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the GAT decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Input latent dimension per node.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden GAT channel width for intermediate layers.
+            Width between layers.
         out_channels : int
-            Output physical feature dimension per node.
+            Number of features per node.
         num_layers : int, optional
-            Number of GAT layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
         heads : int, optional
-            Number of attention heads per GAT layer. Default is ``1``.
+            Number of attention heads per layer. Default is ``1``.
         dropout : float, optional
-            Dropout probability inside GAT attention. Default is ``0.0``.
+            Probability of dropping an attention weight. Default is ``0.0``.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features.
+            Default is ``True``. Without it, the layers only average over neighbors and
+            cannot pass on every node signal; ``False`` rebuilds models trained with
+            release 0.16 or earlier.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive, ``heads < 1``, or
-            ``dropout`` is outside ``[0, 1]``.
+            If a size is not positive, ``heads < 1``, or ``dropout`` is outside ``[0,
+            1]``.
         """
         validate_positive_dims(
             latent_dim=latent_dim,
@@ -164,6 +181,7 @@ class GATDecoder(BaseGNNModule):
         validate_gat_attention(heads=heads, dropout=dropout)
 
         self.latent_dim = latent_dim
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.out_channels = out_channels
         self.heads = heads
@@ -182,24 +200,28 @@ class GATDecoder(BaseGNNModule):
                 heads=heads,
                 dropout=dropout,
             ),
+            root_channels=(
+                layer_channels(latent_dim, hidden_channels, out_channels, num_layers)
+                if root_weight
+                else None
+            ),
         )
 
 
 class SAGEDecoder(BaseGNNModule):
-    """GraphSAGE decoder that maps latent node features back to physical space.
+    """Decoder with GraphSAGE layers.
 
-    Constructor arguments mirror :class:`~koopman_graph.nn.encoder.SAGEEncoder`
-    with I/O dimensions swapped. Scalar ``edge_weight`` is accepted for API
-    symmetry with :class:`~koopman_graph.nn.decoder.GNNDecoder` but ignored.
+    Counterpart of :class:`~koopman_graph.nn.SAGEEncoder`. Edge weights are accepted but
+    ignored.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent dimension per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden SAGE channel width.
+        Width between layers.
     out_channels : int
-        Output physical feature dimension per node.
+        Number of features per node.
     """
 
     def __init__(
@@ -211,25 +233,25 @@ class SAGEDecoder(BaseGNNModule):
         num_layers: int = 2,
         activation: ActivationName = "relu",
     ) -> None:
-        """Initialize the GraphSAGE decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Input latent dimension per node.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden SAGE channel width for intermediate layers.
+            Width between layers.
         out_channels : int
-            Output physical feature dimension per node.
+            Number of features per node.
         num_layers : int, optional
-            Number of SAGE layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive.
+            If a size is not positive.
         """
         validate_positive_dims(
             latent_dim=latent_dim,
@@ -257,25 +279,21 @@ class SAGEDecoder(BaseGNNModule):
 
 
 class DiffConvDecoder(BaseGNNModule):
-    """Diffusion-convolution decoder for directional spatial reconstruction.
+    """Decoder with diffusion convolutions, for directed graphs.
 
-    Constructor arguments mirror
-    :class:`~koopman_graph.nn.encoder.DiffConvEncoder` with I/O dimensions
-    swapped. Asymmetric ``edge_weight`` values are consumed by each
-    :class:`~koopman_graph.nn.gnn.DiffusionConv` layer. Dense supports are
-    cached per layer; use :meth:`clear_support_cache` after in-place topology
-    edits.
+    Counterpart of :class:`~koopman_graph.nn.DiffConvEncoder`. It uses edge weights and
+    directions, and builds dense ``N × N`` matrices.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent dimension per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden DiffConv channel width.
+        Width between layers.
     out_channels : int
-        Output physical feature dimension per node.
+        Number of features per node.
     diffusion_steps : int
-        Number of forward/backward random-walk hops per layer.
+        Number of hops in each direction per layer.
     """
 
     def __init__(
@@ -288,29 +306,27 @@ class DiffConvDecoder(BaseGNNModule):
         activation: ActivationName = "relu",
         diffusion_steps: int = 2,
     ) -> None:
-        """Initialize the DiffConv decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Input latent dimension per node.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden DiffConv channel width for intermediate layers.
+            Width between layers.
         out_channels : int
-            Output physical feature dimension per node.
+            Number of features per node.
         num_layers : int, optional
-            Number of DiffConv layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
         diffusion_steps : int, optional
-            Number of forward/backward random-walk hops (excluding identity).
-            Default is ``2``.
+            Number of hops in each direction per layer. Default is ``2``.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive or
-            ``diffusion_steps < 1``.
+            If a size is not positive or ``diffusion_steps < 1``.
         """
         validate_positive_dims(
             latent_dim=latent_dim,
@@ -340,39 +356,33 @@ class DiffConvDecoder(BaseGNNModule):
         )
 
     def clear_support_cache(self) -> None:
-        """Clear dense diffusion supports on every DiffConv layer.
+        """Free the stored diffusion matrices of every layer.
 
-        See :meth:`~koopman_graph.nn.gnn.DiffusionConv.clear_support_cache`.
-
-        Notes
-        -----
-        Fan-out helper for in-place topology edits across the decoder stack.
+        Only needed to release memory. A changed graph is noticed on every call.
         """
         clear_diff_conv_support_caches(self.convs)
 
 
 class GraphTransformerDecoder(BaseGNNModule):
-    """Graph Transformer decoder for attention-based reconstruction.
+    """Decoder with transformer attention between neighbors.
 
-    Constructor arguments mirror
-    :class:`~koopman_graph.nn.encoder.GraphTransformerEncoder` with I/O
-    dimensions swapped. Compute cost scales with edges × heads similarly to
-    the encoder; prefer GCN/DiffConv when local mixing is enough.
+    Counterpart of :class:`~koopman_graph.nn.GraphTransformerEncoder`. With ``edge_dim``
+    set, every call needs edge weights.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent dimension per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden Transformer channel width.
+        Width between layers.
     out_channels : int
-        Output physical feature dimension per node.
+        Number of features per node.
     heads : int
         Number of attention heads per layer.
     dropout : float
-        Dropout probability inside attention.
+        Probability of dropping an attention weight.
     edge_dim : int or None
-        Edge feature width, or ``None`` when edge conditioning is disabled.
+        Number of features per edge, or ``None``.
     """
 
     def __init__(
@@ -387,32 +397,32 @@ class GraphTransformerDecoder(BaseGNNModule):
         dropout: float = 0.0,
         edge_dim: int | None = None,
     ) -> None:
-        """Initialize the graph Transformer decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Input latent dimension per node.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden Transformer channel width for intermediate layers.
+            Width between layers.
         out_channels : int
-            Output physical feature dimension per node.
+            Number of features per node.
         num_layers : int, optional
-            Number of Transformer layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
         heads : int, optional
             Number of attention heads per layer. Default is ``1``.
         dropout : float, optional
-            Dropout probability inside attention. Default is ``0.0``.
+            Probability of dropping an attention weight. Default is ``0.0``.
         edge_dim : int or None, optional
-            Edge feature width for optional conditioning. Default is ``None``.
+            Number of features per edge. Default is ``None``, which ignores them.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive, ``heads < 1``,
-            ``dropout`` is outside ``[0, 1]``, or ``edge_dim`` is invalid.
+            If a size is not positive, ``heads < 1``, or ``dropout`` is outside ``[0,
+            1]``.
         """
         validate_positive_dims(
             latent_dim=latent_dim,

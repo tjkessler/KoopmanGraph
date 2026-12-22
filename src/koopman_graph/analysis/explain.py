@@ -1,19 +1,14 @@
-"""Representation-level node / edge / feature attribution masks.
+"""Which nodes, edges, and features a trained model relies on.
 
-Honesty contract
-----------------
-Masks produced by this module are **interpretive** attributions under a
-chosen algorithm (for example PyG GNNExplainer or Captum integrated
-gradients). They are **non-causal**: not causal or interventional topology
-recovery, **not** certified ResDMD residuals, and **not**
-:class:`~koopman_graph.analysis.ModeEnergyAttribution` (the complementary
-operator-level energy diagnostic on assembled ``K_eff``).
+:func:`~koopman_graph.analysis.explain_representation` returns masks over nodes, edges,
+and features, computed with GNNExplainer or integrated gradients. The masks are
+interpretive and non-causal: a high value means that the model output depends on that
+input, not that the input drives the real system.
 
-Homogeneous MVP first; hetero / hypergraph / adaptive explanation is
-rejected with actionable errors. Delay embeddings and additive control
-are in the homogeneous surface when the explainer algebra is defined.
-``algorithm="integrated_gradients"`` requires the optional ``[explain]``
-extra (``pip install "koopman-graph[explain]"``).
+Two related tools answer other questions.
+:class:`~koopman_graph.analysis.ModeEnergyAttribution` says which node types and
+relations carry a Koopman mode, and ResDMD (:func:`~koopman_graph.analysis.resdmd`) says
+how accurate an eigenvalue is.
 """
 
 from __future__ import annotations
@@ -23,6 +18,11 @@ from typing import TYPE_CHECKING, Literal
 
 from torch import Tensor, nn
 from torch_geometric.data import Data, HeteroData
+
+from koopman_graph._evaluation import evaluation_mode
+from koopman_graph.graph_utils import snapshot_edge_weight
+from koopman_graph.operators.stochastic import suspend_process_noise
+from koopman_graph.training.device import inputs_to_device
 
 if TYPE_CHECKING:
     from koopman_graph.model import GraphKoopmanModel
@@ -38,35 +38,29 @@ _EXPLAIN_INSTALL_HINT = 'pip install "koopman-graph[explain]"'
 
 @dataclass(frozen=True)
 class RepresentationExplanation:
-    """Node / edge / feature masks for a chosen model quantity.
+    """Node, edge, and feature masks for one model output.
 
-    Honesty contract
-    ----------------
-    This result is an **interpretive** attribution under the recorded
-    ``algorithm``. It is **non-causal**: masks must not be read as causal
-    topology discovery or interventional importance. It is **not** a
-    ResDMD residual bound and is **not**
-    :class:`~koopman_graph.analysis.ModeEnergyAttribution`.
+    The masks are interpretive and non-causal: they rank inputs by their effect on the
+    model output under ``algorithm``. They do not measure the accuracy of modes (use
+    ResDMD, :func:`~koopman_graph.analysis.resdmd`) or split mode energy over node types
+    (use :class:`~koopman_graph.analysis.ModeEnergyAttribution`).
 
     Attributes
     ----------
     target : {"latent", "one_step_forecast", "reconstruction"}
-        Model quantity the masks were requested for.
+        Model output that was explained.
     node_mask : Tensor or None
-        Optional per-node attribution mask. GNNExplainer object masks are
-        typically ``(num_nodes, 1)``; integrated-gradients attribute masks
-        are typically ``(num_nodes, num_features)``.
+        Mask over nodes. Shape ``(num_nodes, 1)`` for GNNExplainer and ``(num_nodes,
+        num_features)`` for integrated gradients.
     edge_mask : Tensor or None
-        Optional per-edge attribution mask, typically shape ``(num_edges,)``
-        (often ``None`` for the Captum IG path).
+        Mask over edges with shape ``(num_edges,)``. ``None`` for integrated gradients.
     feature_mask : Tensor or None
-        Optional per-feature attribution mask. For IG attribute masks, this
-        mirrors ``node_mask`` when shape is ``(num_nodes, num_features)``.
+        Mask over features. For integrated gradients it is the same tensor as
+        ``node_mask``. ``None`` for GNNExplainer.
     algorithm : str
-        Algorithm identifier (for example ``\"gnn_explainer\"`` or
-        ``\"integrated_gradients\"``).
+        ``"gnn_explainer"`` or ``"integrated_gradients"``.
     index : int or None
-        Optional node index passed to the explainer when applicable.
+        Node whose output was explained, or ``None`` for all nodes.
     """
 
     target: ExplanationTarget
@@ -78,60 +72,64 @@ class RepresentationExplanation:
 
 
 class _HomogeneousExplainModule(nn.Module):
-    """Thin ``(x, edge_index)`` adapter for PyG ``Explainer``.
-
-    Notes
-    -----
-    Wraps :class:`~koopman_graph.model.GraphKoopmanModel` so PyG explainers
-    can call ``forward(x, edge_index)`` without a full ``Data`` batch.
-    """
+    """Expose one model output as ``forward(x, edge_index)`` for PyG explainers."""
 
     def __init__(
         self,
         model: GraphKoopmanModel,
         *,
         target: ExplanationTarget,
+        edge_weight: Tensor | None = None,
         reduce_to_node_scalar: bool = False,
     ) -> None:
-        """Store the model and explanation target.
+        """Store the model and the output to explain.
 
         Parameters
         ----------
         model : GraphKoopmanModel
-            Homogeneous model whose encode / decode paths are attributed.
+            Model to explain, on a graph with one node type.
         target : {"latent", "one_step_forecast", "reconstruction"}
-            Quantity exposed by :meth:`forward`.
+            Output returned by :meth:`forward`.
+        edge_weight : Tensor or None, optional
+            Weights of the edges passed to :meth:`forward`.
         reduce_to_node_scalar : bool, optional
-            When ``True``, sum the last feature dim so Captum IG sees a
-            per-node scalar (default ``False``).
+            Sum over the last feature axis, because integrated gradients needs one
+            scalar per node. Default is ``False``.
         """
         super().__init__()
         self.model = model
         self.target = target
+        self.edge_weight = edge_weight
         self.reduce_to_node_scalar = reduce_to_node_scalar
 
     def forward(self, x: Tensor, edge_index: Tensor) -> Tensor:
-        """Return the selected homogeneous quantity for attribution.
+        """Return the selected output for one snapshot.
 
         Parameters
         ----------
         x : Tensor
             Node features, shape ``(num_nodes, num_features)``.
         edge_index : Tensor
-            COO edge index, shape ``(2, num_edges)``.
+            Edges, shape ``(2, num_edges)``.
 
         Returns
         -------
         Tensor
-            Encoded latent, reconstruction, or one-step forecast tensor
-            (optionally reduced to a per-node scalar).
+            Latent state, reconstruction, or one-step forecast, summed to one value per
+            node when requested.
+
+        Raises
+        ------
+        TypeError
+            If the one-step forecast is explained and the model does not return a single
+            tensor.
         """
-        data = Data(x=x, edge_index=edge_index)
+        data = Data(x=x, edge_index=edge_index, edge_weight=self.edge_weight)
         if self.target == "latent":
             out = self.model.encode(data)
         elif self.target == "reconstruction":
             latent = self.model.encode(data)
-            out = self.model.decoder(latent, edge_index, None)
+            out = self.model.decoder(latent, edge_index, self.edge_weight)
         else:
             # one_step_forecast: encode → advance → decode
             decoded = self.model(data)
@@ -143,64 +141,63 @@ class _HomogeneousExplainModule(nn.Module):
                 raise TypeError(msg)
             out = decoded
         if self.reduce_to_node_scalar:
-            # Captum IG needs a scalar output per selected node.
+            # Integrated gradients needs one scalar per node.
             return out.sum(dim=-1, keepdim=True)
         return out
 
 
 def _reject_unsupported_model(model: GraphKoopmanModel) -> None:
-    """Raise if the model is outside the homogeneous explain MVP.
+    """Raise ``ValueError`` when the model type cannot be explained.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Candidate model to validate.
+        Model to check.
 
     Raises
     ------
     ValueError
-        If hetero / hypergraph or adaptive topology modes are outside the MVP.
+        If the model uses node or relation types, hyperedges, or learned topology.
     """
     if model.uses_hetero_koopman or model._uses_relgraph_encode():
         raise ValueError(
-            "explain_representation homogeneous MVP does not support "
-            "RelGraph / hetero_graph models"
+            "explain_representation needs a graph with one node type and one edge "
+            "type; it does not support RelGraph or hetero_graph models"
         )
     if model.uses_hypergraph_koopman or model._uses_hypergraph_encode():
         raise ValueError(
-            "explain_representation homogeneous MVP does not support "
-            "hypergraph encoders / operators"
+            "explain_representation does not support hypergraph encoders or operators"
         )
     if model.learns_pairwise_topology or model.adaptive_topology is not None:
         raise ValueError(
-            "explain_representation homogeneous MVP does not support "
-            "adaptive / learned pairwise topology"
+            "explain_representation does not support models that learn their edges"
         )
 
 
 def _reject_unsupported_data(data: Data | HeteroData) -> Data:
-    """Validate and return a homogeneous :class:`~torch_geometric.data.Data`.
+    """Check that ``data`` is a :class:`~torch_geometric.data.Data` snapshot.
 
     Parameters
     ----------
     data : Data or HeteroData
-        Snapshot supplied by the caller.
+        Snapshot to check.
 
     Returns
     -------
     Data
-        The same homogeneous ``Data`` instance after validation.
+        The same object.
 
     Raises
     ------
-    TypeError, ValueError
-        If ``data`` is hetero, not a ``Data``, or missing ``x`` /
-        ``edge_index``.
+    TypeError
+        If ``data`` is not a ``Data`` object.
+    ValueError
+        If ``data`` has no ``x`` or ``edge_index``.
     """
     if isinstance(data, HeteroData):
         raise TypeError(
-            "explain_representation requires homogeneous torch_geometric.data.Data "
-            "(HeteroData is not supported in the MVP)"
+            "explain_representation requires torch_geometric.data.Data; "
+            "HeteroData is not supported"
         )
     if not isinstance(data, Data):
         raise TypeError(
@@ -221,27 +218,32 @@ def _run_gnn_explainer(
     epochs: int,
     lr: float,
 ) -> RepresentationExplanation:
-    """Attribute ``target`` with PyG :class:`~torch_geometric.explain.GNNExplainer`.
+    """Compute node and edge masks with :class:`~torch_geometric.explain.GNNExplainer`.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Homogeneous model to explain.
+        Model to explain.
     data : Data
         Snapshot with ``x`` and ``edge_index``.
     target : {"latent", "one_step_forecast", "reconstruction"}
         Quantity to attribute.
     index : int or None
-        Optional node index forwarded to PyG ``Explainer``.
+        Node whose output is explained, or ``None`` for all nodes.
     epochs : int
-        GNNExplainer mask-optimization epochs (must be >= 1).
+        Optimization steps for the masks, at least 1.
     lr : float
-        GNNExplainer learning rate (must be > 0).
+        Learning rate for the masks, greater than 0.
 
     Returns
     -------
     RepresentationExplanation
-        Node / edge masks and metadata for ``algorithm='gnn_explainer'``.
+        Node and edge masks.
+
+    Raises
+    ------
+    ValueError
+        If ``epochs`` is below 1, or ``lr`` is not positive.
     """
     from torch_geometric.explain import Explainer, GNNExplainer
     from torch_geometric.explain.config import ModelConfig
@@ -251,8 +253,9 @@ def _run_gnn_explainer(
     if lr <= 0:
         raise ValueError(f"lr must be > 0, got {lr}")
 
-    wrapper = _HomogeneousExplainModule(model, target=target)
-    wrapper.train()  # GNNExplainer optimizes masks against a trainable model
+    wrapper = _HomogeneousExplainModule(
+        model, target=target, edge_weight=snapshot_edge_weight(data)
+    )
     explainer = Explainer(
         model=wrapper,
         algorithm=GNNExplainer(epochs=epochs, lr=lr),
@@ -282,17 +285,17 @@ def _run_gnn_explainer(
 
 
 def _import_captum_stack() -> tuple[type, type, type]:
-    """Import Captum + PyG CaptumExplainer with an actionable install hint.
+    """Import Captum and the PyG classes that use it.
 
     Returns
     -------
     CaptumExplainer, Explainer, ModelConfig
-        PyG / Captum classes needed for integrated gradients.
+        Classes needed for integrated gradients.
 
     Raises
     ------
     ImportError
-        If Captum or PyG Captum helpers are not installed.
+        If Captum is not installed.
     """
     try:
         import captum  # noqa: F401
@@ -314,25 +317,28 @@ def _run_integrated_gradients(
     target: ExplanationTarget,
     index: int | None,
 ) -> RepresentationExplanation:
-    """Attribute ``target`` with PyG Captum ``IntegratedGradients``.
-
-    Requires the optional ``[explain]`` extra (Captum).
+    """Compute node-feature masks with Captum's ``IntegratedGradients``.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Homogeneous model to explain.
+        Model to explain.
     data : Data
         Snapshot with ``x`` and ``edge_index``.
     target : {"latent", "one_step_forecast", "reconstruction"}
         Quantity to attribute.
     index : int or None
-        Node index for IG; defaults to ``0`` when ``None``.
+        Node whose output is explained. ``None`` means node ``0``.
 
     Returns
     -------
     RepresentationExplanation
-        Attribute masks and metadata for ``algorithm='integrated_gradients'``.
+        Node and feature masks.
+
+    Raises
+    ------
+    ValueError
+        If ``index`` is negative.
     """
     captum_explainer_cls, explainer_cls, model_config_cls = _import_captum_stack()
 
@@ -343,9 +349,9 @@ def _run_integrated_gradients(
     wrapper = _HomogeneousExplainModule(
         model,
         target=target,
+        edge_weight=snapshot_edge_weight(data),
         reduce_to_node_scalar=True,
     )
-    wrapper.eval()
     explainer = explainer_cls(
         model=wrapper,
         algorithm=captum_explainer_cls("IntegratedGradients"),
@@ -388,49 +394,58 @@ def explain_representation(
     epochs: int = 50,
     lr: float = 0.01,
 ) -> RepresentationExplanation:
-    """Attribute a homogeneous model quantity with node / edge masks.
+    """Find which nodes, edges, and features a model output depends on.
 
-    Honesty contract
-    ----------------
-    Returned masks are **interpretive** under ``algorithm``. They are
-    **non-causal**, **not** ResDMD residual bounds, and **not**
-    :class:`~koopman_graph.analysis.ModeEnergyAttribution`.
+    The masks are interpretive and non-causal: they describe the trained model, not the
+    system it models. For the energy of modes per node type see
+    :class:`~koopman_graph.analysis.ModeEnergyAttribution`; for the accuracy of
+    eigenvalues see ResDMD (:func:`~koopman_graph.analysis.resdmd`).
+
+    The explained forward pass uses ``data.x``, ``data.edge_index``, and
+    ``data.edge_weight``, without dropout or process noise. The model is unchanged
+    afterwards.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Trained (or randomly initialized) homogeneous model.
+        Trained model on a graph with one node type and fixed topology.
     data : Data
-        Homogeneous snapshot with ``x`` and ``edge_index``.
+        Snapshot with ``x`` and ``edge_index``. For a delay model, ``x`` holds the
+        stacked delays.
     target : {"latent", "one_step_forecast", "reconstruction"}, optional
-        Quantity to attribute. ``latent`` uses the encoder output;
-        ``one_step_forecast`` uses encode → Koopman advance → decode;
-        ``reconstruction`` uses encode → decode.
+        Output to explain. ``"latent"`` is the encoder output, ``"one_step_forecast"``
+        (default) is encode, advance, decode, and ``"reconstruction"`` is encode,
+        decode. The forecast is not available for models with control inputs.
     algorithm : {"gnn_explainer", "integrated_gradients"}, optional
-        ``gnn_explainer`` wraps PyG :class:`~torch_geometric.explain.GNNExplainer`
-        (core). ``integrated_gradients`` wraps PyG ``CaptumExplainer`` and
-        requires ``pip install "koopman-graph[explain]"``.
+        ``"gnn_explainer"`` (default) optimizes node and edge masks.
+        ``"integrated_gradients"`` attributes the output to node features and needs
+        ``pip install "koopman-graph[explain]"``.
     index : int or None, optional
-        Optional node index forwarded to PyG ``Explainer``. For
-        ``integrated_gradients``, defaults to ``0`` when omitted.
-    epochs, lr : int / float, optional
-        GNNExplainer mask-optimization hyperparameters (ignored for IG).
+        Node whose output is explained. ``None`` explains all nodes with GNNExplainer
+        and node ``0`` with integrated gradients.
+    epochs : int, optional
+        Optimization steps for the GNNExplainer masks. Default is ``50``.
+    lr : float, optional
+        Learning rate for the GNNExplainer masks. Default is ``0.01``.
 
     Returns
     -------
     RepresentationExplanation
-        Masks and metadata. GNNExplainer object masks are typically
-        ``node_mask`` ``(num_nodes, 1)`` and ``edge_mask`` ``(num_edges,)``.
-        IG attribute masks are typically ``node_mask`` /
-        ``feature_mask`` ``(num_nodes, num_features)`` with ``edge_mask``
-        often ``None``.
+        Masks and the settings that produced them.
 
     Raises
     ------
-    TypeError, ValueError
-        Unsupported data / model modes, or unknown target / algorithm.
+    TypeError
+        If ``data`` is not a :class:`~torch_geometric.data.Data` object.
+    ValueError
+        If the model has several node or edge types, hyperedges, or learned edges, if
+        ``data`` has no ``x`` or ``edge_index``, if ``target``, ``algorithm``,
+        ``epochs``, or ``lr`` is invalid, or if ``index`` is negative with integrated
+        gradients.
+    IndexError
+        If ``index`` is not a node of ``data``.
     ImportError
-        If ``integrated_gradients`` is requested without Captum.
+        If ``algorithm="integrated_gradients"`` and Captum is not installed.
     """
     if target not in _SUPPORTED_TARGETS:
         allowed = ", ".join(sorted(_SUPPORTED_TARGETS))
@@ -443,27 +458,27 @@ def explain_representation(
 
     _reject_unsupported_model(model)
     snapshot = _reject_unsupported_data(data)
-    was_training = model.training
-    try:
-        model.eval()
-        for parameter in model.parameters():
-            parameter.requires_grad_(False)
-        if algorithm == "integrated_gradients":
-            return _run_integrated_gradients(
+    snapshot = inputs_to_device(snapshot, next(model.parameters()).device)
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    with evaluation_mode(model), suspend_process_noise(model.koopman):
+        try:
+            for parameter in trainable:
+                parameter.requires_grad_(False)
+            if algorithm == "integrated_gradients":
+                return _run_integrated_gradients(
+                    model,
+                    snapshot,
+                    target=target,  # type: ignore[arg-type]
+                    index=index,
+                )
+            return _run_gnn_explainer(
                 model,
                 snapshot,
                 target=target,  # type: ignore[arg-type]
                 index=index,
+                epochs=epochs,
+                lr=lr,
             )
-        return _run_gnn_explainer(
-            model,
-            snapshot,
-            target=target,  # type: ignore[arg-type]
-            index=index,
-            epochs=epochs,
-            lr=lr,
-        )
-    finally:
-        for parameter in model.parameters():
-            parameter.requires_grad_(True)
-        model.train(was_training)
+        finally:
+            for parameter in trainable:
+                parameter.requires_grad_(True)

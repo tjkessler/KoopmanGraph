@@ -1,10 +1,4 @@
-"""Pair and sequence reconstruction / consistency objective composition.
-
-Owns one-step reconstruction and forward/backward consistency helpers used by
-:func:`~koopman_graph.training.objectives.compute_training_loss`. Shared pair
-utilities used by :mod:`~koopman_graph.training.extra_objectives` are documented
-non-private names (no cross-module leading-underscore imports).
-"""
+"""Loss terms for one time step: prediction, consistency, and autoencoding."""
 
 from __future__ import annotations
 
@@ -51,8 +45,15 @@ from koopman_graph.operators import (
     HypergraphKoopmanOperator,
 )
 from koopman_graph.operators.global_local import stack_latent_window
+from koopman_graph.operators.stochastic import (
+    process_noise_nll,
+    suspend_process_noise,
+)
 from koopman_graph.protocols import TrainableKoopmanModel
-from koopman_graph.training.latent_cache import latent_window_from_cache
+from koopman_graph.training.latent_cache import (
+    latent_window_from_cache,
+    with_learned_graph,
+)
 from koopman_graph.training.timestep_encode import encode_at_timestep
 
 if TYPE_CHECKING:
@@ -65,39 +66,38 @@ PairLossFn = Callable[[TrainableKoopmanModel, SnapshotSequence, int], Tensor]
 
 
 def _is_hetero_sequence(sequence: SnapshotSequence) -> bool:
-    """Return whether ``sequence`` is a multiplex hetero container.
+    """Return whether a sequence is heterogeneous.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Candidate training sequence.
+        Sequence to check.
 
     Returns
     -------
     bool
-        ``True`` when ``sequence`` is a
-        :class:`~koopman_graph.data.HeteroGraphSnapshotSequence`.
+        ``True`` for a :class:`~koopman_graph.data.HeteroGraphSnapshotSequence`.
     """
     return isinstance(sequence, HeteroGraphSnapshotSequence)
 
 
 def multiplex_node_features(snapshot: HeteroData) -> Tensor:
-    """Return the sole node-type feature matrix from a multiplex snapshot.
+    """Return the node features of a snapshot with one node type.
 
     Parameters
     ----------
     snapshot : HeteroData
-        Multiplex hetero snapshot (exactly one node type).
+        Snapshot with exactly one node type.
 
     Returns
     -------
     Tensor
-        Node features with shape ``(num_nodes, in_channels)``.
+        Node features ``(num_nodes, in_channels)``.
 
     Raises
     ------
     ValueError
-        If ``snapshot`` is not multiplex or is missing ``x``.
+        If there are several node types or ``x`` is missing.
     """
     node_types = tuple(snapshot.node_types)
     if len(node_types) != 1:
@@ -106,7 +106,7 @@ def multiplex_node_features(snapshot: HeteroData) -> Tensor:
             f"type; got {node_types!r}"
         )
         raise ValueError(msg)
-    features = snapshot[node_types[0]].x
+    features = getattr(snapshot[node_types[0]], "x", None)
     if features is None:
         msg = f"HeteroData node type {node_types[0]!r} is missing feature matrix x"
         raise ValueError(msg)
@@ -118,19 +118,19 @@ def _relation_banks_from_snapshot(
     *,
     num_relations: int,
 ) -> tuple[list[Tensor], list[Tensor | None]]:
-    """Resolve ordered relation banks from a multiplex ``HeteroData`` snapshot.
+    """Return the edges and weights of each relation, for one node type.
 
     Parameters
     ----------
     snapshot : HeteroData
-        Multiplex snapshot supplying edge types.
+        Snapshot with one node type.
     num_relations : int
-        Expected relation-bank length ``|R|``.
+        Expected number of relations.
 
     Returns
     -------
     tuple of list
-        Ordered ``edge_indices`` and optional ``edge_weights`` banks.
+        Edges and weights per relation, in order.
     """
     _, edge_indices, edge_weights = resolve_multiplex_relation_inputs(
         snapshot,
@@ -140,22 +140,22 @@ def _relation_banks_from_snapshot(
 
 
 def _hetero_num_relations(model: TrainableKoopmanModel) -> int:
-    """Return ``|R|`` from the active hetero operator or RelGraph decoder.
+    """Return the number of relations of a model.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model exposing a hetero Koopman operator or RelGraph decoder.
+        Model with a relational operator or decoder.
 
     Returns
     -------
     int
-        Number of relations ``|R|``.
+        Number of relations.
 
     Raises
     ------
     TypeError
-        If neither a hetero operator nor RelGraph decoder is present.
+        If the model has neither.
     """
     koopman = model.koopman
     if isinstance(koopman, HeteroGraphKoopmanOperator):
@@ -171,17 +171,17 @@ def _hetero_num_relations(model: TrainableKoopmanModel) -> int:
 
 
 def typed_hetero_node_types(model: TrainableKoopmanModel) -> tuple[str, ...] | None:
-    """Return ordered node types when ``model`` uses the typed hetero path.
+    """Return the node types of a model, if it has several.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose RelGraph peers are inspected.
+        The model.
 
     Returns
     -------
     tuple of str or None
-        Stacking order of node types, or ``None`` for the multiplex path.
+        Node types in order, or ``None`` with a single type.
     """
     for module in (getattr(model, "encoder", None), getattr(model, "decoder", None)):
         if (
@@ -196,17 +196,17 @@ def typed_hetero_node_types(model: TrainableKoopmanModel) -> tuple[str, ...] | N
 def _typed_hetero_edge_types(
     model: TrainableKoopmanModel,
 ) -> tuple[tuple[str, str, str], ...] | None:
-    """Return the declared relation-bank order for a typed hetero model.
+    """Return the edge types of a model with several node types.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose encoder / decoder / operator declare relation order.
+        The model.
 
     Returns
     -------
     tuple of tuple of str or None
-        Ordered ``(src, rel, dst)`` triples, or ``None`` when unavailable.
+        ``(source, relation, target)`` triples in order, or ``None``.
     """
     for module in (getattr(model, "encoder", None), getattr(model, "decoder", None)):
         declared = getattr(module, "edge_types", None)
@@ -222,24 +222,24 @@ def typed_node_features(
     snapshot: HeteroData,
     node_types: Sequence[str],
 ) -> dict[str, Tensor]:
-    """Return per-type feature matrices from a typed hetero snapshot.
+    """Return the features of each node type.
 
     Parameters
     ----------
     snapshot : HeteroData
-        Typed hetero snapshot.
+        Snapshot with several node types.
     node_types : sequence of str
-        Ordered node-type names to extract.
+        Node types to read.
 
     Returns
     -------
     dict of str to Tensor
-        Feature matrix ``(N_τ, F_τ)`` per node type.
+        Features ``(N_τ, F_τ)`` of each type.
 
     Raises
     ------
     ValueError
-        If a node type or its ``x`` matrix is missing.
+        If a type or its features are missing.
     """
     features: dict[str, Tensor] = {}
     available = set(snapshot.node_types)
@@ -264,22 +264,22 @@ def _hetero_relation_banks(
     *,
     num_relations: int,
 ) -> tuple[list[Tensor], list[Tensor | None], dict[str, int] | None]:
-    """Resolve relation banks (and typed counts) from a hetero snapshot.
+    """Return the edges and weights of each relation, and the nodes per type.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model providing typed metadata.
+        Model that defines the order of types.
     snapshot : HeteroData
-        Snapshot supplying edge stores.
+        Snapshot that supplies the edges.
     num_relations : int
-        Expected relation-bank length ``|R|``.
+        Expected number of relations.
 
     Returns
     -------
     tuple
-        ``(edge_indices, edge_weights, num_nodes_dict)`` with
-        ``num_nodes_dict`` set only for the typed path.
+        ``(edge_indices, edge_weights, num_nodes_dict)``. ``num_nodes_dict`` is ``None``
+        with a single node type.
     """
     node_types = typed_hetero_node_types(model)
     if node_types is None:
@@ -301,24 +301,24 @@ def stack_typed_masks(
     masks: Mapping[str, Tensor],
     node_types: Sequence[str],
 ) -> Tensor:
-    """Stack per-type boolean node masks into the shared stacked order.
+    """Join the masks of all node types into one.
 
     Parameters
     ----------
     masks : mapping of str to Tensor
-        Boolean masks with shape ``(N_τ,)`` per node type.
+        Boolean mask ``(N_τ,)`` of each type.
     node_types : sequence of str
-        Stacking order.
+        Node types in the order in which they are stacked.
 
     Returns
     -------
     Tensor
-        Boolean mask with shape ``(N,)`` where ``N = Σ_τ N_τ``.
+        Boolean mask with one entry per node.
 
     Raises
     ------
     ValueError
-        If a node type is missing from ``masks``.
+        If a type has no mask.
     """
     blocks: list[Tensor] = []
     for name in node_types:
@@ -330,16 +330,18 @@ def stack_typed_masks(
 
 
 def _model_is_rectangular_hetero(model: TrainableKoopmanModel) -> bool:
-    """Return whether ``model`` uses unequal per-type latent widths.
+    """Return whether node types have different latent widths.
 
     Parameters
     ----------
-    model
-        See signature.
+    model : TrainableKoopmanModel
+        The model.
 
     Returns
     -------
-        See signature."""
+    bool
+        ``True`` if some type has another width than ``latent_dim``.
+    """
     koopman = getattr(model, "koopman", None)
     if koopman is not None and bool(getattr(koopman, "is_rectangular", False)):
         return True
@@ -351,23 +353,22 @@ def _reject_rectangular_presence_stack(
     sequence: SnapshotSequence,
     model: TrainableKoopmanModel | None,
 ) -> None:
-    """Reject stacked latent masks when rectangular widths meet presence.
+    """Raise an error if presence masks meet different latent widths.
 
-    Per-type feature-space losses remain valid under unequal ``d_τ``. The
-    stacked latent consistency path assumes one mask entry per node row and
-    shared latent width; rectangular stacking is ``Σ_τ N_τ d_τ``.
+    A stacked mask has one entry per node, which does not fit latent states of different
+    widths.
 
     Parameters
     ----------
     sequence : HeteroGraphSnapshotSequence
-        Sequence that may carry presence masks.
+        Sequence that may have presence masks.
     model : TrainableKoopmanModel or None
-        Model whose rectangular flag is checked when provided.
+        The model, if known.
 
     Raises
     ------
     ValueError
-        If presence masks are attached and the model is rectangular.
+        If the sequence has presence masks and node types have different latent widths.
     """
     if model is None or not sequence.has_presence_masks:
         return
@@ -390,27 +391,25 @@ def _hetero_pair_mask(
     *,
     model: TrainableKoopmanModel | None = None,
 ) -> Tensor | None:
-    """Return the stacked latent pair mask for a hetero sequence.
+    """Return the mask of nodes that count in one step, for a heterogeneous sequence.
 
-    Uses :meth:`~koopman_graph.data.HeteroGraphSnapshotSequence.pair_loss_mask`
-    (present ∧ observed). Raises when presence masks meet rectangular
-    ``latent_dims`` on this stacked path.
+    A node counts if it is present and observed before and after the step.
 
     Parameters
     ----------
     sequence : HeteroGraphSnapshotSequence
-        Hetero training sequence.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot in the pair.
+        Position of the snapshot before the step.
     node_types : sequence of str or None
-        Typed stacking order, or ``None`` for the multiplex path.
+        Node types in order, or ``None`` with a single type.
     model : TrainableKoopmanModel or None, optional
-        Used to detect rectangular ``latent_dims`` when presence masks exist.
+        Model, to check its latent widths.
 
     Returns
     -------
     Tensor or None
-        Boolean mask over stacked rows, or ``None`` when masks are absent.
+        Boolean mask over all nodes, or ``None`` if the sequence has no masks.
     """
     assert isinstance(sequence, HeteroGraphSnapshotSequence)
     masks = sequence.pair_loss_mask(timestep)
@@ -425,23 +424,19 @@ def _hetero_target_masks(
     sequence: SnapshotSequence,
     timestep: int,
 ) -> dict[str, Tensor] | None:
-    """Return per-type target masks at ``timestep`` for a hetero sequence.
-
-    Uses :meth:`~koopman_graph.data.HeteroGraphSnapshotSequence.loss_mask_at`
-    (present ∧ observed). Feature-space losses accept these masks under both
-    shared-d and rectangular ``latent_dims``.
+    """Return the masks of present and observed nodes of one snapshot, per type.
 
     Parameters
     ----------
     sequence : HeteroGraphSnapshotSequence
-        Hetero training sequence.
+        Training trajectory.
     timestep : int
-        Snapshot index of the prediction target.
+        Position of the snapshot.
 
     Returns
     -------
     dict of str to Tensor or None
-        Per-type boolean masks, or ``None`` when masks are absent.
+        Boolean mask per node type, or ``None`` if the sequence has no masks.
     """
     assert isinstance(sequence, HeteroGraphSnapshotSequence)
     masks = sequence.loss_mask_at(timestep)
@@ -457,23 +452,23 @@ def _hetero_prediction_loss(
     node_types: Sequence[str] | None,
     target_masks: Mapping[str, Tensor] | None,
 ) -> Tensor:
-    """Average reconstruction MSE for a multiplex or typed prediction.
+    """Return the prediction error of a heterogeneous model.
 
     Parameters
     ----------
     prediction : Tensor or mapping of str to Tensor
-        Decoded features (per-type mapping for typed decoders).
+        Predicted features, per type if there are several.
     target_snapshot : HeteroData
-        Target snapshot supplying ``x`` per node type.
+        Snapshot to compare with.
     node_types : sequence of str or None
-        Typed stacking order, or ``None`` for the multiplex path.
+        Node types in order, or ``None`` with a single type.
     target_masks : mapping of str to Tensor or None
-        Optional per-type observation masks at the target snapshot.
+        Observed nodes per type.
 
     Returns
     -------
     Tensor
-        Scalar loss (mean over node types for the typed path).
+        Mean squared error, averaged over the node types.
     """
     if node_types is None or isinstance(prediction, Tensor):
         target = multiplex_node_features(target_snapshot)
@@ -500,26 +495,23 @@ def teacher_forced_latent_window(
     sequence: GraphSnapshotSequence,
     timestep: int,
 ) -> Tensor | None:
-    """Build a teacher-forced latent window for global/local operators.
+    """Encode the last snapshots for a ``"global_local"`` operator.
 
-    Encodes snapshots ``[t-w+1, …, t]`` (left-padded by the earliest available
-    encoding) when ``model.koopman`` is a
-    :class:`~koopman_graph.operators.GlobalLocalKoopmanOperator`. Returns
-    ``None`` for other operator kinds.
+    If the trajectory is too short, its first state is repeated.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Trainable model with an encoder.
+        Model that encodes.
     sequence : GraphSnapshotSequence
-        Source trajectory.
+        Training trajectory.
     timestep : int
-        Index ``t`` of the state being advanced.
+        Position of the last snapshot of the window.
 
     Returns
     -------
     Tensor or None
-        Window with shape ``(w, ..., d)``, or ``None``.
+        Latent states ``(w, ..., d)``, or ``None`` for other operators.
     """
     koopman = model.koopman
     if not isinstance(koopman, GlobalLocalKoopmanOperator):
@@ -539,23 +531,23 @@ def _pair_latents(
     *,
     cache: SequenceLatentCache | None,
 ) -> tuple[Tensor, Tensor]:
-    """Return ``(z_t, z_{t+1})`` from ``cache`` or by encoding.
+    """Return the latent states before and after one step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose encoder produces latents when ``cache`` is absent.
+        Model that encodes, if ``cache`` is missing.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot window aligned with ``cache`` when provided.
+        Training trajectory.
     timestep : int
-        Index ``t`` of the first latent in the pair.
+        Position of the snapshot before the step.
     cache : SequenceLatentCache or None
-        Shared teacher-forced latents, or ``None`` to encode on demand.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     tuple of Tensor
-        Latents ``(z_t, z_{t+1})``.
+        The two latent states.
     """
     if cache is not None:
         return cache.z[timestep], cache.z[timestep + 1]
@@ -572,26 +564,23 @@ def _pair_latent_window(
     *,
     cache: SequenceLatentCache | None,
 ) -> Tensor | None:
-    """Return a teacher-forced global/local window from cache or encodes.
+    """Return the last latent states for a ``"global_local"`` operator.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model used when ``cache`` is ``None`` or to detect global/local
-        operators.
+        Model that encodes, if ``cache`` is missing.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot window aligned with ``cache`` when provided.
+        Training trajectory.
     timestep : int
-        Index ``t`` of the state being advanced.
+        Position of the last snapshot of the window.
     cache : SequenceLatentCache or None
-        Shared teacher-forced latents, or ``None`` to encode on demand.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor or None
-        Stacked latent window for
-        :class:`~koopman_graph.operators.GlobalLocalKoopmanOperator`, else
-        ``None``.
+        Latent states, or ``None`` for other operators.
     """
     if cache is None:
         return teacher_forced_latent_window(model, sequence, timestep)
@@ -602,44 +591,40 @@ def _pair_latent_window(
 
 
 def model_default_delta_t(model: TrainableKoopmanModel) -> float:
-    """Return the model-backed continuous default interval.
-
-    Uses :meth:`~koopman_graph.protocols.TrainableKoopmanModel.resolve_delta_t`
-    so training matches the model forward/env policy.
+    """Return the default time interval of a model.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Trainable model exposing ``resolve_delta_t``.
+        The model.
 
     Returns
     -------
     float
-        Default continuous integration interval.
+        Its interval.
     """
     return float(model.resolve_delta_t(None))
 
 
 def pair_control(sequence: SnapshotSequence, timestep: int) -> Tensor | None:
-    """Return the control input for transition ``timestep -> timestep + 1``.
+    """Return the control input of one step.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot sequence that may carry controls.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot in the transition pair.
+        Position of the snapshot before the step.
 
     Returns
     -------
     Tensor or None
-        Control tensor when present, otherwise ``None``.
+        Control input, or ``None`` if the sequence has none.
 
     Raises
     ------
     ValueError
-        If a hetero sequence carries controls (``control_at`` is not
-        implemented for multiplex containers yet).
+        If a heterogeneous sequence has controls, which are not supported.
     """
     if not sequence.has_controls:
         return None
@@ -654,19 +639,19 @@ def pair_control(sequence: SnapshotSequence, timestep: int) -> Tensor | None:
 
 
 def pair_parameters(sequence: SnapshotSequence, timestep: int) -> Tensor | None:
-    """Return the regime coordinate for transition ``timestep -> timestep + 1``.
+    """Return the operating condition of one step.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot sequence that may carry ``parameter_trajectory``.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot in the transition pair.
+        Position of the snapshot before the step.
 
     Returns
     -------
     Tensor or None
-        :math:`\\mu` with shape ``(d_mu,)`` when present, otherwise ``None``.
+        :math:`\\mu` with shape ``(d_mu,)``, or ``None`` if the sequence has none.
     """
     trajectory = getattr(sequence, "parameter_trajectory", None)
     if trajectory is None:
@@ -679,26 +664,26 @@ def mean_pair_sequence_loss(
     sequence: SnapshotSequence,
     pair_fn: PairLossFn,
 ) -> Tensor:
-    """Average a pair-wise loss function over consecutive snapshots.
+    """Average a loss over all steps of a trajectory.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model passed through to ``pair_fn``.
-    sequence : :class:`~koopman_graph.data.GraphSnapshotSequence`
-        Time-ordered snapshots with at least two timesteps.
+        Model passed to ``pair_fn``.
+    sequence : SnapshotSequence
+        Trajectory with at least two snapshots.
     pair_fn : callable
-        Function mapping ``(model, sequence, timestep)`` to a scalar loss.
+        Function from ``(model, sequence, timestep)`` to a loss.
 
     Returns
     -------
     Tensor
-        Scalar average loss over all consecutive pairs.
+        Mean loss.
 
     Raises
     ------
     ValueError
-        If ``sequence`` contains fewer than two snapshots.
+        If the sequence has fewer than two snapshots.
     """
     if sequence.num_timesteps < 2:
         msg = "GraphSnapshotSequence must contain at least 2 snapshots for training"
@@ -711,7 +696,7 @@ def mean_pair_sequence_loss(
     return total_loss / num_pairs
 
 
-# Backward-compatible alias for in-module call sites / tests.
+# Shorter name used in this module and in tests.
 _encode_at = encode_at_timestep
 
 
@@ -724,29 +709,33 @@ def one_step_loss(
     delta_t: float | Tensor | None = None,
     target_mask: Tensor | None = None,
 ) -> Tensor:
-    """Compute one-step MSE between model prediction and the next snapshot.
+    """Return the mean squared error of a one-step prediction.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
+        The model.
     snapshot_t : Data or HeteroData
-        Graph snapshot at time ``t``.
+        Snapshot before the step.
     snapshot_t1 : Data or HeteroData
-        Graph snapshot at time ``t+1`` (prediction target).
+        Snapshot after the step.
     control : Tensor or None, optional
-        Control input driving the transition from ``t`` to ``t+1``.
+        Control input during the step.
     delta_t : float, Tensor, or None, optional
-        Integration interval for continuous-time models.
+        Time between the snapshots, for continuous models.
     target_mask : Tensor or None, optional
-        Boolean node mask with shape ``(num_nodes,)``. When provided, the loss
-        averages only over observed nodes at the target snapshot.
-        Homogeneous-only today.
+        Observed nodes after the step, with shape ``(num_nodes,)``. Only they count. Not
+        available for ``HeteroData``.
 
     Returns
     -------
     Tensor
-        Scalar mean-squared error loss.
+        The error. With several node types, the mean of the errors of the types.
+
+    Raises
+    ------
+    ValueError
+        If ``target_mask`` is given for a ``HeteroData`` snapshot.
     """
     prediction = model(snapshot_t, control=control, delta_t=delta_t)
     if isinstance(snapshot_t1, HeteroData):
@@ -772,23 +761,23 @@ def _forward_consistency_pair(
     *,
     cache: SequenceLatentCache | None = None,
 ) -> Tensor:
-    """Compute forward consistency loss for one consecutive snapshot pair.
+    """Return the forward consistency loss of one step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot sequence containing the consecutive pair.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot ``t`` in the pair ``(t, t+1)``.
+        Position of the snapshot before the step.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When set, skips per-pair encoding.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar forward consistency loss for the pair.
+        The loss.
     """
     snapshot_t1 = sequence[timestep + 1]
     z_t, z_t1 = _pair_latents(model, sequence, timestep, cache=cache)
@@ -823,7 +812,7 @@ def _forward_consistency_pair(
 
     assert isinstance(sequence, GraphSnapshotSequence)
     pair_mask = sequence.pair_loss_mask(timestep)
-    # Align with rollout decode policy: advance under the target snapshot topology.
+    # Use the graph after the step, as in forecasts.
     edge_index = snapshot_t1.edge_index
     edge_weight = getattr(snapshot_t1, "edge_weight", None)
     return _FORWARD_CONSISTENCY_LOSS(
@@ -841,7 +830,73 @@ def _forward_consistency_pair(
         tail_index=snapshot_tail_index(snapshot_t1),
         head_index=snapshot_head_index(snapshot_t1),
         latent_window=_pair_latent_window(model, sequence, timestep, cache=cache),
+        parameters=pair_parameters(sequence, timestep),
     )
+
+
+def compute_process_noise_nll(
+    model: TrainableKoopmanModel,
+    sequence: SnapshotSequence,
+    *,
+    cache: SequenceLatentCache | None = None,
+) -> Tensor:
+    """Return the likelihood term that trains the noise of stochastic models.
+
+    Only the noise scale receives a gradient.
+
+    Parameters
+    ----------
+    model : TrainableKoopmanModel
+        Model with ``dynamics_mode="stochastic"``.
+    sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
+        Training trajectory.
+    cache : SequenceLatentCache or None, optional
+        Encoded trajectory, if already computed.
+
+    Returns
+    -------
+    Tensor
+        Mean negative log-likelihood of the one-step residuals, per latent coordinate.
+    """
+    koopman = model.koopman
+    residuals: list[Tensor] = []
+    with torch.no_grad(), suspend_process_noise(koopman):
+        sequence, cache = with_learned_graph(model, sequence, cache)
+        for timestep in range(sequence.num_timesteps - 1):
+            target = sequence[timestep + 1]
+            z_t, z_t1 = _pair_latents(model, sequence, timestep, cache=cache)
+            topology: dict[str, object]
+            if _is_hetero_sequence(sequence):
+                edge_indices, edge_weights, num_nodes_dict = _hetero_relation_banks(
+                    model, target, num_relations=_hetero_num_relations(model)
+                )
+                topology = {
+                    "edge_indices": edge_indices,
+                    "edge_weights": edge_weights,
+                    "num_nodes_dict": num_nodes_dict,
+                }
+                mask = _hetero_pair_mask(
+                    sequence, timestep, typed_hetero_node_types(model), model=model
+                )
+            else:
+                topology = {
+                    "edge_index": target.edge_index,
+                    "edge_weight": getattr(target, "edge_weight", None),
+                }
+                mask = sequence.pair_loss_mask(timestep)
+            mean = propagate_latent(
+                koopman,
+                z_t,
+                control=pair_control(sequence, timestep),
+                default_delta_t=model_default_delta_t(model),
+                **topology,  # type: ignore[arg-type]
+            )
+            residual = (z_t1 - mean).reshape(-1, mean.shape[-1])
+            residuals.append(residual if mask is None else residual[mask])
+    stacked = torch.cat(residuals)
+    if stacked.numel() == 0:
+        return torch.zeros((), device=stacked.device)
+    return process_noise_nll(stacked, koopman)
 
 
 def _backward_consistency_pair(
@@ -852,30 +907,30 @@ def _backward_consistency_pair(
     inverse_matrix: Tensor | None = None,
     cache: SequenceLatentCache | None = None,
 ) -> Tensor:
-    """Compute backward consistency loss for one consecutive snapshot pair.
+    """Return the backward consistency loss of one step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot sequence containing the consecutive pair.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot ``t`` in the pair ``(t, t+1)``.
+        Position of the snapshot before the step.
     inverse_matrix : Tensor or None, optional
-        Precomputed dense inverse matrix reused across pair evaluations.
+        Inverse of the operator, if already computed.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When set, skips per-pair encoding.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar backward consistency loss for the pair.
+        The loss.
 
     Raises
     ------
     ValueError
-        If ``sequence`` is multiplex hetero (unsupported in this release).
+        If the sequence is heterogeneous.
     """
     if _is_hetero_sequence(sequence):
         msg = (
@@ -920,27 +975,31 @@ def _homogeneous_operator_topology(
     snapshot_t: Data,
     snapshot_t1: Data,
 ) -> tuple[Tensor, Tensor | None]:
-    """Return operator topology for a homogeneous one-step pair.
+    """Return the edges that the operator uses in one step.
 
-    Recursive graph-state uses predicted :math:`\\hat A_{t+1}=g_\\phi(z_t)`
-    with sigmoid weights. Otherwise the teacher target snapshot topology
-    is used.
+    These are the predicted edges if the model is trained on them, and otherwise the
+    edges after the step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model exposing ``predicted_topology`` when recursive.
+        The model.
     z : Tensor
-        Encoded latents at time ``t``.
+        Latent state before the step.
     snapshot_t : Data
-        Source snapshot (candidate seed).
+        Snapshot before the step.
     snapshot_t1 : Data
-        Teacher target snapshot.
+        Snapshot after the step.
 
     Returns
     -------
-    tuple[Tensor, Tensor or None]
-        COO index and optional weights for the operator step.
+    tuple
+        Edges, and weights or ``None``.
+
+    Raises
+    ------
+    ValueError
+        If the model trains on predicted edges but has no ``predicted_topology``.
     """
     if recursive_training_enabled(model):
         head = getattr(model, "predicted_topology", None)
@@ -958,29 +1017,30 @@ def one_step_prediction(
     *,
     cache: SequenceLatentCache | None = None,
 ) -> Tensor | dict[str, Tensor]:
-    """Decode the one-step forecast for pair ``(timestep, timestep + 1)``.
-
-    When ``cache`` is set (or delay / global-local requires it), uses
-    encode→advance→decode with cached or freshly encoded ``z_t``. Otherwise
-    falls back to ``model(source, …)``.
+    """Predict the snapshot after one step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model implementing encode / advance / decode (or a single-step forward).
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot sequence that may carry control inputs.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot in the transition pair.
+        Position of the snapshot before the step.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When set, always uses the
-        encode→advance→decode path so reconstruction reuses cached ``z_t``.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor or dict of str to Tensor
-        Decoded node features at the predicted next step (one tensor per node
-        type for typed hetero models).
+        Predicted node features, per type if there are several.
+
+    Raises
+    ------
+    TypeError
+        If the sequence holds ``HeteroData`` and the decoder does not support it.
+    ValueError
+        If the decoder needs hyperedges and the snapshot has none.
     """
     if _is_hetero_sequence(sequence):
         snapshot_t = sequence[timestep]
@@ -1003,11 +1063,6 @@ def one_step_prediction(
             snapshot_t1,
             num_relations=num_relations,
         )
-        edge_indices_t, edge_weights_t, _ = _hetero_relation_banks(
-            model,
-            snapshot_t,
-            num_relations=num_relations,
-        )
         z_next = propagate_latent(
             model.koopman,
             z,
@@ -1024,17 +1079,18 @@ def one_step_prediction(
         if model.decoder.is_typed:
             return model.decoder(
                 z_next,
-                edge_indices_t,
-                edge_weights_t,
+                edge_indices_t1,
+                edge_weights_t1,
                 num_nodes_dict=num_nodes_dict,
             )
-        return model.decoder(z_next, edge_indices_t, edge_weights_t)
+        return model.decoder(z_next, edge_indices_t1, edge_weights_t1)
 
     n_delays = int(getattr(model, "n_delays", 1))
     uses_global_local = isinstance(model.koopman, GlobalLocalKoopmanOperator)
     use_encode_path = (
         cache is not None
         or uses_global_local
+        or sequence.is_dynamic_topology
         or (n_delays > 1 and callable(getattr(model, "encode_at", None)))
         or recursive_training_enabled(model)
     )
@@ -1070,28 +1126,17 @@ def one_step_prediction(
             parameters=pair_parameters(sequence, timestep),
         )
         if isinstance(model.decoder, HypergraphDecoder):
-            hyperedge_index = snapshot_hyperedge_index(snapshot_t)
+            hyperedge_index = snapshot_hyperedge_index(snapshot_t1)
             if hyperedge_index is None:
                 msg = "HypergraphDecoder requires hyperedge_index on training snapshots"
                 raise ValueError(msg)
             return model.decoder(
                 z_next,
                 hyperedge_index,
-                snapshot_hyperedge_weight(snapshot_t),
+                snapshot_hyperedge_weight(snapshot_t1),
             )
-        decode_index = (
-            op_index if recursive_training_enabled(model) else snapshot_t.edge_index
-        )
-        decode_weight = (
-            op_weight
-            if recursive_training_enabled(model)
-            else getattr(snapshot_t, "edge_weight", None)
-        )
-        return model.decoder(
-            z_next,
-            decode_index,
-            decode_weight,
-        )
+        # Decode on the graph after the step, as in forecasts.
+        return model.decoder(z_next, op_index, op_weight)
 
     kwargs: dict[str, object] = {
         "control": pair_control(sequence, timestep),
@@ -1118,27 +1163,26 @@ def one_step_predictions(
     *,
     cache: SequenceLatentCache,
 ) -> list[Tensor | dict[str, Tensor]]:
-    """Build one-step decoded forecasts for every consecutive pair.
+    """Predict the next snapshot at every step of a trajectory.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model used for advance / decode.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Time-ordered snapshots with at least two timesteps.
+        Trajectory with at least two snapshots.
     cache : SequenceLatentCache
-        Shared teacher-forced latents (required so each pair reuses ``z_t``).
+        Encoded trajectory.
 
     Returns
     -------
     list of Tensor or dict of str to Tensor
-        Length ``sequence.num_timesteps - 1``; index ``t`` is the forecast
-        from timestep ``t`` to ``t + 1``.
+        ``num_timesteps - 1`` predictions. Entry ``t`` belongs to snapshot ``t + 1``.
 
     Raises
     ------
     ValueError
-        If ``sequence`` contains fewer than two snapshots.
+        If the sequence has fewer than two snapshots.
     """
     if sequence.num_timesteps < 2:
         msg = "snapshot sequence must contain at least 2 snapshots for training"
@@ -1154,27 +1198,27 @@ def _reconstruction_from_predictions(
     sequence: SnapshotSequence,
     predictions: Sequence[Tensor | Mapping[str, Tensor]],
 ) -> Tensor:
-    """Average masked MSE between shared predictions and target snapshots.
+    """Average the error of predictions that are already computed.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model used only for device placement of the accumulator.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Target snapshots and optional observation masks.
+        Trajectory to compare with.
     predictions : sequence of Tensor
-        One-step decoded forecasts with length ``num_timesteps - 1``.
+        ``num_timesteps - 1`` predictions.
 
     Returns
     -------
     Tensor
-        Scalar mean reconstruction loss over consecutive pairs.
+        Mean loss.
 
     Raises
     ------
     ValueError
-        If ``sequence`` has fewer than two snapshots or ``predictions`` length
-        does not match the number of pairs.
+        If the sequence has fewer than two snapshots, or the number of predictions does
+        not match.
     """
     if sequence.num_timesteps < 2:
         msg = "snapshot sequence must contain at least 2 snapshots for training"
@@ -1220,28 +1264,27 @@ def _one_step_pair(
     *,
     cache: SequenceLatentCache | None = None,
 ) -> Tensor:
-    """Compute one-step loss for snapshot pair ``(timestep, timestep + 1)``.
+    """Return the prediction error of one step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model implementing a single-step forward pass.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Snapshot sequence that may carry control inputs.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot in the transition pair.
+        Position of the snapshot before the step.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When set, always uses the
-        encode→advance→decode path so reconstruction reuses cached ``z_t``.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar one-step reconstruction loss.
+        Mean squared error.
     """
     if _is_hetero_sequence(sequence):
         target_masks = _hetero_target_masks(sequence, timestep + 1)
-        if cache is None and target_masks is None:
+        if cache is None and target_masks is None and not sequence.is_dynamic_topology:
             return one_step_loss(
                 model,
                 sequence[timestep],
@@ -1264,13 +1307,13 @@ def _one_step_pair(
     assert isinstance(sequence, GraphSnapshotSequence)
     target_mask = sequence.loss_mask_at(timestep + 1)
 
-    # Without a cache on the plain one-step path, keep ``one_step_loss`` so
-    # deep-import monkeypatches of that helper remain effective.
+    # ``one_step_loss`` is called through the module, so tests can replace it.
     n_delays = int(getattr(model, "n_delays", 1))
     uses_global_local = isinstance(model.koopman, GlobalLocalKoopmanOperator)
     use_encode_path = (
         cache is not None
         or uses_global_local
+        or sequence.is_dynamic_topology
         or (n_delays > 1 and callable(getattr(model, "encode_at", None)))
     )
     if not use_encode_path:
@@ -1301,32 +1344,32 @@ def compute_sequence_loss(
     cache: SequenceLatentCache | None = None,
     predictions: Sequence[Tensor] | None = None,
 ) -> Tensor:
-    """Average one-step prediction loss over consecutive snapshot pairs.
+    """Average the one-step prediction error over a trajectory.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model implementing a single-step forward pass.
-    sequence : :class:`~koopman_graph.data.GraphSnapshotSequence`
-        Time-ordered snapshots with at least two timesteps.
+        The model.
+    sequence : SnapshotSequence
+        Trajectory with at least two snapshots.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When omitted, encodes per pair as before.
+        Encoded trajectory, if already computed.
     predictions : sequence of Tensor or None, optional
-        Precomputed one-step decoded forecasts (length ``T - 1``). When set,
-        reconstruction MSE uses these tensors and skips a second decode.
+        Predictions, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar average loss over all consecutive pairs.
+        Mean loss.
 
     Raises
     ------
     ValueError
-        If ``sequence`` contains fewer than two snapshots.
+        If the sequence has fewer than two snapshots.
     """
     if predictions is not None:
         return _reconstruction_from_predictions(model, sequence, predictions)
+    sequence, cache = with_learned_graph(model, sequence, cache)
     if cache is None:
         return mean_pair_sequence_loss(model, sequence, _one_step_pair)
     return mean_pair_sequence_loss(
@@ -1342,27 +1385,28 @@ def compute_forward_consistency_sequence_loss(
     *,
     cache: SequenceLatentCache | None = None,
 ) -> Tensor:
-    """Average forward consistency loss over consecutive snapshot pairs.
+    """Average the forward consistency loss over a trajectory.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Time-ordered snapshots with at least two timesteps.
+        Trajectory with at least two snapshots.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When omitted, encodes per pair as before.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar average forward consistency loss.
+        Mean loss.
 
     Raises
     ------
     ValueError
-        If ``sequence`` contains fewer than two snapshots.
+        If the sequence has fewer than two snapshots.
     """
+    sequence, cache = with_learned_graph(model, sequence, cache)
     if cache is None:
         return mean_pair_sequence_loss(
             model,
@@ -1376,6 +1420,193 @@ def compute_forward_consistency_sequence_loss(
     )
 
 
+def compute_autoencoding_sequence_loss(
+    model: TrainableKoopmanModel,
+    sequence: SnapshotSequence,
+    *,
+    cache: SequenceLatentCache | None = None,
+) -> Tensor:
+    """Average the autoencoding error over all snapshots.
+
+    This compares ``dec(enc(x_t))`` with ``x_t``. The operator is not involved, so this
+    term makes the encoder keep the whole state and not only the part that predicts the
+    next step.
+
+    Parameters
+    ----------
+    model : TrainableKoopmanModel
+        The model.
+    sequence : SnapshotSequence
+        Trajectory or window.
+    cache : SequenceLatentCache or None, optional
+        Encoded trajectory, if already computed.
+
+    Returns
+    -------
+    Tensor
+        Mean squared error over the observed nodes.
+    """
+    sequence, cache = with_learned_graph(model, sequence, cache)
+    total = torch.zeros((), device=next(model.parameters()).device)
+    for timestep in range(sequence.num_timesteps):
+        latent = (
+            cache.z[timestep]
+            if cache is not None
+            else encode_at_timestep(model, sequence, timestep)
+        )
+        total = total + _autoencoding_step_loss(model, sequence, timestep, latent)
+    return total / sequence.num_timesteps
+
+
+def _autoencoding_step_loss(
+    model: TrainableKoopmanModel,
+    sequence: SnapshotSequence,
+    timestep: int,
+    latent: Tensor,
+) -> Tensor:
+    """Return the autoencoding error of one snapshot.
+
+    Parameters
+    ----------
+    model : TrainableKoopmanModel
+        The model.
+    sequence : SnapshotSequence
+        Training trajectory.
+    timestep : int
+        Position of the snapshot.
+    latent : Tensor
+        Its latent state.
+
+    Returns
+    -------
+    Tensor
+        Mean squared error.
+
+    Raises
+    ------
+    TypeError
+        If the snapshot is ``HeteroData`` and the decoder does not support it.
+    ValueError
+        If the decoder needs hyperedges and the snapshot has none.
+    """
+    snapshot = sequence[timestep]
+    decoder = model.decoder
+    if isinstance(snapshot, HeteroData):
+        if not isinstance(decoder, RelGraphDecoder):
+            msg = "hetero autoencoding loss requires RelGraphDecoder"
+            raise TypeError(msg)
+        edge_indices, edge_weights, num_nodes_dict = _hetero_relation_banks(
+            model,
+            snapshot,
+            num_relations=_hetero_num_relations(model),
+        )
+        kwargs = {"num_nodes_dict": num_nodes_dict} if decoder.is_typed else {}
+        return _hetero_prediction_loss(
+            decoder(latent, edge_indices, edge_weights, **kwargs),
+            snapshot,
+            node_types=typed_hetero_node_types(model),
+            target_masks=_hetero_target_masks(sequence, timestep),
+        )
+    assert isinstance(sequence, GraphSnapshotSequence)
+    if isinstance(decoder, HypergraphDecoder):
+        hyperedge_index = snapshot_hyperedge_index(snapshot)
+        if hyperedge_index is None:
+            msg = "HypergraphDecoder requires hyperedge_index on training snapshots"
+            raise ValueError(msg)
+        decoded = decoder(latent, hyperedge_index, snapshot_hyperedge_weight(snapshot))
+    else:
+        decoded = decoder(latent, snapshot.edge_index, snapshot_edge_weight(snapshot))
+    mask = sequence.loss_mask_at(timestep)
+    if mask is None:
+        return nn.functional.mse_loss(decoded, snapshot.x)
+    return masked_mse_loss(decoded, snapshot.x, mask)
+
+
+def forward_normalization_scale(
+    sequence: SnapshotSequence,
+    cache: SequenceLatentCache,
+) -> Tensor:
+    """Return the factor that puts latent errors in the units of the features.
+
+    The factor is ``var(x) / var(z)`` over the trajectory. The scaled loss does not
+    change when the latent space is rescaled, and it changes with the units of the data
+    as the decoded losses do.
+
+    Parameters
+    ----------
+    sequence : SnapshotSequence
+        Trajectory that supplies the variance of the features.
+    cache : SequenceLatentCache
+        Encoded trajectory. Gradients flow through its variance.
+
+    Returns
+    -------
+    Tensor
+        The factor.
+    """
+    latents = torch.stack(list(cache.z))
+    if latents.ndim >= 3:
+        latents = latents.reshape(-1, latents.shape[-1])
+    latent_variance = latents.var(dim=0, unbiased=False).mean()
+    variances = []
+    for block in _feature_blocks(sequence):
+        flat = block.reshape(-1, block.shape[-1])
+        if flat.shape[0] > 0:
+            variances.append(flat.var(dim=0, unbiased=False).mean())
+    if not variances:  # nothing observed, so there is nothing to fit
+        return latent_variance.new_zeros(())
+    feature_variance = torch.stack(variances).mean().detach()
+    return feature_variance / latent_variance.clamp_min(latent_variance_floor(latents))
+
+
+def latent_variance_floor(latents: Tensor) -> Tensor:
+    """Return the smallest latent variance by which a loss may be divided.
+
+    Parameters
+    ----------
+    latents : Tensor
+        Latent states of one trajectory.
+
+    Returns
+    -------
+    Tensor
+        ``1e-8`` of the mean square, and at least ``1e-12``. An encoder with constant
+        output then still gives a finite loss and gradient.
+    """
+    return (1e-8 * latents.detach().square().mean()).clamp_min(1e-12)
+
+
+def _feature_blocks(sequence: SnapshotSequence) -> list[Tensor]:
+    """Return the observed feature values, one matrix per node type.
+
+    Parameters
+    ----------
+    sequence : SnapshotSequence
+        Training trajectory.
+
+    Returns
+    -------
+    list of Tensor
+        Matrices with shape ``(samples, features)``.
+    """
+    rows: dict[str, list[Tensor]] = {}
+    for timestep in range(sequence.num_timesteps):
+        snapshot = sequence[timestep]
+        if isinstance(snapshot, HeteroData):
+            masks = _hetero_target_masks(sequence, timestep) or {}
+            for name in snapshot.node_types:
+                block = snapshot[name].x
+                mask = masks.get(name)
+                rows.setdefault(name, []).append(block if mask is None else block[mask])
+            continue
+        assert isinstance(sequence, GraphSnapshotSequence)
+        mask = sequence.loss_mask_at(timestep)
+        rows.setdefault("", []).append(
+            snapshot.x if mask is None else snapshot.x[mask.bool()]
+        )
+    return [torch.cat(blocks) for blocks in rows.values()]
+
+
 def topologies_equal(
     edge_index_a: Tensor,
     edge_weight_a: Tensor | None,
@@ -1387,34 +1618,26 @@ def topologies_equal(
     hyperedge_index_b: Tensor | None = None,
     hyperedge_weight_b: Tensor | None = None,
 ) -> bool:
-    """Return whether two topology payloads are numerically identical.
+    """Return whether two graphs have the same edges, hyperedges, and weights.
 
-    Used as the evaluation-scoped fingerprint for dense networked inverse
-    reuse: cloned tensors with equal values share a cache entry even when
-    ``data_ptr`` differs. In-place edits that keep pointers but change values
-    are detected by content comparison on the next lookup.
+    Contents are compared, not memory addresses. The same edges in another order count
+    as different.
 
     Parameters
     ----------
     edge_index_a, edge_index_b : Tensor
-        Pairwise COO edge indices.
+        Edges.
     edge_weight_a, edge_weight_b : Tensor or None
-        Optional pairwise edge weights.
+        Edge weights.
     hyperedge_index_a, hyperedge_index_b : Tensor or None, optional
-        Optional bipartite hyperedge incidence (hypergraph operators).
+        Hyperedges.
     hyperedge_weight_a, hyperedge_weight_b : Tensor or None, optional
-        Optional hyperedge weights.
+        Hyperedge weights.
 
     Returns
     -------
     bool
-        ``True`` when pairwise (and hyperedge, when present) payloads match.
-
-    Notes
-    -----
-    Fingerprint is **content equality** (``torch.equal`` / ``allclose``), not
-    storage-pointer identity. Bilinear / pair-local self maps must not use a
-    shared inverse across pairs even when topology matches.
+        ``True`` if everything is equal.
     """
     if not torch.equal(edge_index_a, edge_index_b):
         return False
@@ -1422,7 +1645,7 @@ def topologies_equal(
         return False
     if edge_weight_a is not None:
         assert edge_weight_b is not None
-        if not torch.allclose(edge_weight_a, edge_weight_b, equal_nan=True):
+        if not torch.equal(edge_weight_a, edge_weight_b):
             return False
     if (hyperedge_index_a is None) != (hyperedge_index_b is None):
         return False
@@ -1434,7 +1657,7 @@ def topologies_equal(
         return False
     if hyperedge_weight_a is not None:
         assert hyperedge_weight_b is not None
-        if not torch.allclose(hyperedge_weight_a, hyperedge_weight_b, equal_nan=True):
+        if not torch.equal(hyperedge_weight_a, hyperedge_weight_b):
             return False
     return True
 
@@ -1443,19 +1666,19 @@ def _dense_networked_inverse_for_snapshot(
     koopman: GraphKoopmanOperator | HypergraphKoopmanOperator,
     snapshot: Data,
 ) -> Tensor | None:
-    """Build ``dense_effective_inverse`` for a pair-target snapshot topology.
+    """Return the inverse of the network operator on the graph of a snapshot.
 
     Parameters
     ----------
     koopman : GraphKoopmanOperator or HypergraphKoopmanOperator
-        Dense networked operator (``sparsity="dense"``).
+        Operator with ``sparsity="dense"``.
     snapshot : Data
-        Target snapshot (``sequence[t + 1]``) supplying topology.
+        Snapshot after the step.
 
     Returns
     -------
     Tensor or None
-        Dense inverse, or ``None`` when hypergraph incidence is missing.
+        The inverse, or ``None`` if a hypergraph operator gets no hyperedges.
     """
     num_nodes = int(snapshot.x.shape[0])
     if isinstance(koopman, GraphKoopmanOperator):
@@ -1487,22 +1710,21 @@ def _lookup_networked_inverse(
         ]
     ],
 ) -> Tensor | None:
-    """Return a cached or freshly built dense inverse for ``snapshot``.
+    """Return the inverse for the graph of a snapshot, computing it if needed.
 
     Parameters
     ----------
     koopman : GraphKoopmanOperator or HypergraphKoopmanOperator
-        Dense networked operator.
+        The operator.
     snapshot : Data
-        Pair-target topology carrier.
+        Snapshot after the step.
     cache : list of tuple
-        Evaluation-scoped entries
-        ``(edge_index, edge_weight, hyperedge_index, hyperedge_weight, inverse)``.
+        Inverses computed so far, each with the graph it belongs to.
 
     Returns
     -------
     Tensor or None
-        Inverse for this topology, or ``None`` if it cannot be built.
+        The inverse, or ``None`` if it cannot be computed.
     """
     edge_index = snapshot.edge_index
     edge_weight = snapshot_edge_weight(snapshot)
@@ -1540,36 +1762,34 @@ def compute_backward_consistency_sequence_loss(
     *,
     cache: SequenceLatentCache | None = None,
 ) -> Tensor:
-    """Average backward consistency loss over consecutive snapshot pairs.
+    """Average the backward consistency loss over a trajectory.
 
-    For discrete dense networked operators, reuses evaluation-scoped dense
-    inverses keyed by topology content (static: one inverse; dynamic: one per
-    distinct pair-target topology). Bilinear control never shares an inverse
-    across pairs because pair-local ``K_self`` makes the map control-dependent.
+    For ``sparsity="dense"``, the inverse is computed once per distinct graph. With
+    bilinear control it depends on the control and is computed in every step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Time-ordered snapshots with at least two timesteps. Multiplex hetero
-        sequences raise (unsupported).
+        Trajectory with at least two snapshots, not heterogeneous.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When omitted, encodes per pair as before.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar average backward consistency loss.
+        Mean loss.
 
     Raises
     ------
     ValueError
-        If ``sequence`` contains fewer than two snapshots.
+        If the sequence has fewer than two snapshots.
     """
     if sequence.num_timesteps < 2:
         msg = "GraphSnapshotSequence must contain at least 2 snapshots for training"
         raise ValueError(msg)
+    sequence, cache = with_learned_graph(model, sequence, cache)
 
     shared_inverse: Tensor | None = None
     networked_inverse_cache: (
@@ -1587,7 +1807,7 @@ def compute_backward_consistency_sequence_loss(
     koopman = model.koopman
     if model.dynamics_mode in {"discrete", "stochastic"}:
         if isinstance(koopman, (GraphKoopmanOperator, HypergraphKoopmanOperator)):
-            # Bilinear: pair-local effective K — never share inverses (TASK-1504).
+            # With bilinear control the operator differs in every step.
             if (
                 koopman.sparsity == "dense"
                 and getattr(koopman, "control_mode", "additive") != "bilinear"

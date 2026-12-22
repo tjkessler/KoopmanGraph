@@ -1,20 +1,17 @@
-"""STGODE-style continuous spatial-temporal forecaster baseline.
+"""STGODE: forecaster that integrates a graph-coupled ODE.
 
-Teaching-scale port of Fang et al., KDD 2021 ("Spatial-Temporal Graph ODE
-Networks for Traffic Flow Forecasting"): a short temporal encoder, then a
-graph-coupled ODE integrated with ``torchdiffeq``. Requires the optional
-``[baselines-ode]`` extra. Not a drop-in replacement for LibCity / the
-authors' PEMS training scripts.
+Compact version of Fang et al., KDD 2021 ("Spatial-Temporal Graph ODE Networks for
+Traffic Flow Forecasting"): a short temporal encoder, then an ODE on the graph,
+integrated with ``torchdiffeq``. Needs the ``baselines-ode`` extra.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any
 
 import torch
 from torch import Tensor, nn
-from torch_geometric.data import Data
 
 from koopman_graph.baselines.gnn.base import (
     GNNForecasterBaseline,
@@ -22,15 +19,13 @@ from koopman_graph.baselines.gnn.base import (
     random_walk_normalize,
 )
 from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
-from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
-from koopman_graph.graph_utils import snapshot_edge_weight
 
-# Resolved lazily by ``_require_odeint``: torchdiffeq imports scipy, which must
-# not load on ``import koopman_graph``. Tests monkeypatch this slot directly.
+# Imported on first use, because torchdiffeq loads SciPy and would slow down
+# ``import koopman_graph``. Tests replace this variable.
 _UNRESOLVED: Any = object()
 _odeint: Any = _UNRESOLVED
 
-# Teaching solver defaults (also listed in protocol deviations).
+# Solver settings, also listed in protocol().deviations.
 _SOLVER_METHOD = "dopri5"
 _SOLVER_RTOL = 1e-3
 _SOLVER_ATOL = 1e-4
@@ -115,6 +110,11 @@ class _GraphODEFunc(nn.Module):
         -------
         Tensor
             Time derivative with the same shape as ``hidden``.
+
+        Raises
+        ------
+        RuntimeError
+            If no adjacency matrix has been set.
         """
         if self._adjacency is None:
             msg = "Graph ODE adjacency must be set before integration"
@@ -124,12 +124,10 @@ class _GraphODEFunc(nn.Module):
 
 
 class STGODEBaseline(GNNForecasterBaseline):
-    """Lightweight STGODE-style forecaster (Fang et al., KDD 2021).
+    """STGODE forecaster with continuous dynamics on the graph (Fang et al., KDD 2021).
 
-    Encodes a lookback window with a short dilated temporal stack, integrates a
-    graph-coupled ODE with ``torchdiffeq.odeint``, and reads out the next frame.
-    Requires ``pip install koopman-graph[baselines-ode]``. Sized for in-repo
-    teaching comparisons — not a substitute for the authors' / LibCity stacks.
+    Encodes a window with dilated temporal convolutions, integrates a graph-coupled ODE,
+    and reads out the next frame. Needs ``pip install "koopman-graph[baselines-ode]"``.
 
     Spatial mixing uses the fitted topology (random-walk normalized). Semantic
     adjacency from the paper is omitted.
@@ -155,7 +153,7 @@ class STGODEBaseline(GNNForecasterBaseline):
         solver_rtol: float = _SOLVER_RTOL,
         solver_atol: float = _SOLVER_ATOL,
     ) -> None:
-        """Initialize the STGODE teaching baseline.
+        """Create the network.
 
         Parameters
         ----------
@@ -179,6 +177,12 @@ class STGODEBaseline(GNNForecasterBaseline):
             Relative solver tolerance. Default is ``1e-3``.
         solver_atol : float, optional
             Absolute solver tolerance. Default is ``1e-4``.
+
+        Raises
+        ------
+        ValueError
+            If ``num_layers`` is below 1, or if ``integration_time``, ``solver_rtol``,
+            or ``solver_atol`` is not positive.
         """
         super().__init__(
             in_channels,
@@ -221,13 +225,12 @@ class STGODEBaseline(GNNForecasterBaseline):
         self._cached_rw_adj: Tensor | None = None
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the STGODE teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Lookback, claimed evaluation horizon, split ratios, and deviations
-            versus Fang et al. / LibCity-style STGODE scripts.
+            Lookback, horizon, split, metric, and differences from Fang et al.
         """
         return self._teaching_protocol(
             name="stgode",
@@ -247,59 +250,46 @@ class STGODEBaseline(GNNForecasterBaseline):
             ),
         )
 
-    def fit(
-        self,
-        sequence: GraphSnapshotSequence | Sequence[Data],
-        *,
-        epochs: int = 40,
-        lr: float = 1e-3,
-        batch_size: int | None = None,
-        device: torch.device | str | None = None,
-    ) -> STGODEBaseline:
-        """Fit after caching RW-normalized adjacency for the static graph.
+    def _allocate_nodes(self, num_nodes: int) -> None:
+        """Fail early when the ODE solver extra is missing.
 
         Parameters
         ----------
-        sequence : GraphSnapshotSequence or sequence of Data
-            Training snapshots with fixed topology.
-        epochs : int, optional
-            Number of Adam epochs. Default is ``40``.
-        lr : float, optional
-            Adam learning rate. Default is ``1e-3``.
-        batch_size : int or None, optional
-            Mini-batch size over sliding windows.
-        device : torch.device, str, or None, optional
-            Training device.
-
-        Returns
-        -------
-        STGODEBaseline
-            ``self`` for sklearn-style chaining.
+        num_nodes : int
+            Node count of the training graph (unused).
         """
+        del num_nodes
         _require_odeint()
-        resolved = resolve_sequence(sequence)
-        train_device = (
-            torch.device(device)
-            if device is not None
-            else next(self.parameters()).device
-        )
-        edge_index = resolved.edge_index.to(train_device)
-        edge_weight = snapshot_edge_weight(resolved[0])
-        if edge_weight is not None:
-            edge_weight = edge_weight.to(train_device)
+
+    def _bind_topology(
+        self,
+        edge_index: Tensor,
+        edge_weight: Tensor | None,
+        num_nodes: int,
+    ) -> None:
+        """Cache the random-walk adjacency of a static graph.
+
+        Parameters
+        ----------
+        edge_index : Tensor
+            Graph connectivity.
+        edge_weight : Tensor or None
+            Optional edge weights.
+        num_nodes : int
+            Node count.
+        """
         self._cached_rw_adj = random_walk_normalize(
-            dense_adjacency(edge_index, edge_weight, resolved.num_nodes)
+            dense_adjacency(edge_index, edge_weight, num_nodes)
         )
-        try:
-            return super().fit(
-                resolved,
-                epochs=epochs,
-                lr=lr,
-                batch_size=batch_size,
-                device=device,
-            )
-        finally:
-            self._cached_rw_adj = None
+
+    def _release_topology(self) -> None:
+        """Drop the cached adjacency.
+
+        Notes
+        -----
+        Called after every fit and forecast, so a stale graph is never reused.
+        """
+        self._cached_rw_adj = None
 
     def predict_next(
         self,
@@ -324,6 +314,11 @@ class STGODEBaseline(GNNForecasterBaseline):
         Tensor
             Next-step features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)`` when ``history`` is batched.
+
+        Raises
+        ------
+        ValueError
+            If ``history`` is not three- or four-dimensional.
         """
         odeint = _require_odeint()
         squeeze = history.dim() == 3

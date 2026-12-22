@@ -1,9 +1,8 @@
-"""Total-least-squares Dynamic Mode Decomposition baseline.
+"""Total least squares dynamic mode decomposition.
 
-Fits a TLS linear map on jointly SVD-truncated stacked snapshot matrices
-(topology-blind). Same Data-only ``predict`` surface as
-:class:`~koopman_graph.baselines.DMDBaseline`. Primary-source citations are
-deferred to Sphinx Phase 61 verification.
+Ordinary least squares assumes that only the later snapshot of a pair is noisy. Total
+least squares treats both the same way, after a joint projection onto the leading
+singular directions.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from torch_geometric.data import Data
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_tls_row_operator,
     flatten_snapshots,
@@ -29,14 +29,11 @@ from koopman_graph.spectrum_types import KoopmanSpectrum, compute_spectrum
 
 
 class TLSDMDBaseline(ClassicalBaseline):
-    """Total-least-squares DMD baseline on flattened node states.
+    """Total least squares DMD, for noise in every snapshot.
 
-    Ignores graph message passing: each snapshot is reshaped into one vector
-    and a TLS linear map is fit. The learned operator follows
-    ``x_next = x @ K.T``.
-
-    Satisfies :class:`~koopman_graph.protocols.ForecastModel` and
-    :class:`~koopman_graph.protocols.UncontrolledForecastModel`.
+    Ordinary DMD treats the earlier snapshot of each pair as exact, which biases
+    eigenvalues toward decay. This fit treats both snapshots as noisy. The learned
+    operator follows ``x_next = x @ K.T``, and edges are ignored.
 
     Parameters
     ----------
@@ -44,8 +41,10 @@ class TLSDMDBaseline(ClassicalBaseline):
         Physical duration represented by one snapshot transition. Used by
         :meth:`spectrum`. Default is ``1.0``.
     rank : int or None or {"auto"}, optional
-        Truncated-SVD rank for the joint data matrix. ``None`` / ``"auto"``
-        follow the same semantics as :class:`~koopman_graph.baselines.DMDBaseline`.
+        Truncated-SVD rank for the joint data matrix. ``None`` keeps the
+        largest rank for which total least squares is well posed, which drops
+        directions that carry only noise; ``selected_rank`` stays ``None``.
+        ``"auto"`` follows :class:`~koopman_graph.baselines.DMDBaseline`.
         Default is ``None``.
     """
 
@@ -54,8 +53,8 @@ class TLSDMDBaseline(ClassicalBaseline):
 
         Returns
         -------
-        object
-            Function result.
+        bool
+            ``True`` when ``K`` is available.
         """
         return self.K is not None
 
@@ -82,6 +81,7 @@ class TLSDMDBaseline(ClassicalBaseline):
             dynamic topology, or rank is invalid.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         if resolved.num_timesteps < 2:
             msg = "TLSDMDBaseline.fit requires at least two snapshots"
@@ -111,6 +111,11 @@ class TLSDMDBaseline(ClassicalBaseline):
         list of Data
             Predicted graph snapshots with the same node/feature shape as the
             fitted training data.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1.
         """
         operator = self._require_operator()
         num_nodes, in_channels = self._require_graph_metadata()

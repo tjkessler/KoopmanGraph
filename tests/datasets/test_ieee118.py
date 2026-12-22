@@ -207,6 +207,21 @@ def test_load_topology_casts_tensor_dtypes(tmp_path: Path) -> None:
     assert loaded["edge_index"].dtype == torch.long
 
 
+@pytest.mark.parametrize("field", ["bus_types", "initial_features"])
+def test_load_topology_rebuilds_a_cache_without_a_field(
+    tmp_path: Path, field: str
+) -> None:
+    topology = topology_from_matpower_text(MINIMAL_MATPOWER)
+    torch.save({**topology.to_dict(), field: None}, _default_topology_path(tmp_path))
+    with patch(
+        "koopman_graph.datasets.ieee118.download_matpower_case118",
+        return_value=MINIMAL_MATPOWER,
+    ) as download_mock:
+        loaded = load_topology(tmp_path)
+    download_mock.assert_called_once()
+    assert getattr(loaded, field) is not None
+
+
 def test_ieee118_generate_rejects_wrong_bus_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -14,6 +14,10 @@ import pytest
 import torch
 from torch_geometric.data import Data
 
+# With pytest-xdist, warnings from two workers would otherwise import the package in two
+# threads of the main process at once, which fails.
+import koopman_graph  # noqa: F401
+
 
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]

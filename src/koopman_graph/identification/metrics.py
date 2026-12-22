@@ -1,15 +1,4 @@
-"""Finite-sample identification report helpers.
-
-Populate one-step latent mean squared error (MSE), a short latent
-rollout MSE, and the spectral radius of identified ``K``. When
-``gate_resdmd=True``, also fill the finite-dictionary ResDMD
-``spectral`` block. Invariance, reconstruction, and closure stay
-unset. These scalars are not Haseli–Cortés, certified ResDMD, or
-stability certificates.
-
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`.
-"""
+"""Error measures for operators fitted by least squares."""
 
 from __future__ import annotations
 
@@ -19,6 +8,7 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.identification.protocol import LatentPairs, OperatorSnapshot
 from koopman_graph.identification.report import (
     IdentificationReport,
@@ -36,38 +26,59 @@ DEFAULT_IDENTIFICATION_ROLLOUT_HORIZON = 5
 
 
 def _flatten_trailing(z_t: Tensor, z_next: Tensor) -> tuple[Tensor, Tensor]:
-    """Flatten encodings to ``(n_samples, d)``.
+    """Flatten encodings to one row per sample.
 
     Parameters
     ----------
     z_t : Tensor
-        Source encodings.
+        Encodings before the step.
     z_next : Tensor
-        Target encodings, same shape as ``z_t``.
+        Encodings after the step, with the same shape.
 
     Returns
     -------
     tuple of Tensor
-        Flattened source and target.
+        Both with shape ``(n_samples, d)``.
     """
     width = z_t.shape[-1]
     return z_t.reshape(-1, width), z_next.reshape(-1, width)
 
 
-def _one_step_mse(encodings: LatentPairs, matrix: Tensor) -> MetricBlock:
-    """Latent one-step mean squared error under ``z @ K.T``.
+def _measured_pairs(encodings: LatentPairs, measured: Tensor | None) -> LatentPairs:
+    """Leave out the pairs with a missing reading on either side.
 
     Parameters
     ----------
     encodings : LatentPairs
-        Consecutive encodings.
+        Pairs of consecutive encodings with shape ``(T - 1, N, d)``.
+    measured : Tensor or None
+        Which nodes were measured, with shape ``(T, N)``. ``None`` keeps all pairs.
+
+    Returns
+    -------
+    LatentPairs
+        The remaining pairs with shape ``(n_samples, d)``.
+    """
+    if measured is None:
+        return encodings
+    keep = measured[:-1] & measured[1:]
+    return LatentPairs(z_t=encodings.z_t[keep], z_next=encodings.z_next[keep])
+
+
+def _one_step_mse(encodings: LatentPairs, matrix: Tensor) -> MetricBlock:
+    """Compute the one-step mean squared error of ``z @ K.T``.
+
+    Parameters
+    ----------
+    encodings : LatentPairs
+        Pairs of consecutive encodings.
     matrix : Tensor
-        Identified ``K`` with shape ``(d, d)``.
+        Operator ``K`` with shape ``(d, d)``.
 
     Returns
     -------
     MetricBlock
-        MSE over tensor entries and the entry count.
+        Error averaged over all entries, and their number.
     """
     left, right = _flatten_trailing(encodings.z_t, encodings.z_next)
     residual = left @ matrix.T - right
@@ -81,27 +92,30 @@ def _rollout_mse(
     encodings: LatentPairs,
     matrix: Tensor,
     horizon: int,
+    measured: Tensor | None = None,
 ) -> MetricBlock:
-    """Latent multi-step MSE along the leading time axis.
+    """Compute the mean squared error of a forecast from the first encoding.
 
-    Restores a length-``T`` trajectory as ``[z_t[0], z_next[0], …]`` and
-    rolls ``z_t[0]`` for ``min(horizon, T-1)`` steps. For 2-D pairs the
-    sample axis is treated as time (one vector per row); prefer 3-D
-    ``(T-1, N, d)`` so nodes stay aligned.
+    The pairs are read as one trajectory along the first axis. Use shape ``(T - 1, N,
+    d)`` for several nodes, because each row of a ``(T - 1, d)`` tensor counts as one
+    time.
 
     Parameters
     ----------
     encodings : LatentPairs
-        Consecutive encodings.
+        Pairs of consecutive encodings.
     matrix : Tensor
-        Identified ``K``.
+        Operator ``K`` with shape ``(d, d)``.
     horizon : int
-        Maximum rollout steps.
+        Largest number of steps.
+    measured : Tensor or None, optional
+        Which nodes were measured, with shape ``(T, N)``. Only nodes measured at the
+        start and at the compared time count. ``None`` counts all.
 
     Returns
     -------
     MetricBlock
-        Mean squared error over rollout entries, or empty when ``T < 2``.
+        Error averaged over all steps and entries, empty without transitions.
     """
     stacked = torch.cat([encodings.z_t[:1], encodings.z_next], dim=0)
     n_times = stacked.shape[0]
@@ -114,6 +128,8 @@ def _rollout_mse(
     for step in range(1, steps + 1):
         predicted = predicted @ matrix.T
         err = (predicted - stacked[step]).square()
+        if measured is not None:
+            err = err[measured[0] & measured[step]]
         total = total + err.sum()
         n_samples += int(err.numel())
     mse = float((total / n_samples).item()) if n_samples else 0.0
@@ -121,17 +137,17 @@ def _rollout_mse(
 
 
 def _mean_metric(blocks: Sequence[MetricBlock]) -> MetricBlock:
-    """Weighted mean of MSE blocks by ``n_samples``.
+    """Average error blocks, weighted by their number of values.
 
     Parameters
     ----------
     blocks : sequence of MetricBlock
-        Per-trajectory summaries. Empty or unset blocks are skipped.
+        One block per trajectory. Empty blocks are skipped.
 
     Returns
     -------
     MetricBlock
-        Pooled MSE, or an empty block when nothing was scored.
+        Combined error, empty when all blocks are.
     """
     weighted = 0.0
     n_total = 0
@@ -150,19 +166,27 @@ def _spectral_reliability(
     *,
     tolerance: float,
 ) -> SpectralReliabilityBlock:
-    """Finite-dictionary ResDMD max residual on flattened latent pairs.
+    """Compute the largest ResDMD residual of latent pairs.
+
+    Without more pairs than latent dimensions the residual cannot be assessed. The
+    result is then ``polluted=True`` and ``residual_max=None``.
 
     Parameters
     ----------
     blocks : sequence of LatentPairs
-        Consecutive encodings (pooled along the sample axis).
+        Pairs of consecutive encodings, used together.
     tolerance : float
-        Pollution cutoff (same units as ResDMD residuals).
+        Largest accepted residual.
 
     Returns
     -------
     SpectralReliabilityBlock
-        ``residual_max`` and ``polluted`` (``residual_max > tolerance``).
+        Largest residual, and whether it exceeds ``tolerance``.
+
+    Raises
+    ------
+    ValueError
+        If the largest residual is negative or not finite.
     """
     from koopman_graph.analysis.resdmd import resdmd
 
@@ -175,6 +199,8 @@ def _spectral_reliability(
     psi0 = torch.cat(left_parts, dim=0)
     psi1 = torch.cat(right_parts, dim=0)
     report = resdmd(psi0, psi1, tolerance=tolerance)
+    if report.vacuous:
+        return SpectralReliabilityBlock(residual_max=None, polluted=True)
     residual_max = float(report.residuals.max().real.item())
     if not math.isfinite(residual_max) or residual_max < 0.0:
         msg = (
@@ -195,40 +221,40 @@ def build_identification_report(
     rollout_horizon: int = DEFAULT_IDENTIFICATION_ROLLOUT_HORIZON,
     gate_resdmd: bool = False,
     residual_tolerance: float = 1e-2,
+    measured: Sequence[Tensor | None] | None = None,
 ) -> IdentificationReport:
-    """Fill one-step, short rollout, and spectral-radius slots.
+    """Measure the errors and spectral radius of a fitted per-node operator.
 
-    Reconstruction, closure, and invariance stay empty. When
-    ``gate_resdmd`` is True, ``spectral`` records the max
-    finite-dictionary ResDMD residual on the flattened encodings.
-    ``rollout_horizon`` is a step count, not a physical duration.
+    Fills ``one_step``, ``rollout``, and ``stability`` of the report, and ``spectral``
+    when ``gate_resdmd`` is ``True``. All errors are in latent space.
 
     Parameters
     ----------
     encodings : LatentPairs or sequence of LatentPairs
-        Encodings used to score the snapshot (typically the same pairs
-        used to fit, or a re-encode after the last encoder step).
+        Pairs to measure the errors on, one object per trajectory. The errors are
+        in-sample when these pairs were used for fitting.
     snapshot : OperatorSnapshot
-        Identified dense ``matrix``.
+        Fitted operator with ``matrix`` set.
     rollout_horizon : int, optional
-        Maximum latent rollout steps. Default is ``5``.
+        Largest number of forecast steps. Default is ``5``.
     gate_resdmd : bool, optional
-        Fill :class:`~koopman_graph.identification.SpectralReliabilityBlock`.
-        Default is ``False``.
+        Also compute the largest ResDMD residual. Default is ``False``.
     residual_tolerance : float, optional
-        Pollution cutoff when ``gate_resdmd`` is True. Default ``1e-2``.
+        Residual above which the spectrum counts as polluted. Default is ``1e-2``.
+    measured : sequence of (Tensor or None), optional
+        For each trajectory, which nodes were measured, as a boolean mask with shape
+        ``(T, N)``. Missing readings do not count in the errors. Default counts all.
 
     Returns
     -------
     IdentificationReport
-        Frozen report with populated ``one_step``, ``rollout``, and
-        ``stability`` when ``matrix`` is set.
+        Errors and spectral radius.
 
     Raises
     ------
     ValueError
-        If ``snapshot.matrix`` is missing, ``rollout_horizon < 1``, or
-        ``residual_tolerance`` is invalid.
+        If ``snapshot.matrix`` is missing, ``rollout_horizon`` is below 1,
+        ``residual_tolerance`` is invalid, or ``measured`` has the wrong length.
     TypeError
         If ``gate_resdmd`` is not a ``bool``.
     """
@@ -256,7 +282,7 @@ def build_identification_report(
     if matrix is None:
         msg = "build_identification_report requires snapshot.matrix"
         raise ValueError(msg)
-    radius = float(torch.linalg.eigvals(matrix).abs().max().real.item())
+    radius = float(_linalg.eigvals(matrix).abs().max().real.item())
     if not math.isfinite(radius) or radius < 0.0:
         msg = f"spectral radius must be a finite non-negative float, got {radius!r}"
         raise ValueError(msg)
@@ -268,15 +294,25 @@ def build_identification_report(
         if not blocks:
             msg = "build_identification_report requires at least one LatentPairs"
             raise ValueError(msg)
+    masks = (None,) * len(blocks) if measured is None else tuple(measured)
+    if len(masks) != len(blocks):
+        msg = f"measured has {len(masks)} entries for {len(blocks)} trajectories"
+        raise ValueError(msg)
+    pairs = [
+        _measured_pairs(block, mask) for block, mask in zip(blocks, masks, strict=True)
+    ]
     spectral = (
-        _spectral_reliability(blocks, tolerance=float(residual_tolerance))
+        _spectral_reliability(pairs, tolerance=float(residual_tolerance))
         if gate_resdmd
         else SpectralReliabilityBlock()
     )
     return IdentificationReport(
-        one_step=_mean_metric([_one_step_mse(block, matrix) for block in blocks]),
+        one_step=_mean_metric([_one_step_mse(block, matrix) for block in pairs]),
         rollout=_mean_metric(
-            [_rollout_mse(block, matrix, rollout_horizon) for block in blocks]
+            [
+                _rollout_mse(block, matrix, rollout_horizon, mask)
+                for block, mask in zip(blocks, masks, strict=True)
+            ]
         ),
         spectral=spectral,
         stability=StabilityBlock(spectral_radius=radius),

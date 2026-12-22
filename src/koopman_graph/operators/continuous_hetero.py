@@ -1,39 +1,4 @@
-"""Continuous-time multiplex / typed relational (hetero) Koopman generator.
-
-Implements the topology-coupled generator::
-
-    L_eff = I_N ⊗ L_self + Σ_r Â_r ⊗ L_r                       (multiplex)
-    L_eff = diag_τ(I_{N_τ} ⊗ L_self^τ) + Σ_r Â_r ⊗ L_r          (typed)
-
-with one-step transition ``Φ(Δt) = exp(Δt L_eff)``. Typed operators may opt
-into unequal per-type latent widths ``d_τ`` via ``latent_dims`` (rectangular
-mode); relation factors are dense ``L_r ∈ R^{d_src×d_dst}`` with the same
-Appendix B / Q2=A Kronecker orientation as the discrete peer. Discrete
-multiplex / typed peers live in
-:mod:`koopman_graph.operators.heterogeneous`; the neighbor-only continuous
-networked peer lives in
-:mod:`koopman_graph.operators.continuous_graph`. This module intentionally
-reuses private node/edge-type and relation-tying helpers from
-:mod:`koopman_graph.operators.heterogeneous` (``_normalize_node_types``,
-``_normalize_edge_types``, ``_validate_relation_tying``,
-``_basis_factor_key``) so both the discrete and continuous hetero operators
-share one validated notion of node types, edge types, and relation tying.
-
-Dense-ceiling / Φ cost
-----------------------
-The dense path assembles ``L_eff ∈ R^{(N·d)×(N·d)}`` and forms
-``Φ(Δt) = exp(Δt L_eff)``. Storage and factorization therefore scale as
-``O((N·d)^2)`` (same dense-ceiling honesty as
-:class:`~koopman_graph.operators.ContinuousGraphKoopmanOperator` and the
-discrete
-:class:`~koopman_graph.operators.HeteroGraphKoopmanOperator` ``K_eff``
-path). Prefer modest ``N·d`` for the dense path; large graphs should use
-``sparsity="block_diagonal"`` (self-term only — ignores relation coupling;
-exact when relation generators are zero or relation graphs have no edges).
-Ephemeral ``L_eff`` / ``Φ`` caches are evaluation-scoped and never written
-to checkpoints (see
-:meth:`ContinuousHeteroGraphKoopmanOperator.clear_transition_cache`).
-"""
+"""The continuous-time operator for networks with several kinds of edges or nodes."""
 
 from __future__ import annotations
 
@@ -42,6 +7,7 @@ from collections.abc import Mapping, Sequence
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
 from koopman_graph.data import (
     latent_type_slices_from_dims,
     node_type_offsets,
@@ -53,19 +19,21 @@ from koopman_graph.graph_utils import (
     RelationNormalization,
     dense_relation_normalized_adjacency,
 )
+from koopman_graph.operators._cache import BoundedCache, ParameterStamp, is_same_content
 from koopman_graph.operators.continuous import ContinuousKoopmanOperator
 from koopman_graph.operators.continuous_propagation import (
-    advance_uncontrolled_fixed,
-    advance_van_loan,
+    advance_controlled_network,
 )
-from koopman_graph.operators.continuous_van_loan import van_loan_factors
 from koopman_graph.operators.contract import (
     InitMode,
     Parameterization,
     StabilityCertificate,
+    cache_is_differentiable,
+    coupling_noise,
 )
 from koopman_graph.operators.control import (
     ControlMode,
+    all_or_nothing,
     effective_bilinear_matrix,
     per_node_effective_bilinear_matrices,
 )
@@ -89,99 +57,61 @@ __all__ = [
 ]
 
 EdgeTypeTriple = tuple[str, str, str]
-_LeffCacheEntry = tuple[
-    list[Tensor], list[Tensor | None], int, torch.dtype, torch.device, Tensor
-]
-_PhiCacheEntry = tuple[
-    list[Tensor], list[Tensor | None], float, torch.dtype, torch.device, Tensor
-]
 
 
 class ContinuousHeteroGraphKoopmanOperator(nn.Module):
-    """Continuous-time multiplex / typed Koopman generator with relation coupling.
+    """One generator for each node's own state and one for each kind of edge.
 
-    Advances stacked node latents ``Z ∈ R^{N×d}`` over ``Δt`` via::
+    The stacked node states follow ``dz/dt = L_eff z`` with
+    ``L_eff = I ⊗ L_self + sum_r Â_r ⊗ L_r``, and a step of length ``Δt`` is
+    ``expm(L_eff Δt)``. ``Â_r`` is the normalized adjacency of relation ``r``.
 
-        vec(Z(t+Δt)) = exp(L_eff Δt) vec(Z(t))
+    This is the continuous-time version of
+    :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`, whose description
+    covers normalization, node types, latent widths, and shared relation matrices. Use
+    it for irregular sampling, or when you want growth rates per unit of time. Select it
+    with ``koopman="hetero_graph"`` and ``dynamics_mode="continuous"``.
 
-    With one node type (**multiplex**) ``L_self`` is a single ``d×d``
-    generator.     With two or more node types (**typed**) each type owns its own
-    ``L_self^τ ∈ R^{d_τ×d_τ}``. By default all types share the same width
-    ``d = latent_dim``; opt-in ``latent_dims`` enables unequal ``d_τ``
-    (**rectangular** mode) with flat latents of length ``Σ_τ N_τ·d_τ``.
-    Typed calls stack all types into one ``N = Σ_τ N_τ`` block ordered by
-    :attr:`node_types`, take relation banks in **global** (offset) node
-    numbering, and require ``num_nodes_dict`` so the self blocks can be
-    sliced.
+    Each step needs the exponential of an ``N·d × N·d`` matrix, so the cost grows
+    quickly with the number of nodes. ``sparsity="block_diagonal"`` avoids it by
+    ignoring the relations.
 
-    ``Â_r`` is the per-relation degree-normalized adjacency from
-    :func:`~koopman_graph.graph_utils.dense_relation_normalized_adjacency`
-    (default ``normalization="rgcn_in_degree"``; Schlichtkrull et al. R-GCN
-    in-degree convention — normalization only, not a full paper
-    reproduction). Reverse relations are not synthesized.
-
-    Control (additive or bilinear) lives on the self factor only; relation
-    factors are uncontrolled, and control is rejected for typed operators
-    (same restriction as
-    :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`).
-    ``parameterization="auxiliary_spectral"`` is rejected (state-dependent
-    generator plus topology coupling is out of scope for the MVP).
-
-    :meth:`effective_generator` / :meth:`spectrum` / :meth:`transition_matrix`
-    assemble a dense ``(N·d, N·d)`` operator (or its exponential). Cost and
-    memory scale as ``O((N·d)^2)`` — prefer modest ``N·d``; see the module
-    ``Dense-ceiling / Φ cost`` section. For large graphs use
-    ``sparsity="block_diagonal"`` (self-only approximation). Dense
-    uncontrolled advances may reuse assembled ``L_eff`` and
-    ``Φ = exp(Δt L_eff)`` within one training-loss evaluation; call
-    :meth:`clear_transition_cache` between evaluations
-    (``compute_training_loss`` does this automatically). Caching is skipped
-    for typed operators: the assembled self blocks depend on
-    ``num_nodes_dict``, which is not part of the cache key.
-
-    Relation tying (R-GCN basis-decomposition motivation — not a full paper
-    reproduction) mirrors
-    :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`::
-
-        L_r = sum_b a_{r,b} V_b    (relation_tying="basis")
+    Parameterizations limit each generator, not the network, and ``"stable"`` and
+    ``"auxiliary_spectral"`` are not available. Check the network with :meth:`spectrum`.
+    Control is available for a single node type only.
 
     Attributes
     ----------
     latent_dim : int
-        Shared latent feature dimension ``d`` (reference width for
-        square factors; rectangular mode uses per-type ``d_τ``).
+        Width of the latent state.
     latent_dims : dict of str to int or None
-        Opt-in per-type widths when set; ``None`` keeps shared ``d``.
+        Latent width of each node type, or ``None`` if all are ``latent_dim``.
     is_rectangular : bool
-        ``True`` when typed and any ``d_τ != latent_dim``.
+        Whether latent widths differ between node types.
     num_relations : int
-        Number of relation banks ``|R|``.
+        Number of relations.
     node_types : tuple of str
-        Ordered node-type names; also the stacking order of ``Z``.
+        Names of the node types, in the order in which nodes are numbered.
     is_typed : bool
-        ``True`` when more than one node type is present.
+        Whether there is more than one node type.
     edge_types : tuple of tuple of str
-        Ordered ``(src, rel, dst)`` triples aligned with relation banks.
+        Relations as ``(src, rel, dst)``.
     relation_tying : {"independent", "basis"}
-        Relation-factor tying mode.
+        Whether each relation has its own generator or shares a basis.
     basis_size : int or None
-        Basis size ``B`` when ``relation_tying="basis"``; else ``None``.
+        Number of shared generators, or ``None`` without a basis.
     control_dim : int
-        Exogenous control dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     control_mode : {"additive", "bilinear"}
-        Control coupling on the self term.
+        How controls enter the dynamics.
     parameterization : Parameterization
-        Shared soft/structural parameterization for all ``d×d`` factors
-        (``"auxiliary_spectral"`` is rejected).
+        Parameterization of each generator.
     normalization : {"rgcn_in_degree", "random_walk"}
-        Per-relation adjacency normalization mode.
+        How the adjacency of each relation is normalized.
     sparsity : {"dense", "block_diagonal", "distributed"}
-        Realization mode. ``"block_diagonal"`` advances with the self
-        term(s) only. ``"distributed"`` is accepted for construction /
-        checkpoints (not trainer DDP or multi-GPU training; matrix-free
-        inverse / spectrum are wired for discrete graph and hetero in 0.10).
+        How steps are computed.
     max_real_eigenvalue : float
-        Stability bound forwarded to the continuous factor modules.
+        Largest decay rate of a single generator.
     """
 
     def __init__(
@@ -204,70 +134,68 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         basis_size: int | None = None,
         latent_dims: Mapping[str, int] | None = None,
     ) -> None:
-        """Initialize self and per-relation continuous generators.
+        """Create the self, relation, and control matrices.
 
         Parameters
         ----------
         latent_dim : int
-            Latent dimension ``d``.
+            Width of the latent state.
         num_relations : int
-            Number of relation banks (``|R| >= 1``).
+            Number of relations, at least one.
         init_mode : {"identity", "identity_noise", "xavier"}, optional
-            Initialization for ``L_self``. Relation / basis factors start
-            near zero (plus optional noise for ``identity_noise`` /
-            ``xavier``).
+            How the self generators start. Relation generators start near zero, except
+            with ``"dissipative"``.
         init_scale : float, optional
-            Noise scale for ``identity_noise`` / relation jitter.
+            Noise scale of the initialization.
         parameterization : Parameterization, optional
-            Shared parameterization for every ``d×d`` factor.
-            ``"auxiliary_spectral"`` is rejected (state-dependent generator
-            plus topology coupling is out of scope).
+            Parameterization of each generator, described in
+            :class:`~koopman_graph.ContinuousKoopmanOperator`. ``"stable"`` and
+            ``"auxiliary_spectral"`` are not available. Default is ``"dense"``.
         max_real_eigenvalue : float, optional
-            Magnitude scale for structural Hurwitz modes.
+            Largest decay rate of a single generator, per unit of time. ``"dense"`` and
+            ``"dissipative"`` ignore it. Default is ``1.0``.
         sparsity : {"dense", "block_diagonal", "distributed"}, optional
-            ``"dense"`` (default) assembles the full ``N·d`` generator.
-            ``"block_diagonal"`` advances with the self term(s) only
-            (self-dominated approximation). ``"distributed"`` is accepted for
-            construction / checkpoints (matrix-free inverse / spectrum are
-            wired for discrete graph and hetero in 0.10; continuous paths may
-            still assemble).
+            ``"dense"`` (default) uses the full matrix exponential. ``"block_diagonal"``
+            uses the self generators only, so neighbors have no effect.
+            ``"distributed"`` behaves like ``"dense"``.
         normalization : {"rgcn_in_degree", "random_walk"}, optional
-            Per-relation degree normalization. Default is
+            How the adjacency of each relation is normalized. Default is
             ``"rgcn_in_degree"``.
         control_dim : int, optional
-            Additive / bilinear control dimension on the self term.
-            Default ``0``.
+            Number of control inputs. Default is ``0``. Needs a single node type.
         control_mode : {"additive", "bilinear"}, optional
-            Control coupling forwarded to the self-term operator.
+            How controls enter the dynamics. Default is ``"additive"``.
         bilinear_rank : int or None, optional
-            Low-rank bilinear size when ``control_mode="bilinear"``.
+            Rank of the bilinear matrices, or ``None`` for full matrices.
         node_types : sequence of str or None, optional
-            Ordered node-type names. Defaults to ``("node",)`` (multiplex).
-            Two or more names build one ``L_self^τ`` per type.
+            Names of the node types. Default is one type named ``"node"``.
         edge_types : sequence of sequence of str or None, optional
-            Ordered ``(src, rel, dst)`` triples (length ``num_relations``).
-            Defaults to ``(node, r{i}, node)``; required for typed operators.
+            Relations as ``(src, rel, dst)``, one per relation. Required with several
+            node types.
         relation_tying : {"independent", "basis"}, optional
-            Relation-factor tying. ``"basis"`` shares ``B`` matrices
-            ``V_b`` with coefficients ``a_{r,b}``. Default ``"independent"``.
+            Whether each relation has its own generator (``"independent"``, the default)
+            or shares a basis (``"basis"``).
         basis_size : int or None, optional
-            Basis size ``B`` when ``relation_tying="basis"``
-            (``1 <= B <= |R|``). Must be ``None`` for independent tying.
+            Number of shared generators, from 1 to ``num_relations``. Required for
+            ``"basis"``.
         latent_dims : mapping of str to int or None, optional
-            Opt-in per-type widths ``τ -> d_τ``. ``None`` (default) is the
-            shared-d square path. Rectangular mode activates when any
-            ``d_τ != latent_dim``. Multiplex requires the sole width equal
-            ``latent_dim``. Unsupported with basis tying or non-dense
-            parameterization / sparsity.
+            Latent width of each node type. Default is ``latent_dim`` for all. Widths
+            that differ from it need ``relation_tying="independent"``,
+            ``parameterization="dense"``, and ``sparsity="dense"``.
 
         Raises
         ------
         ValueError
-            If dimensions, ``sparsity``, ``normalization``,
-            ``parameterization``, tying metadata, or type metadata are
-            unsupported, or control is requested for a typed operator.
+            If an option is unknown or options cannot be combined.
         """
         super().__init__()
+        if parameterization == "stable":
+            msg = (
+                "parameterization='stable' is available for per-node and graph "
+                "operators only; ContinuousHeteroGraphKoopmanOperator has no "
+                "joint certificate"
+            )
+            raise ValueError(msg)
         if latent_dim < 1:
             msg = f"latent_dim must be positive, got {latent_dim}"
             raise ValueError(msg)
@@ -363,6 +291,13 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                 )
                 raise ValueError(msg)
 
+        if is_rectangular and normalization == "random_walk":
+            # As for the discrete operator: relations between types would vanish.
+            msg = (
+                "normalization='random_walk' does not support different latent_dims "
+                "per node type; use 'rgcn_in_degree'"
+            )
+            raise ValueError(msg)
         self.latent_dim = latent_dim
         self.latent_dims = resolved_latent_dims
         self.is_rectangular = is_rectangular
@@ -383,17 +318,17 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         self.bilinear_rank = bilinear_rank
 
         def _build_self_factor(width: int) -> ContinuousKoopmanOperator:
-            """Return a fresh self-coupling generator at width ``width``.
+            """Create a self generator.
 
             Parameters
             ----------
             width : int
-                Latent width for this self factor.
+                Width of the latent state.
 
             Returns
             -------
             ContinuousKoopmanOperator
-                Per-node self factor (typed operators build one per type).
+                Self generator of one node type.
             """
             return ContinuousKoopmanOperator(
                 width,
@@ -407,12 +342,12 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
             )
 
         def _build_relation_factor() -> ContinuousKoopmanOperator:
-            """Return a fresh uncontrolled ``d×d`` relation / basis generator.
+            """Create a relation generator, or a shared generator of a basis.
 
             Returns
             -------
             ContinuousKoopmanOperator
-                Relation bank or shared basis generator module.
+                Generator without control.
             """
             return ContinuousKoopmanOperator(
                 latent_dim,
@@ -423,9 +358,8 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                 control_dim=0,
             )
 
-        # Multiplex keeps the flat ``_self`` submodule (checkpoint key
-        # parity with the discrete peer); typed operators key one factor per
-        # node type under ``_selves``.
+        # A single type keeps the name ``_self``, as in the discrete operator, so that
+        # checkpoints have the same keys.
         if is_typed:
             self._selves = nn.ModuleDict(
                 {
@@ -442,8 +376,7 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
 
         if is_rectangular:
             assert resolved_latent_dims is not None
-            # Appendix B / Q2=A: L_r ∈ R^{d_src × d_dst}. L_eff relation
-            # blocks use Â_{dst←src} ⊗ L_r.T (matching discrete K_eff).
+            # L_r has shape (d_src, d_dst). The assembled generator uses Â ⊗ L_r.T.
             self._rel_rect = nn.ParameterDict()
             for edge_type in resolved_edge_types:
                 src, _rel, dst = edge_type
@@ -472,31 +405,31 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
             self._rel_coeff = nn.Parameter(coeffs)
         self._reset_relation_parameters()
 
-        # Ephemeral L_eff / Φ reuse within one training-loss evaluation.
-        # Cleared by clear_transition_cache (wired from compute_training_loss).
-        # Never populated for typed operators (see class docstring).
-        self._leff_cache: list[_LeffCacheEntry] = []
-        self._phi_cache: list[_PhiCacheEntry] = []
+        # Reuse the assembled generator and its exponential within one loss evaluation.
+        # Not used with several node types.
+        self._cache_stamp: ParameterStamp | None = None
+        self._leff_cache = BoundedCache()
+        self._phi_cache = BoundedCache()
 
     # -- type / relation module lookups -------------------------------------
 
     def self_operator_for(self, node_type: str) -> ContinuousKoopmanOperator:
-        """Return the self-coupling generator module for ``node_type``.
+        """Return the self operator of a node type.
 
         Parameters
         ----------
         node_type : str
-            Node-type name from :attr:`node_types`.
+            Name from ``node_types``.
 
         Returns
         -------
         ContinuousKoopmanOperator
-            Self factor owning ``L_self^τ`` (the sole factor for multiplex).
+            Operator that holds ``L_self`` of this type.
 
         Raises
         ------
         KeyError
-            If ``node_type`` is not in :attr:`node_types`.
+            If ``node_type`` is not in ``node_types``.
         """
         if node_type not in self.node_types:
             msg = (
@@ -511,56 +444,53 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         return self._self
 
     def _self_modules(self) -> tuple[ContinuousKoopmanOperator, ...]:
-        """Return self-coupling factors in :attr:`node_types` order.
+        """Return the self operators in the order of ``node_types``.
 
         Returns
         -------
         tuple of ContinuousKoopmanOperator
-            One factor per node type (length 1 for multiplex).
+            One operator per node type.
         """
         return tuple(self.self_operator_for(name) for name in self.node_types)
 
     def l_self_for(self, node_type: str) -> Tensor:
-        """Return the assembled ``L_self^τ`` for ``node_type``.
+        """Return the self generator of a node type.
 
         Parameters
         ----------
         node_type : str
-            Node-type name from :attr:`node_types`.
+            Name from ``node_types``.
 
         Returns
         -------
         Tensor
-            Self-coupling generator with shape ``(latent_dim, latent_dim)``.
+            Matrix with shape ``(d, d)``, where ``d`` is the latent width of the type.
 
         Raises
         ------
         KeyError
-            If ``node_type`` is not in :attr:`node_types`.
+            If ``node_type`` is not in ``node_types``.
         """
         return self.self_operator_for(node_type).L
 
     def typed_l_self_blocks(self, num_nodes_dict: Mapping[str, int]) -> Tensor:
-        """Return per-node self blocks for the stacked typed layout.
+        """Return the self generator of every node.
 
         Parameters
         ----------
         num_nodes_dict : mapping of str to int
-            Node count ``N_τ`` for every entry of :attr:`node_types`.
+            Number of nodes of each type.
 
         Returns
         -------
         Tensor
-            Stacked blocks with shape ``(N, latent_dim, latent_dim)`` where
-            ``N = Σ_τ N_τ``; row ``i`` holds ``L_self^τ`` of the type owning
-            stacked node ``i``. Suitable for the ``l_self_blocks`` argument of
-            :meth:`effective_generator`.
+            Matrices with shape ``(N, latent_dim, latent_dim)`` in the common node
+            numbering, as :meth:`effective_generator` accepts them.
 
         Raises
         ------
         ValueError
-            If the operator is rectangular, or ``num_nodes_dict`` does not
-            cover :attr:`node_types` exactly.
+            If latent widths differ, or ``num_nodes_dict`` does not list every type.
         """
         if self.is_rectangular:
             msg = (
@@ -577,22 +507,22 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         return torch.cat(blocks, dim=0)
 
     def d_for(self, node_type: str) -> int:
-        """Return the latent width for ``node_type``.
+        """Return the latent width of a node type.
 
         Parameters
         ----------
         node_type : str
-            Node-type name from :attr:`node_types`.
+            Name from ``node_types``.
 
         Returns
         -------
         int
-            ``d_τ`` when ``latent_dims`` is set, else :attr:`latent_dim`.
+            Width of the latent state.
 
         Raises
         ------
         KeyError
-            If ``node_type`` is not in :attr:`node_types`.
+            If ``node_type`` is not in ``node_types``.
         """
         if node_type not in self.node_types:
             msg = (
@@ -609,25 +539,24 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         z_by_type: Mapping[str, Tensor],
         num_nodes_dict: Mapping[str, int],
     ) -> Tensor:
-        """Flatten per-type ``(N_τ, d_τ)`` blocks into one C-order vector.
+        """Stack the latent states of all node types into one vector.
 
         Parameters
         ----------
         z_by_type : mapping of str to Tensor
-            Latents keyed by node type.
+            Latent states of each type, with shape ``(N_type, d_type)``.
         num_nodes_dict : mapping of str to int
-            Per-type node counts.
+            Number of nodes of each type.
 
         Returns
         -------
         Tensor
-            Flat vector of length ``Σ_τ N_τ·d_τ`` (rectangular) or
-            ``N·d`` (shared-d stacked rows flattened).
+            Vector whose length is the sum of ``N_type * d_type``.
 
         Raises
         ------
         ValueError
-            If keys or shapes disagree with the operator layout.
+            If a type is missing or a shape is wrong.
         """
         counts = self._validate_num_nodes_dict(num_nodes_dict)
         if set(z_by_type) != set(self.node_types):
@@ -655,24 +584,24 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         z_flat: Tensor,
         num_nodes_dict: Mapping[str, int],
     ) -> dict[str, Tensor]:
-        """Split a flat latent vector into per-type ``(N_τ, d_τ)`` blocks.
+        """Split a vector into the latent states of each node type.
 
         Parameters
         ----------
         z_flat : Tensor
-            Flat latent vector.
+            Vector from :meth:`pack_typed_latents`.
         num_nodes_dict : mapping of str to int
-            Per-type node counts.
+            Number of nodes of each type.
 
         Returns
         -------
         dict of str to Tensor
-            Per-type blocks in :attr:`node_types` order.
+            Latent states of each type, with shape ``(N_type, d_type)``.
 
         Raises
         ------
         ValueError
-            If the flat length or counts are inconsistent.
+            If the length does not fit the node counts.
         """
         counts = self._validate_num_nodes_dict(num_nodes_dict)
         if self.is_rectangular:
@@ -711,25 +640,25 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         *,
         num_nodes: int | None = None,
     ) -> dict[str, int]:
-        """Validate per-type node counts against :attr:`node_types`.
+        """Check the number of nodes of each type.
 
         Parameters
         ----------
         num_nodes_dict : mapping of str to int
-            Node count ``N_τ`` per node type.
+            Number of nodes of each type.
         num_nodes : int or None, optional
-            Expected stacked total ``N``. Checked when provided.
+            Total to compare with, if known.
 
         Returns
         -------
         dict of str to int
-            Validated counts keyed by node type.
+            Number of nodes by type.
 
         Raises
         ------
         ValueError
-            If keys mismatch :attr:`node_types`, a count is not positive, or
-            the counts do not sum to ``num_nodes``.
+            If a type is missing or unknown, a number is not positive, or the sum is not
+            ``num_nodes``.
         """
         if set(num_nodes_dict) != set(self.node_types):
             msg = (
@@ -760,27 +689,27 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         num_nodes: int | None = None,
         caller: str,
     ) -> dict[str, int] | None:
-        """Resolve ``num_nodes_dict`` for typed calls (``None`` for multiplex).
+        """Check ``num_nodes_dict`` when there are several node types.
 
         Parameters
         ----------
         num_nodes_dict : mapping of str to int or None
-            Caller-supplied per-type counts.
+            Number of nodes of each type.
         num_nodes : int or None, optional
-            Expected stacked total ``N``.
+            Total to compare with, if known.
         caller : str
-            Method name used in error messages.
+            Method name for the error message.
 
         Returns
         -------
         dict of str to int or None
-            Validated counts for typed operators, ``None`` for multiplex.
+            Number of nodes by type, or ``None`` with a single node type.
 
         Raises
         ------
         ValueError
-            If a typed operator is called without ``num_nodes_dict``, or the
-            supplied counts are inconsistent.
+            If ``num_nodes_dict`` is missing with several node types, or is
+            inconsistent.
         """
         if not self.is_typed:
             if num_nodes_dict is None:
@@ -797,17 +726,17 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         return self._validate_num_nodes_dict(num_nodes_dict, num_nodes=num_nodes)
 
     def _relation_modules(self) -> tuple[ContinuousKoopmanOperator, ...]:
-        """Return independent relation factor modules in ``edge_types`` order.
+        """Return the operators of all relations, in the order of ``edge_types``.
 
         Returns
         -------
         tuple of ContinuousKoopmanOperator
-            Ordered relation banks (independent tying only).
+            One operator per relation.
 
         Raises
         ------
         ValueError
-            If ``relation_tying="basis"`` or the operator is rectangular.
+            If relations share a basis or latent widths differ.
         """
         if self.is_rectangular:
             msg = (
@@ -827,17 +756,17 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         )
 
     def _basis_modules(self) -> tuple[ContinuousKoopmanOperator, ...]:
-        """Return shared basis factor modules ``V_0 … V_{B-1}``.
+        """Return the shared generators ``V_b``.
 
         Returns
         -------
         tuple of ContinuousKoopmanOperator
-            Ordered basis banks (basis tying only).
+            ``basis_size`` operators.
 
         Raises
         ------
         ValueError
-            If ``relation_tying != "basis"``.
+            If relations do not share a basis.
         """
         if self.relation_tying != "basis":
             msg = (
@@ -852,17 +781,18 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         )
 
     def _assembled_relation_matrix(self, relation_index: int) -> Tensor:
-        """Assemble ``L_r`` for independent or basis tying.
+        """Return ``L_r``, combined from the basis if there is one.
 
         Parameters
         ----------
         relation_index : int
-            Relation bank index in ``[0, num_relations)``.
+            Index from ``0`` to ``num_relations - 1``.
 
         Returns
         -------
         Tensor
-            Assembled ``L_r`` with shape ``(latent_dim, latent_dim)``.
+            Matrix with shape ``(latent_dim, latent_dim)``, or ``(d_src, d_dst)`` when
+            latent widths differ.
 
         Raises
         ------
@@ -895,42 +825,37 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         *,
         allow_noise: bool,
     ) -> None:
-        """Zero a relation generator, optionally adding ``init_scale`` noise.
+        """Set a relation generator to its starting value.
 
         Parameters
         ----------
         module : ContinuousKoopmanOperator
-            Relation factor module to reset.
+            Generator to reset.
         allow_noise : bool
-            When ``True`` and ``init_mode`` is noisy, add ``init_scale`` jitter.
+            Whether to add noise of size ``init_scale``.
         """
         if self.parameterization == "dense":
             dense_l = module.L
             with torch.no_grad():
                 dense_l.zero_()
                 if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
-                    dense_l.add_(torch.randn_like(dense_l) * self.init_scale)
+                    dense_l.add_(coupling_noise(dense_l, self.init_scale))
             return
         with torch.no_grad():
             for parameter in module.parameters():
                 parameter.zero_()
             if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
                 for parameter in module.parameters():
-                    parameter.add_(torch.randn_like(parameter) * self.init_scale)
+                    parameter.add_(coupling_noise(parameter, self.init_scale))
 
     def _reset_relation_parameters(self) -> None:
-        """Initialize relation / basis generators near zero (optional jitter).
-
-        Returns
-        -------
-        None
-        """
+        """Set all relation generators to their starting values near zero."""
         if self.is_rectangular:
             with torch.no_grad():
                 for parameter in self._rel_rect.values():
                     parameter.zero_()
                     if self.init_mode in {"identity_noise", "xavier"}:
-                        parameter.add_(torch.randn_like(parameter) * self.init_scale)
+                        parameter.add_(coupling_noise(parameter, self.init_scale))
             return
         if self.relation_tying == "independent":
             for module in self._relation_modules():
@@ -950,12 +875,7 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
             self._rel_coeff.copy_(eye)
 
     def reset_parameters(self) -> None:
-        """Reinitialize self factors (and control) plus all relation factors.
-
-        Returns
-        -------
-        None
-        """
+        """Reinitialize all generators and the control matrices."""
         for module in self._self_modules():
             module.reset_parameters()
         if self.control_dim > 0 and not self.is_typed:
@@ -972,22 +892,23 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
     # -- cache management -----------------------------------------------
 
     def clear_transition_cache(self) -> None:
-        """Drop cached dense ``L_eff`` and transition matrices ``Φ = exp(Δt L_eff)``.
+        """Forget the assembled generators and their exponentials.
 
-        Call at the start of each training-loss evaluation so cached
-        generators and transitions never span an optimizer step. Ordinary
-        topology / ``Δt`` changes miss the cache key and rebuild
-        automatically.
-
-        Notes
-        -----
-        Entries are ephemeral and never written to ``state_dict``. Bilinear
-        pair-local generators (``l_self`` / ``l_self_blocks`` overrides), Van
-        Loan controlled advances, and typed operators do not use these
-        caches.
+        This only frees memory. Stored matrices are rebuilt on their own when a
+        parameter, the graph, or ``Δt`` changes, and they are not saved with the model.
         """
         self._leff_cache.clear()
         self._phi_cache.clear()
+        self._cache_stamp = None
+
+    def _drop_stale_transitions(self) -> None:
+        """Forget stored generators if a parameter has changed."""
+        if self._cache_stamp is None or not self._cache_stamp.matches(
+            self.parameters()
+        ):
+            self._leff_cache.clear()
+            self._phi_cache.clear()
+            self._cache_stamp = ParameterStamp(self.parameters())
 
     def _relation_banks_equal(
         self,
@@ -996,20 +917,19 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         indices_b: Sequence[Tensor],
         weights_b: Sequence[Tensor | None],
     ) -> bool:
-        """Return whether two ordered relation-bank payloads match by content.
+        """Return whether two sets of relations have the same edges and weights.
 
         Parameters
         ----------
         indices_a, indices_b : sequence of Tensor
-            Ordered per-relation edge indices.
+            One edge index per relation.
         weights_a, weights_b : sequence of Tensor or None
-            Ordered optional per-relation edge weights.
+            Edge weights of each relation.
 
         Returns
         -------
         bool
-            ``True`` when every relation bank matches (indices via
-            ``torch.equal``, weights via ``torch.allclose``).
+            ``True`` when all relations agree in edges and weights.
         """
         if len(indices_a) != len(indices_b):
             return False
@@ -1021,7 +941,7 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                 return False
             if weight_a is not None:
                 assert weight_b is not None
-                if not torch.allclose(weight_a, weight_b, equal_nan=True):
+                if not is_same_content(weight_a, weight_b):
                     return False
         return True
 
@@ -1033,26 +953,27 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         dtype: torch.dtype,
         device: torch.device,
     ) -> Tensor | None:
-        """Return a cached ``L_eff`` for matching relation banks / size / dtype.
+        """Return the stored generator of a graph, if there is one.
 
         Parameters
         ----------
         indices : sequence of Tensor
-            Ordered per-relation edge indices.
+            One edge index per relation.
         weights : sequence of Tensor or None
-            Ordered optional per-relation edge weights.
+            Edge weights of each relation.
         num_nodes : int
-            Node count ``N``.
+            Number of nodes ``N``.
         dtype : torch.dtype
-            Floating dtype of ``L_eff``.
+            Type of the generator.
         device : torch.device
-            Device of ``L_eff``.
+            Device of the generator.
 
         Returns
         -------
         Tensor or None
-            Cached generator, or ``None`` on miss.
+            Stored generator, or ``None``.
         """
+        self._drop_stale_transitions()
         for (
             cached_indices,
             cached_weights,
@@ -1068,6 +989,7 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                 and self._relation_banks_equal(
                     indices, weights, cached_indices, cached_weights
                 )
+                and cache_is_differentiable(cached_generator)
             ):
                 return cached_generator
         return None
@@ -1080,26 +1002,27 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         dtype: torch.dtype,
         device: torch.device,
     ) -> Tensor | None:
-        """Return a cached ``Φ`` for matching relation banks / ``Δt`` / dtype.
+        """Return the stored step matrix of a graph and interval, if there is one.
 
         Parameters
         ----------
         indices : sequence of Tensor
-            Ordered per-relation edge indices.
+            One edge index per relation.
         weights : sequence of Tensor or None
-            Ordered optional per-relation edge weights.
+            Edge weights of each relation.
         delta_value : float
-            Scalar integration interval.
+            Length of the interval.
         dtype : torch.dtype
-            Floating dtype of ``Φ``.
+            Type of the matrix.
         device : torch.device
-            Device of ``Φ``.
+            Device of the matrix.
 
         Returns
         -------
         Tensor or None
-            Cached transition, or ``None`` on miss.
+            Stored matrix, or ``None``.
         """
+        self._drop_stale_transitions()
         for (
             cached_indices,
             cached_weights,
@@ -1115,6 +1038,7 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                 and self._relation_banks_equal(
                     indices, weights, cached_indices, cached_weights
                 )
+                and cache_is_differentiable(cached_phi)
             ):
                 return cached_phi
         return None
@@ -1123,19 +1047,18 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
 
     @property
     def L_self(self) -> Tensor:
-        """Self-coupling generator with shape ``(latent_dim, latent_dim)``.
+        """Self generator of a network with a single node type.
 
         Returns
         -------
         Tensor
-            Assembled ``L_self`` (multiplex only).
+            Current ``L_self`` with shape ``(latent_dim, latent_dim)``.
 
         Raises
         ------
         ValueError
-            If the operator is typed; there is no single shared ``L_self``.
-            Use :meth:`l_self_for` for one type or
-            :meth:`typed_l_self_blocks` for the stacked block-diagonal form.
+            If there are several node types. Use :meth:`l_self_for` for one type or
+            :meth:`typed_l_self_blocks` for all nodes.
         """
         if self.is_typed:
             msg = (
@@ -1149,13 +1072,13 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
 
     @property
     def L_relations(self) -> tuple[Tensor, ...]:
-        """Ordered relation-coupling generators, each ``(latent_dim, latent_dim)``.
+        """Generators of all relations, in the order of ``edge_types``.
 
         Returns
         -------
         tuple of Tensor
-            Assembled ``L_r`` for ``r = 0 … |R|-1`` (basis-combined when
-            ``relation_tying="basis"``).
+            Matrices with shape ``(latent_dim, latent_dim)``, or ``(d_src, d_dst)`` when
+            latent widths differ.
         """
         return tuple(
             self._assembled_relation_matrix(relation_idx)
@@ -1163,17 +1086,18 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         )
 
     def relation_matrix(self, relation_index: int) -> Tensor:
-        """Return the ``relation_index``-th relation generator ``L_r``.
+        """Return the generator ``L_r`` of one relation.
 
         Parameters
         ----------
         relation_index : int
-            Relation bank index in ``[0, num_relations)``.
+            Index from ``0`` to ``num_relations - 1``.
 
         Returns
         -------
         Tensor
-            Assembled ``L_r`` with shape ``(latent_dim, latent_dim)``.
+            Matrix with shape ``(latent_dim, latent_dim)``, or ``(d_src, d_dst)`` when
+            latent widths differ.
 
         Raises
         ------
@@ -1184,39 +1108,41 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
 
     @property
     def matrix(self) -> Tensor:
-        """Self-term generator (contract surface; topology-coupled spectrum differs).
+        """Self generator ``L_self``, not the generator of the network.
 
         Returns
         -------
         Tensor
-            ``L_self``.
+            Matrix with shape ``(latent_dim, latent_dim)``. For the network use
+            :meth:`effective_generator`.
         """
         return self.L_self
 
     @property
     def L(self) -> Tensor:
-        """Alias of :attr:`matrix` (``L_self``).
+        """Self generator, the same as :attr:`L_self`.
 
         Returns
         -------
         Tensor
-            ``L_self``.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return self.matrix
 
     @property
     def B(self) -> Tensor | None:
-        """Control matrix from the self factor, when controlled.
+        """Control matrix ``B``, or ``None`` without control.
 
         Returns
         -------
         Tensor or None
-            Control matrix ``B``, or ``None`` when uncontrolled.
+            Matrix with shape ``(control_dim, latent_dim)``.
         """
         if self.control_dim <= 0:
             return None
         return self._self.B
 
+    @all_or_nothing
     def set_dense_matrices(
         self,
         l_self: Tensor | Mapping[str, Tensor],
@@ -1225,28 +1151,31 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         control_matrix: Tensor | None = None,
         bilinear_matrices: Tensor | None = None,
     ) -> None:
-        """Write dense self / relation generators (and optional control).
+        """Overwrite the self, relation, and control matrices.
+
+        Needs ``parameterization="dense"``.
 
         Parameters
         ----------
         l_self : Tensor or mapping of str to Tensor
-            Dense self generator ``(latent_dim, latent_dim)`` for multiplex,
-            or a mapping ``node_type -> (latent_dim, latent_dim)`` covering
-            every entry of :attr:`node_types` for typed operators.
+            New ``L_self``. With several node types, a mapping from type to matrix.
         l_relations : sequence of Tensor
-            Dense relation generators, length ``num_relations``, each
-            ``(latent_dim, latent_dim)``.
+            New generators ``L_r``, one per relation, with shape
+            ``(latent_dim, latent_dim)`` or ``(d_src, d_dst)`` when latent widths
+            differ.
         control_matrix : Tensor or None, optional
-            Control matrix ``B`` when ``control_dim > 0``.
+            New ``B`` with shape ``(control_dim, latent_dim)``. Required when
+            ``control_dim > 0``.
         bilinear_matrices : Tensor or None, optional
-            Full-rank bilinear stack when ``control_mode="bilinear"``.
+            New ``N`` with shape ``(control_dim, latent_dim, latent_dim)``. Required
+            when ``control_mode="bilinear"`` with full matrices.
 
         Raises
         ------
         ValueError
-            If ``relation_tying="basis"``, the relation bank length mismatches
-            ``num_relations``, or the ``l_self`` form does not match the
-            multiplex / typed mode.
+            If relations share a basis (use :meth:`set_basis_factors`), the number of
+            relations is wrong, a shape is wrong, or ``l_self`` does not fit the node
+            types.
         """
         if self.relation_tying == "basis":
             msg = (
@@ -1316,25 +1245,28 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         for module, l_rel in zip(self._relation_modules(), l_relations, strict=True):
             module.set_dense_matrix(l_rel, control_matrix=None)
 
+    @all_or_nothing
     def set_basis_factors(
         self,
         basis_matrices: Sequence[Tensor],
         coefficients: Tensor,
     ) -> None:
-        """Write dense basis generators ``V_b`` and coefficients ``a_{r,b}``.
+        """Overwrite the shared generators and coefficients of a basis.
+
+        Needs ``relation_tying="basis"``.
 
         Parameters
         ----------
         basis_matrices : sequence of Tensor
-            Dense basis generators, length ``basis_size``, each
+            New generators ``V_b``, ``basis_size`` of them, with shape
             ``(latent_dim, latent_dim)``.
         coefficients : Tensor
-            Coefficient matrix with shape ``(num_relations, basis_size)``.
+            New coefficients ``a_rb`` with shape ``(num_relations, basis_size)``.
 
         Raises
         ------
         ValueError
-            If ``relation_tying != "basis"`` or shapes mismatch.
+            If relations do not share a basis or a shape is wrong.
         """
         if self.relation_tying != "basis":
             msg = (
@@ -1363,23 +1295,23 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
             self._rel_coeff.copy_(coefficients.to(dtype=self._rel_coeff.dtype))
 
     def bound_metric(self) -> Tensor:
-        """Return ``max`` of self / relation factor bounds for monitoring.
+        """Return the largest bound among the self and relation generators.
 
-        This is a **factor-level** surrogate, not a whole-network Hurwitz
-        certificate for ``L_eff``. Under basis tying the bound covers the
-        shared ``V_b`` factors (not assembled ``L_r``).
+        With a basis, the shared generators ``V_b`` are used instead of ``L_r``. The
+        network can be unstable even when this is negative. Use :meth:`spectrum` for the
+        network.
 
         Returns
         -------
         Tensor
-            Scalar factor bound metric.
+            Scalar.
         """
         if self.is_rectangular:
             metric = self._self_modules()[0].bound_metric()
             for module in self._self_modules()[1:]:
                 metric = torch.maximum(metric, module.bound_metric())
             for parameter in self._rel_rect.values():
-                rel_norm = torch.linalg.matrix_norm(parameter, ord=2)
+                rel_norm = _linalg.spectral_norm(parameter)
                 metric = torch.maximum(metric, rel_norm)
             return metric
         if self.relation_tying == "independent":
@@ -1392,46 +1324,42 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         return metric
 
     def stability_certificate(self) -> StabilityCertificate | None:
-        """Return a **factor-level** self-term certificate, if any.
+        """Return the stability margin of the first self generator, if it is guaranteed.
 
-        Typed operators report the certificate of the **first** node type in
-        :attr:`node_types`. Factor certificates never certify a joint
-        ``L_eff`` bound. Discrete hetero / graph operators expose topology-
-        aware joint Gershgorin certificates; continuous joint Hurwitz
-        Gershgorin is not wired here yet.
+        It says nothing about the network; use :meth:`spectrum` for that.
 
         Returns
         -------
         StabilityCertificate or None
-            Certificate from a self-coupling factor, if any.
+            Certificate for the first entry of ``node_types``, or ``None``.
         """
         return self._self_modules()[0].stability_certificate()
 
-    # -- relation bank validation / assembly ---------------------------------
+    # -- relations and assembly ----------------------------------------------
 
     def _resolve_relation_banks(
         self,
         edge_indices: Sequence[Tensor],
         edge_weights: Sequence[Tensor | None] | None,
     ) -> tuple[list[Tensor], list[Tensor | None]]:
-        """Validate and normalize ordered relation topology banks.
+        """Check the number of relations and fill in missing weights.
 
         Parameters
         ----------
         edge_indices : sequence of Tensor
-            Per-relation edge indices, each ``(2, E_r)``.
+            One edge index per relation.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation weights.
+            One tensor of edge weights per relation.
 
         Returns
         -------
         tuple of (list of Tensor, list of Tensor or None)
-            Ordered edge indices and weights.
+            Edge indices and edge weights, one entry per relation.
 
         Raises
         ------
         ValueError
-            If bank lengths mismatch ``num_relations``.
+            If the number of entries is not ``num_relations``.
         """
         if len(edge_indices) != self.num_relations:
             msg = (
@@ -1466,26 +1394,25 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         Parameters
         ----------
         edge_indices : sequence of Tensor
-            Ordered relation edge indices.
+            One edge index per relation.
         num_nodes : int
-            Node count ``N``.
+            Number of nodes ``N``.
         edge_weights : sequence of Tensor or None
-            Ordered optional relation weights.
+            Edge weights of each relation.
         dtype : torch.dtype
-            Floating dtype for the dense factors.
+            Type of the result.
         device : torch.device
-            Device for assembled tensors.
+            Device of the result.
 
         Returns
         -------
         Tensor
-            Dense relation coupling with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
 
         Raises
         ------
         ValueError
-            If the operator is rectangular (use
-            :meth:`_rectangular_effective_generator`).
+            If latent widths differ. Use :meth:`_rectangular_effective_generator`.
         """
         if self.is_rectangular:
             msg = (
@@ -1517,27 +1444,31 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         edge_weights: Sequence[Tensor | None],
         num_nodes_dict: Mapping[str, int],
     ) -> Tensor:
-        """Assemble dense ``L_eff`` for unequal ``d_τ`` (Appendix B).
+        """Assemble the network generator when latent widths differ.
 
-        Self blocks are ``I_{N_τ} ⊗ L_self^τ``. For edge ``(src, r, dst)`` with
-        ``L_r ∈ R^{d_src×d_dst}``, the contribution on the flat layout is
-        ``Â_{dst←src} ⊗ L_r.T``, matching discrete ``K_eff`` orientation.
+        A relation from ``src`` to ``dst`` contributes the block ``Â_r ⊗ L_r.T``.
 
         Parameters
         ----------
         edge_indices : sequence of Tensor
-            Ordered global relation edge indices.
+            One edge index per relation, in the common node numbering.
         num_nodes : int
-            Stacked node count ``N``.
+            Number of nodes of all types together.
         edge_weights : sequence of Tensor or None
-            Ordered optional relation weights.
+            Edge weights of each relation.
         num_nodes_dict : mapping of str to int
-            Per-type node counts.
+            Number of nodes of each type.
 
         Returns
         -------
         Tensor
-            Dense generator with shape ``(Σ N_τ·d_τ, Σ N_τ·d_τ)``.
+            Square matrix. Its size is the sum of ``N_type * d_type``.
+
+        Raises
+        ------
+        ValueError
+            If the generator of a node type does not fit its number of nodes and latent
+            dimension.
         """
         assert self.latent_dims is not None
         counts = self._validate_num_nodes_dict(num_nodes_dict, num_nodes=num_nodes)
@@ -1606,52 +1537,45 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         l_self_blocks: Tensor | None = None,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> Tensor:
-        """Assemble the dense effective generator ``(N·d, N·d)``.
+        """Assemble the generator of the whole network.
 
-        Builds ``I_N ⊗ L_self + Σ_r Â_r ⊗ L_r`` under the ``vec`` layout
-        ``Z.reshape(-1)``. For typed operators the self term is the block
-        diagonal ``diag_τ(I_{N_τ} ⊗ L_self^τ)`` and ``edge_indices`` must
-        already use stacked global node numbering. This is a dense
-        ``O((N·d)^2)`` representation — prefer modest ``N·d``.
+        It acts on the node states stacked one after the other, ``Z.reshape(-1)``.
+        Memory grows with the square of the number of nodes.
 
         Parameters
         ----------
         edge_indices : sequence of Tensor
-            Per-relation edge indices, each ``(2, E_r)``.
+            One edge index per relation, in the common node numbering.
         num_nodes : int
-            Number of stacked nodes ``N`` (``Σ_τ N_τ`` when typed).
+            Number of nodes of all types together.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            One tensor of edge weights per relation.
         l_self : Tensor or None, optional
-            Optional override for a **shared** self generator (used when
-            folding a global bilinear term into ``L_self``).
+            Generator to use for every node in place of ``L_self``. Not available when
+            latent widths differ.
         l_self_blocks : Tensor or None, optional
-            Optional per-node self blocks with shape ``(N, d, d)`` (used when
-            folding per-node bilinear terms). Mutually exclusive with
-            ``l_self``.
+            One self generator per node, with shape ``(N, d, d)``. Cannot be combined
+            with ``l_self``, and not available when latent widths differ.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts. Required for typed operators unless
-            ``l_self`` / ``l_self_blocks`` already supply the self term.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Dense generator with shape ``(N·d, N·d)``.
+            Square matrix with ``N·d`` rows, or the sum of ``N_type * d_type`` rows when
+            latent widths differ.
 
         Raises
         ------
         ValueError
-            If relation bank lengths mismatch, ``num_nodes`` is invalid, both
-            ``l_self`` and ``l_self_blocks`` are set, or a typed operator
-            lacks ``num_nodes_dict``.
+            If the number of relations is wrong, ``num_nodes`` is not positive,
+            ``num_nodes_dict`` is missing, or ``l_self`` and ``l_self_blocks`` do not
+            apply.
 
         Notes
         -----
-        When ``l_self`` and ``l_self_blocks`` are both omitted and the
-        operator is multiplex, repeated calls with the same relation banks
-        reuse an evaluation-scoped ``L_eff`` (see
-        :meth:`clear_transition_cache`). Overrides and typed operators skip
-        that cache.
+        With a single node type, the result is reused for the same graph and parameters
+        unless ``l_self`` or ``l_self_blocks`` is given.
         """
         if num_nodes < 1:
             msg = f"num_nodes must be positive, got {num_nodes}"
@@ -1738,8 +1662,8 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         if use_cache:
             self._leff_cache.append(
                 (
-                    indices,
-                    weights,
+                    [index.clone() for index in indices],
+                    [None if w is None else w.detach().clone() for w in weights],
                     num_nodes,
                     generator.dtype,
                     generator.device,
@@ -1747,6 +1671,46 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                 )
             )
         return generator
+
+    def _step_generator(
+        self,
+        edge_indices: Sequence[Tensor],
+        num_nodes: int,
+        edge_weights: Sequence[Tensor | None] | None = None,
+        *,
+        num_nodes_dict: Mapping[str, int] | None = None,
+    ) -> Tensor:
+        """Assemble the generator that the forward step uses.
+
+        Parameters
+        ----------
+        edge_indices, num_nodes, edge_weights, num_nodes_dict
+            As in :meth:`effective_generator`.
+
+        Returns
+        -------
+        Tensor
+            The result of :meth:`effective_generator`, or its self blocks alone with
+            ``sparsity="block_diagonal"``.
+        """
+        if self.sparsity != "block_diagonal":
+            return self.effective_generator(
+                edge_indices,
+                num_nodes,
+                edge_weights=edge_weights,
+                num_nodes_dict=num_nodes_dict,
+            )
+        if self.is_typed:
+            counts = self._require_num_nodes_dict(
+                num_nodes_dict,
+                num_nodes=num_nodes,
+                caller="ContinuousHeteroGraphKoopmanOperator._step_generator",
+            )
+            assert counts is not None
+            blocks = self.typed_l_self_blocks(counts)
+        else:
+            blocks = self.L_self.expand(num_nodes, -1, -1)
+        return torch.block_diag(*blocks.unbind(0))
 
     def spectrum(
         self,
@@ -1756,26 +1720,30 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         edge_weights: Sequence[Tensor | None] | None = None,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> KoopmanSpectrum:
-        """Eigendecomposition of the effective ``N·d`` generator.
+        """Return the eigenvalues and modes of the network on a graph.
+
+        Growth rates are the real parts of the eigenvalues, per unit of time.
 
         Parameters
         ----------
         edge_indices : sequence of Tensor
-            Topology used to build the adjacency factors.
+            One edge index per relation.
         num_nodes : int
-            Stacked node count ``N``.
+            Number of nodes of all types together.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            One tensor of edge weights per relation.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts; required for typed operators.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         KoopmanSpectrum
-            Magnitude-sorted spectrum of :meth:`effective_generator`.
+            Eigenvalues and modes of :meth:`effective_generator`, slowest decay first.
+            With ``sparsity="block_diagonal"`` they belong to the self generators alone,
+            which are what the forward step uses.
         """
         return compute_generator_spectrum(
-            self.effective_generator(
+            self._step_generator(
                 edge_indices,
                 num_nodes,
                 edge_weights=edge_weights,
@@ -1792,31 +1760,28 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         *,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> Tensor:
-        """Return ``exp(L_eff Δt)`` for the dense effective generator.
+        """Return ``expm(L_eff Δt)``, the matrix of one step of the network.
 
-        Within an evaluation, repeated multiplex calls with the same
-        relation banks and scalar ``Δt`` reuse a cached ``Φ``; distinct
-        ``Δt`` values reuse a cached ``L_eff`` (see
-        :meth:`clear_transition_cache`). Typed operators never cache (see
-        class docstring).
+        With a single node type, the result is reused for the same graph, ``Δt``, and
+        parameters.
 
         Parameters
         ----------
         delta_t : float or Tensor
-            Integration interval.
+            Length of the interval.
         edge_indices : sequence of Tensor
-            Per-relation edge indices, each ``(2, E_r)``.
+            One edge index per relation, in the common node numbering.
         num_nodes : int
-            Number of stacked nodes ``N``.
+            Number of nodes of all types together.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            One tensor of edge weights per relation.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts; required for typed operators.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Dense transition matrix with shape ``(N·d, N·d)``.
+            Square matrix with the size of :meth:`effective_generator`.
         """
         indices, weights = self._resolve_relation_banks(edge_indices, edge_weights)
         reference = self._self_modules()[0].L
@@ -1838,35 +1803,19 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
             edge_weights=weights,
             num_nodes_dict=num_nodes_dict,
         )
-        phi = torch.linalg.matrix_exp(generator * delta)
+        phi = _linalg.matrix_exp(generator * delta)
         if not self.is_typed:
             self._phi_cache.append(
-                (indices, weights, delta_value, generator.dtype, generator.device, phi)
+                (
+                    [index.clone() for index in indices],
+                    [None if w is None else w.detach().clone() for w in weights],
+                    delta_value,
+                    generator.dtype,
+                    generator.device,
+                    phi,
+                )
             )
         return phi
-
-    def _networked_control_matrix(self, num_nodes: int) -> Tensor:
-        """Build ``B_eff`` with shape ``(C, N·d)`` for global additive control.
-
-        Parameters
-        ----------
-        num_nodes : int
-            Node count ``N``.
-
-        Returns
-        -------
-        Tensor
-            Stacked control matrix ``[B, B, ..., B]``.
-
-        Raises
-        ------
-        ValueError
-            If the operator is uncontrolled.
-        """
-        if self.control_dim <= 0 or self.B is None:
-            msg = "control matrix requested for an uncontrolled operator"
-            raise ValueError(msg)
-        return self.B.repeat(1, num_nodes)
 
     # -- advance / inverse ----------------------------------------------
 
@@ -1880,44 +1829,55 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         edge_weights: Sequence[Tensor | None],
         num_nodes_dict: Mapping[str, int] | None,
     ) -> Tensor:
-        """Dense ``N·d`` matrix-exponential advance (with optional Van Loan).
+        """Advance with the matrix exponential of the whole network.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         delta_t : Tensor
-            Integration interval.
+            Length of the interval.
         control : Tensor or None
-            Optional control input (multiplex only; typed rejects control).
+            Control, constant over the interval.
         edge_indices : sequence of Tensor
-            Ordered relation edge indices.
+            One edge index per relation.
         edge_weights : sequence of Tensor or None
-            Ordered optional relation weights.
+            Edge weights of each relation.
         num_nodes_dict : mapping of str to int or None
-            Per-type node counts; required for typed operators.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Latent states after ``delta_t``, with the shape of ``z``.
 
         Raises
         ------
         ValueError
-            If control is invalid for the configured mode.
+            If ``control`` is missing, not applicable, or has the wrong shape.
         """
         num_nodes = z.shape[0]
-        flat = z.reshape(1, -1)
+        # Several node types never have control, so they always end here.
+        if self.control_dim == 0:
+            if control is not None:
+                msg = "control input provided to an uncontrolled operator"
+                raise ValueError(msg)
+            # Without control the exponential can be reused.
+            transition = self.transition_matrix(
+                delta_t,
+                edge_indices,
+                num_nodes,
+                edge_weights=edge_weights,
+                num_nodes_dict=num_nodes_dict,
+            )
+            return (z.reshape(1, -1) @ transition.T).view_as(z)
+        if control is None:
+            msg = "control input is required when control_dim > 0"
+            raise ValueError(msg)
 
         l_self_override: Tensor | None = None
         l_self_blocks: Tensor | None = None
-        if (
-            not self.is_typed
-            and self.control_dim > 0
-            and self.control_mode == "bilinear"
-            and control is not None
-        ):
+        if self.control_mode == "bilinear":
             coupling = self._self.bilinear_matrices()
             if control.ndim == 1:
                 l_self_override = effective_bilinear_matrix(
@@ -1928,81 +1888,17 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                     self.L_self, control, coupling
                 )
 
-        # Uncontrolled path (always taken for typed operators, which forbid
-        # control): reuse the evaluation-scoped Φ when possible.
-        if self.control_dim == 0 and l_self_override is None and l_self_blocks is None:
-            if control is not None:
-                msg = "control input provided to an uncontrolled operator"
-                raise ValueError(msg)
-            transition = self.transition_matrix(
-                delta_t,
-                edge_indices,
-                num_nodes,
-                edge_weights=edge_weights,
-                num_nodes_dict=num_nodes_dict,
-            )
-            return (flat @ transition.T).view_as(z)
-
         generator = self.effective_generator(
             edge_indices,
             num_nodes,
             edge_weights=edge_weights,
             l_self=l_self_override,
             l_self_blocks=l_self_blocks,
-            num_nodes_dict=num_nodes_dict,
         )
-
-        if self.control_dim == 0:
-            if control is not None:
-                msg = "control input provided to an uncontrolled operator"
-                raise ValueError(msg)
-            advanced = advance_uncontrolled_fixed(flat, generator, delta_t)
-            return advanced.view_as(z)
-
-        if control is None:
-            msg = "control input is required when control_dim > 0"
-            raise ValueError(msg)
-
-        b_eff = self._networked_control_matrix(num_nodes)
-        if control.ndim == 1:
-            advanced = advance_van_loan(
-                flat,
-                delta_t,
-                control,
-                generator=generator,
-                control_matrix=b_eff,
-                latent_dim=num_nodes * self.latent_dim,
-            )
-            return advanced.view_as(z)
-        if control.ndim == 2:
-            phi11, _ = van_loan_factors(generator, b_eff, delta_t)
-            free = (flat @ phi11.T).view_as(z)
-            node_advanced = torch.empty_like(z)
-            for node_idx in range(num_nodes):
-                node_u = control[node_idx]
-                node_gen = self.L_self
-                if self.control_mode == "bilinear":
-                    node_gen = effective_bilinear_matrix(
-                        self.L_self,
-                        node_u,
-                        self._self.bilinear_matrices(),
-                    )
-                node_advanced[node_idx : node_idx + 1] = advance_van_loan(
-                    z[node_idx : node_idx + 1],
-                    delta_t,
-                    node_u,
-                    generator=node_gen,
-                    control_matrix=self.B,
-                    latent_dim=self.latent_dim,
-                )
-            self_free = advance_uncontrolled_fixed(z, self.L_self, delta_t)
-            return free + (node_advanced - self_free)
-
-        msg = (
-            "control input must have shape (control_dim,) or "
-            f"(num_nodes, control_dim), got {tuple(control.shape)}"
+        assert self.B is not None
+        return advance_controlled_network(
+            z, delta_t, control, generator=generator, control_matrix=self.B
         )
-        raise ValueError(msg)
 
     def _advance_block_diagonal(
         self,
@@ -2012,26 +1908,23 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         control: Tensor | None,
         num_nodes_dict: Mapping[str, int] | None,
     ) -> Tensor:
-        """Self-dominated approximate advance via per-type ``exp(L_self^τ Δt)``.
-
-        Ignores relation factors (documented self-only shortcut; exact when
-        relation generators are zero).
+        """Advance each node by its self generator only.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         delta_t : float or Tensor
-            Integration interval.
+            Length of the interval.
         control : Tensor or None
-            Optional control input (multiplex only).
+            Control, constant over the interval.
         num_nodes_dict : mapping of str to int or None
-            Per-type node counts; required for typed operators.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Latent states after ``delta_t``, with the shape of ``z``.
         """
         if not self.is_typed:
             return self._self.advance(z, delta_t, control=control)
@@ -2062,37 +1955,37 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         control: Tensor | None = None,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> Tensor:
-        """Advance latents over ``Δt`` with relation-coupled continuous dynamics.
+        """Advance node states over an interval.
+
+        The step is exact for a control that is constant over the interval, whether all
+        nodes share it or each has its own.
 
         Parameters
         ----------
         z : Tensor
-            Shared-d: stacked latents ``(num_nodes, latent_dim)``. Rectangular:
-            flat vector of length ``Σ_τ N_τ·d_τ`` (see
-            :meth:`pack_typed_latents`).
+            Latent states with shape ``(num_nodes, latent_dim)``. When latent widths
+            differ, a vector from :meth:`pack_typed_latents`.
         delta_t : float or Tensor
-            Integration interval (required; ``0`` returns ``z``).
+            Length of the interval. ``0`` returns ``z``.
         edge_indices : sequence of Tensor
-            Ordered per-relation edge indices, length ``num_relations``.
-            Typed operators expect stacked global node numbering.
+            One edge index per relation, in the common node numbering.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            One tensor of edge weights per relation.
         control : Tensor or None, optional
-            Exogenous control when ``control_dim > 0`` (self-term only;
-            multiplex operators only). Unsupported when rectangular.
+            Control, constant over the interval. Required when ``control_dim > 0``.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts. Required for typed operators so the
-            block-diagonal self term can be sliced from ``z``.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Latent states after ``delta_t``, with the shape of ``z``.
 
         Raises
         ------
         ValueError
-            If ``z`` shape or relation banks are invalid.
+            If a shape or the number of relations is wrong, or ``num_nodes_dict`` or
+            ``control`` is missing or does not apply.
         """
         if self.is_rectangular:
             if control is not None:
@@ -2175,27 +2068,27 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         control: Tensor | None = None,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> Tensor:
-        """Contract advance; requires ``delta_t`` and ``edge_indices``.
+        """Advance node states over an interval, the same as calling the operator.
 
         Parameters
         ----------
         z : Tensor
-            Stacked latent states ``(num_nodes, latent_dim)``.
+            Latent states, as in :meth:`forward`.
         delta_t : float, Tensor, or None, optional
-            Integration interval (required).
+            Length of the interval, required. ``0`` returns ``z``.
         edge_indices : sequence of Tensor or None, optional
-            Ordered per-relation edge indices (required).
+            One edge index per relation, required.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            One tensor of edge weights per relation.
         control : Tensor or None, optional
-            Optional control input when ``control_dim > 0``.
+            Control, constant over the interval. Required when ``control_dim > 0``.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts; required for typed operators.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Latent states after ``delta_t``, with the shape of ``z``.
 
         Raises
         ------
@@ -2228,23 +2121,24 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         control: Tensor | None,
         num_nodes_dict: Mapping[str, int] | None,
     ) -> Tensor:
-        """Self-dominated approximate inverse via per-type generators.
+        """Undo a step that used the self generators only.
 
         Parameters
         ----------
         z : Tensor
-            Latents at ``t+Δt`` with shape ``(num_nodes, latent_dim)``.
+            Latent states at the end of the interval, with shape
+            ``(num_nodes, latent_dim)``.
         delta_t : float or Tensor
-            Integration interval.
+            Length of the interval.
         control : Tensor or None
-            Control that drove the forward step (multiplex only).
+            Control applied during the interval.
         num_nodes_dict : mapping of str to int or None
-            Per-type node counts; required for typed operators.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Recovered latents with the same shape as ``z``.
+            Latent states at the start of the interval, with the shape of ``z``.
         """
         if not self.is_typed:
             return self._self.inverse_advance(z, delta_t, control=control)
@@ -2277,40 +2171,39 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
         edge_weights: Sequence[Tensor | None] | None = None,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> Tensor:
-        """Approximate inverse over ``-Δt`` (dense uses ``exp(-L_eff Δt)``).
+        """Recover the node states at the start of an interval.
 
-        ``sparsity="block_diagonal"`` inverts the self-term(s) only.
-        Controlled dense inverse uses Van Loan factors of ``L_eff``;
-        ``inverse_matrix`` is supported only for uncontrolled dense steps.
+        With ``sparsity="block_diagonal"`` only the self generators are inverted, which
+        matches the forward step.
 
         Parameters
         ----------
         z : Tensor
-            Latents at ``t+Δt`` with shape ``(num_nodes, latent_dim)``.
+            Latent states at the end of the interval, as in :meth:`forward`.
         delta_t : float, Tensor, or None, optional
-            Integration interval (required).
+            Length of the interval, required.
         control : Tensor or None, optional
-            Control that drove the forward step.
+            Control applied during the interval. Required when ``control_dim > 0``.
         inverse_matrix : Tensor or None, optional
-            Optional precomputed effective inverse (dense uncontrolled only).
+            Precomputed inverse step with the size of :meth:`effective_generator`. Only
+            without control and not with ``sparsity="block_diagonal"``.
         edge_indices : sequence of Tensor or None, optional
-            Ordered per-relation edge indices (required).
+            One edge index per relation, required.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            One tensor of edge weights per relation.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts; required for typed operators.
+            Number of nodes of each type. Required with several node types.
 
         Returns
         -------
         Tensor
-            Recovered latents at ``t``.
+            Latent states at the start of the interval.
 
         Raises
         ------
         ValueError
-            If ``delta_t`` / ``edge_indices`` are missing, shapes are
-            invalid, or ``inverse_matrix`` is passed with
-            ``sparsity="block_diagonal"`` or a controlled dense step.
+            If ``delta_t`` or ``edge_indices`` is missing, a shape is wrong, or
+            ``inverse_matrix`` does not apply.
         """
         if delta_t is None:
             msg = (
@@ -2357,7 +2250,7 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                     edge_weights=weights,
                     num_nodes_dict=counts,
                 )
-                inverse_matrix = torch.linalg.matrix_exp(generator * (-delta))
+                inverse_matrix = _linalg.matrix_exp(generator * (-delta))
             return inverse_matrix @ z
 
         if z.ndim != 2 or z.shape[-1] != self.latent_dim:
@@ -2380,50 +2273,35 @@ class ContinuousHeteroGraphKoopmanOperator(nn.Module):
                 z, delta_t, control=control, num_nodes_dict=num_nodes_dict
             )
 
-        num_nodes = z.shape[0]
         delta = torch.as_tensor(delta_t, dtype=z.dtype, device=z.device)
-        generator = self.effective_generator(
-            indices, num_nodes, edge_weights=weights, num_nodes_dict=num_nodes_dict
-        )
-        flat = z.reshape(1, -1)
-
-        if self.control_dim == 0:
-            if control is not None:
-                msg = "control input provided to an uncontrolled operator"
+        if self.control_dim > 0:
+            if inverse_matrix is not None:
+                msg = (
+                    "inverse_matrix is not supported for controlled "
+                    "ContinuousHeteroGraphKoopmanOperator.inverse_advance"
+                )
                 raise ValueError(msg)
-            if inverse_matrix is None:
-                inverse_matrix = torch.linalg.matrix_exp(generator * (-delta))
-            recovered = flat @ inverse_matrix.T
-            return recovered.view_as(z)
-
-        if control is None:
-            msg = "control input is required when control_dim > 0"
-            raise ValueError(msg)
-        if inverse_matrix is not None:
-            msg = (
-                "inverse_matrix is not supported for controlled "
-                "ContinuousHeteroGraphKoopmanOperator.inverse_advance"
+            # The control is constant over the interval, so a step of length -delta_t
+            # undoes the forward step.
+            return self._advance_dense(
+                z,
+                -delta,
+                control=control,
+                edge_indices=indices,
+                edge_weights=weights,
+                num_nodes_dict=num_nodes_dict,
             )
-            raise ValueError(msg)
 
-        b_eff = self._networked_control_matrix(num_nodes)
-        phi11, phi12 = van_loan_factors(generator, b_eff, delta)
-        if control.ndim == 1:
-            offset = control @ phi12.T
-            adjusted = flat - offset
-        elif control.ndim == 2:
-            adjusted = flat.clone()
-            node_view = adjusted.view_as(z)
-            for node_idx in range(num_nodes):
-                _, node_phi12 = van_loan_factors(self.L_self, self.B, delta)
-                offset = control[node_idx] @ node_phi12.T
-                node_view[node_idx] = node_view[node_idx] - offset
-            adjusted = node_view.reshape(1, -1)
-        else:
-            msg = (
-                "control input must have shape (control_dim,) or "
-                f"(num_nodes, control_dim), got {tuple(control.shape)}"
-            )
+        if control is not None:
+            msg = "control input provided to an uncontrolled operator"
             raise ValueError(msg)
-        recovered = adjusted @ torch.linalg.inv(phi11).T
+        if inverse_matrix is None:
+            generator = self.effective_generator(
+                indices,
+                z.shape[0],
+                edge_weights=weights,
+                num_nodes_dict=num_nodes_dict,
+            )
+            inverse_matrix = _linalg.matrix_exp(generator * (-delta))
+        recovered = z.reshape(1, -1) @ inverse_matrix.T
         return recovered.view_as(z)

@@ -36,13 +36,10 @@ of a continuous stirred tank reactor", *Computers & Chemical Engineering*
 22(4-5), 491-502, 1998 (kinetics); H. Chen, A. Kremling and F. Allgöwer,
 "Nonlinear predictive control of a benchmark CSTR", *Proc. 3rd European
 Control Conference*, 1995 (operating point).
-
-Pure PyTorch; importing this module does not import scipy or cantera.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 import torch
@@ -53,6 +50,8 @@ from koopman_graph.datasets.reaction.system import (
     GAS_CONSTANT_J_PER_MOL_K,
     ArrheniusParams,
     ReactionSystem,
+    _finite_float,
+    _positive_float,
 )
 
 VAN_DE_VUSSE_FEED_A = 5.10
@@ -70,7 +69,7 @@ _EA_OVER_R = (9758.3, 9758.3, 8560.0)
 
 @dataclass(frozen=True, eq=False)
 class VanDeVusseCSTR:
-    """Van de Vusse CSTR: reaction system plus feed composition.
+    """Stirred-tank reactor with Van de Vusse reactions and a controlled feed.
 
     Attributes
     ----------
@@ -221,12 +220,14 @@ class VanDeVusseCSTR:
 
             Parameters
             ----------
-            state
-                See signature.
+            state : Tensor
+                Concentrations ``(4,)``.
 
             Returns
             -------
-                See signature."""
+            Tensor
+                ``dc/dt`` with feed and outflow included, shape ``(4,)``.
+            """
             return at_t.time_derivative(state) + d * (self.feed - state)
 
         f = residual(c)
@@ -267,9 +268,7 @@ def van_de_vusse_cstr(feed_a: float = VAN_DE_VUSSE_FEED_A) -> VanDeVusseCSTR:
     ValueError
         If ``feed_a`` is not finite and positive.
     """
-    if not math.isfinite(float(feed_a)) or float(feed_a) <= 0.0:
-        msg = f"feed_a must be finite and > 0, got {feed_a!r}"
-        raise ValueError(msg)
+    _positive_float(feed_a, "feed_a")
     arrhenius = tuple(
         ArrheniusParams(k0, ea_over_r * GAS_CONSTANT_J_PER_MOL_K)
         for k0, ea_over_r in zip(_K0, _EA_OVER_R, strict=True)
@@ -301,14 +300,21 @@ def _dilution(value: float) -> float:
 
     Parameters
     ----------
-    value
-        See signature.
+    value : float
+        Dilution rate in 1/h.
 
     Returns
     -------
-        See signature."""
-    d = float(value)
-    if not math.isfinite(d) or d < 0.0:
+    float
+        The checked value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is negative or not finite.
+    """
+    d = _finite_float(value, "dilution_rate")
+    if d < 0.0:
         msg = f"dilution_rate must be finite and >= 0, got {value!r}"
         raise ValueError(msg)
     return d
@@ -319,16 +325,24 @@ def _schedule(value: float | Tensor, num_intervals: int, name: str) -> list[floa
 
     Parameters
     ----------
-    value
-        See signature.
-    num_intervals
-        See signature.
-    name
-        See signature.
+    value : float or Tensor
+        One value, or one per interval.
+    num_intervals : int
+        Number of control intervals.
+    name : str
+        Argument name for the error message.
 
     Returns
     -------
-        See signature."""
+    list of float
+        One value per interval.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is a tensor without one entry per interval, or not a finite
+        number.
+    """
     if isinstance(value, Tensor):
         if value.shape != (num_intervals,):
             msg = (
@@ -337,4 +351,4 @@ def _schedule(value: float | Tensor, num_intervals: int, name: str) -> list[floa
             )
             raise ValueError(msg)
         return [float(v) for v in value.tolist()]
-    return [float(value)] * num_intervals
+    return [_finite_float(value, name)] * num_intervals

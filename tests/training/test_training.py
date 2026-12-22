@@ -1337,7 +1337,7 @@ def test_one_step_loss_and_pair_objectives_paths(
         patch(
             "koopman_graph.training.pair_objectives.snapshot_hyperedge_index",
             side_effect=lambda snap: (
-                None if snap is hyper_sequence[0] else synthetic_hyperedge_index
+                None if snap is hyper_sequence[1] else synthetic_hyperedge_index
             ),
         ),
         pytest.raises(ValueError, match="hyperedge_index"),

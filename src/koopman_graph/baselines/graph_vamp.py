@@ -1,19 +1,11 @@
-"""Graph-aware VAMP-2 teaching baseline (contact-graph + GCN encode).
+"""Slow collective coordinates of a molecule, learned with a graph encoder.
 
-Builds a thin GCN encode → mean-pool trajectory of graph embeddings, then
-scores lag pairs with the existing topology-blind
-:func:`~koopman_graph.baselines.vamp2.vamp2_score` /
-:func:`~koopman_graph.baselines.vamp2.vamp2_loss` mathematics (no
-reimplementation). Contact graphs may be supplied or built via
-:func:`~koopman_graph.datasets.molecular.contact_edge_index`.
-
-This is a **diagnostic / teaching** baseline inspired by GraphVAMPNet
-(Ghorbani et al., 2022). It is **not** a protocol-matched reproduction of
-that paper, not a PyEMMA replacement, and not a Folding@home-scale MD
-pipeline. Optional ``[msm]`` / deeptime is **not** required for the in-repo
-score path. For discrete-time implied timescales from eigenvalues, use
-:func:`~koopman_graph.analysis.implied_timescales` (analysis-owned; this
-baseline does not fit a linear transfer operator).
+A GCN encodes each snapshot, node states are averaged into one graph embedding, and
+training maximizes the VAMP-2 score (:func:`~koopman_graph.baselines.vamp2_score`) of
+embeddings one lag apart. Contact graphs are supplied or built with
+:func:`~koopman_graph.datasets.molecular.contact_edge_index`. The design follows
+GraphVAMPNet (Ghorbani et al., 2022) in reduced form. No transfer operator is fitted;
+for timescales from eigenvalues use :func:`~koopman_graph.analysis.implied_timescales`.
 
 References
 ----------
@@ -38,14 +30,19 @@ from torch import Tensor, nn
 from torch_geometric.data import Data
 from torch_geometric.utils import to_undirected
 
+from koopman_graph.baselines.base import check_training_data
 from koopman_graph.baselines.vamp2 import vamp2_loss, vamp2_score
-from koopman_graph.data import GraphSnapshotSequence
+from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
 from koopman_graph.datasets.molecular import contact_edge_index
 from koopman_graph.nn import ActivationName, GNNEncoder
 
 
 class GraphVAMPBaseline(nn.Module):
-    """Contact-graph VAMP-2 teaching baseline with a thin GCN encode.
+    """Graph encoder trained to find the slowest coordinates of a trajectory.
+
+    A GCN with mean pooling, trained to maximize the VAMP-2 score of lagged embeddings.
+    Use it on molecular contact graphs, for example from
+    :func:`~koopman_graph.datasets.molecular.generate_synthetic_two_state`.
 
     Parameters
     ----------
@@ -153,7 +150,8 @@ class GraphVAMPBaseline(nn.Module):
         sequence : GraphSnapshotSequence
             Time-ordered snapshots with shared node feature width.
         edge_index : Tensor or None, optional
-            Override topology; defaults to bound fit edges or snapshot edges.
+            Edges to use. ``None`` uses those of each snapshot, not the ones given to
+            :meth:`fit`.
 
         Returns
         -------
@@ -179,14 +177,14 @@ class GraphVAMPBaseline(nn.Module):
         cutoff_nm: float | None = None,
         device: str | torch.device | None = None,
     ) -> GraphVAMPBaseline:
-        """Fit the GCN encode by maximizing VAMP-2 on lag pairs.
+        """Train the encoder by maximizing the VAMP-2 score of lagged pairs.
 
         Parameters
         ----------
         sequence : GraphSnapshotSequence or sequence of Data
             Training trajectory.
         lag : int, optional
-            Time lag in **snapshots** (integer steps). Default is ``1``.
+            Lag in snapshots. Default is ``1``.
         epochs : int, optional
             Gradient steps. Default is ``50``.
         lr : float, optional
@@ -197,19 +195,32 @@ class GraphVAMPBaseline(nn.Module):
             Static oriented contact edges. If omitted, built from
             ``positions_nm`` / ``cutoff_nm`` or taken from ``sequence[0]``.
         positions_nm : Tensor or None, optional
-            Atom coordinates in nanometres for
+            Atom coordinates in nanometers for
             :func:`~koopman_graph.datasets.molecular.contact_edge_index`.
         cutoff_nm : float or None, optional
-            Contact cutoff in nanometres (required with ``positions_nm``).
+            Contact cutoff in nanometers (required with ``positions_nm``).
         device : str or torch.device or None, optional
             Torch device for training. Default is the encoder device.
 
         Returns
         -------
         GraphVAMPBaseline
-            ``self`` (sklearn-style).
+            The fitted baseline itself.
+
+        Raises
+        ------
+        ValueError
+            If ``lag`` or ``epochs`` is below 1, or if ``sequence`` has no more than
+            ``lag`` snapshots or has NaN or infinite features.
+
+        Warns
+        -----
+        UserWarning
+            If the sequence has controls or masks, which are ignored, or uneven time
+            steps.
         """
         traj = _as_sequence(sequence)
+        check_training_data(traj, uses_edge_weights=True)
         resolved_edges = _resolve_fit_edges(
             traj,
             edge_index=edge_index,
@@ -274,6 +285,14 @@ class GraphVAMPBaseline(nn.Module):
         -------
         float
             Scalar VAMP-2 score.
+
+        Raises
+        ------
+        RuntimeError
+            If the baseline is not fitted and ``edge_index`` is not given.
+        ValueError
+            If ``lag`` is below 1, or if ``sequence`` has no more than ``lag``
+            snapshots.
         """
         if not self._fitted and self._edge_index is None and edge_index is None:
             msg = "score requires a prior fit or an explicit edge_index"
@@ -297,18 +316,27 @@ class GraphVAMPBaseline(nn.Module):
         x_or_data: Tensor | Data,
         edge_index: Tensor | None,
     ) -> Tensor:
-        """Resolve oriented edges for a single encode call.
+        """Return the edges for one encoder call.
 
         Parameters
         ----------
-        x_or_data
-            See signature.
-        edge_index
-            See signature.
+        x_or_data : Tensor or Data
+            Node features, or a snapshot that may carry edges.
+        edge_index : Tensor or None
+            Edges that take precedence over all others.
 
         Returns
         -------
-            See signature."""
+            Tensor
+                Edges from the argument, the snapshot, or the last fit, in that
+                order.
+
+        Raises
+        ------
+        ValueError
+            If there are no edges in ``edge_index``, the snapshot, or the fitted
+            baseline.
+        """
         if edge_index is not None:
             return edge_index
         if isinstance(x_or_data, Data) and x_or_data.edge_index is not None:
@@ -325,23 +353,29 @@ class GraphVAMPBaseline(nn.Module):
 def _as_sequence(
     sequence: GraphSnapshotSequence | Sequence[Data],
 ) -> GraphSnapshotSequence:
-    """Normalize a trajectory input to ``GraphSnapshotSequence``.
+    """Convert a trajectory to a ``GraphSnapshotSequence``.
 
     Parameters
     ----------
-    sequence
-        See signature.
+    sequence : GraphSnapshotSequence or sequence of Data
+        Trajectory with at least one snapshot.
 
     Returns
     -------
-        See signature."""
-    if isinstance(sequence, GraphSnapshotSequence):
-        return sequence
-    snapshots = list(sequence)
-    if not snapshots:
+        GraphSnapshotSequence
+            The input itself, or a new sequence built from its snapshots.
+
+    Raises
+    ------
+    ValueError
+        If ``sequence`` is empty.
+    TypeError
+        If it is a :class:`~koopman_graph.data.MultiTrajectory`.
+    """
+    if not isinstance(sequence, GraphSnapshotSequence) and len(sequence) == 0:
         msg = "sequence must contain at least one snapshot"
         raise ValueError(msg)
-    return GraphSnapshotSequence(snapshots)
+    return resolve_sequence(sequence)
 
 
 def _resolve_fit_edges(
@@ -351,22 +385,30 @@ def _resolve_fit_edges(
     positions_nm: Tensor | None,
     cutoff_nm: float | None,
 ) -> Tensor:
-    """Resolve static contact edges for fit from args or the first snapshot.
+    """Return the fixed edges that training uses.
 
     Parameters
     ----------
-    sequence
-        See signature.
-    edge_index
-        See signature.
-    positions_nm
-        See signature.
-    cutoff_nm
-        See signature.
+    sequence : GraphSnapshotSequence
+        Training trajectory. Its first snapshot supplies edges when nothing else does.
+    edge_index : Tensor or None
+        Explicit edges.
+    positions_nm : Tensor or None
+        Coordinates in nanometers, to build contacts from.
+    cutoff_nm : float or None
+        Contact distance in nanometers. Needed with ``positions_nm``.
 
     Returns
     -------
-        See signature."""
+        Tensor
+            Edges with shape ``(2, E)``.
+
+    Raises
+    ------
+    ValueError
+        If ``edge_index`` is combined with ``positions_nm`` or ``cutoff_nm``, only one
+        of those two is given, or nothing is given and the first snapshot has no edges.
+    """
     if edge_index is not None:
         if positions_nm is not None or cutoff_nm is not None:
             msg = "pass either edge_index or positions_nm/cutoff_nm, not both"

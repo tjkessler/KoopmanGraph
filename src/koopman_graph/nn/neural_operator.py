@@ -1,8 +1,4 @@
-"""Mesh/resolution-conditioned Fourier lifting (neural-operator MVP).
-
-Applies a learnable Fourier mixing along a 1-D mesh index, then a shared
-linear map. Not a resolution-invariant PDE solver.
-"""
+"""Encoder that mixes nodes with a Fourier transform, for regular 1-D meshes."""
 
 from __future__ import annotations
 
@@ -14,14 +10,24 @@ from koopman_graph.nn.gnn import validate_positive_dims
 
 
 class FourierNeuralOperatorEncoder(nn.Module):
-    """FFT mixing along the node axis followed by a linear lift.
+    """Encoder for nodes that lie in order on a regular 1-D mesh.
+
+    The node features are mapped linearly to ``out_channels``. A Fourier transform along
+    the node index then lets each of the ``n_modes`` lowest frequencies pass through its
+    own learned matrix. Higher frequencies pass unchanged. The weights do not depend on
+    the number of nodes, so the encoder accepts meshes of any resolution. Edges are
+    ignored.
+
+    It takes a ``Data`` snapshot only and cannot be used inside
+    :class:`~koopman_graph.model.GraphKoopmanModel`.
 
     Parameters
     ----------
     in_channels, hidden_channels, out_channels : int
-        Feature widths (hidden unused except for API parity with GNN peers).
+        Number of input features and output coordinates. ``hidden_channels`` is not
+        used.
     n_modes : int, optional
-        Number of Fourier modes retained. Default is 8.
+        Number of frequencies with a learned matrix. Default is ``8``.
     """
 
     def __init__(
@@ -32,14 +38,15 @@ class FourierNeuralOperatorEncoder(nn.Module):
         *,
         n_modes: int = 8,
     ) -> None:
-        """Initialize Fourier mixing weights.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels, hidden_channels, out_channels : int
-            Feature widths.
+            Number of input features and output coordinates. ``hidden_channels`` is not
+            used.
         n_modes : int, optional
-            Number of Fourier modes retained.
+            Number of frequencies with a learned matrix. Default is ``8``.
         """
         super().__init__()
         validate_positive_dims(
@@ -56,18 +63,28 @@ class FourierNeuralOperatorEncoder(nn.Module):
             torch.randn(max(n_modes, 1), out_channels, out_channels) * 0.02
         )
 
+    def reset_parameters(self) -> None:
+        """Draw new weights."""
+        self.lift.reset_parameters()
+        nn.init.normal_(self.spectral, std=0.02)
+
     def forward(self, data: Data) -> Tensor:
-        """Lift ``data.x`` with shared Fourier weights.
+        """Map the node features of a snapshot.
 
         Parameters
         ----------
         data : Data
-            Snapshot with ``x`` of shape ``(N, F)``.
+            Snapshot with ``x`` of shape ``(N, in_channels)``, nodes in mesh order.
 
         Returns
         -------
         Tensor
-            Lifted features ``(N, out_channels)``.
+            Coordinates with shape ``(N, out_channels)``.
+
+        Raises
+        ------
+        ValueError
+            If ``data`` has no node features ``x``.
         """
         if data.x is None:
             raise ValueError("FourierNeuralOperatorEncoder requires Data.x")

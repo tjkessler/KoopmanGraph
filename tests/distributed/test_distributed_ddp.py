@@ -412,7 +412,7 @@ def test_prepare_ddp_model_requires_process_group_when_world_gt_one(
     """World size > 1 without an initialized group raises ``RuntimeError``."""
     import koopman_graph.distributed.ddp as ddp_mod
 
-    monkeypatch.setattr(ddp_mod, "get_world_size", lambda: 2)
+    monkeypatch.setenv("WORLD_SIZE", "2")
     monkeypatch.setattr(ddp_mod.dist, "is_available", lambda: True)
     monkeypatch.setattr(ddp_mod.dist, "is_initialized", lambda: False)
     model = _make_model()

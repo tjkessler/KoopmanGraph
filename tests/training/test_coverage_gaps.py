@@ -20,7 +20,7 @@ from koopman_graph.data import (
     WindowSampler,
 )
 from koopman_graph.identification import IdentificationConfig
-from koopman_graph.nn import DelayEmbeddingEncoder, HypergraphEncoder, RelGraphEncoder
+from koopman_graph.nn import HypergraphEncoder, RelGraphEncoder
 from koopman_graph.operators import KoopmanOperator
 from koopman_graph.training import (
     LossWeights,
@@ -240,15 +240,12 @@ def test_batch_graphs_rejects_control_dim_adaptive_and_hypergraph_flags() -> Non
         )
 
 
-def test_batch_graphs_unwraps_delay_then_rejects_relgraph_encoder() -> None:
-    """Delay wrappers unwrap before RelGraph / hypergraph encoder guards."""
+def test_batch_graphs_rejects_relgraph_and_hypergraph_encoders() -> None:
+    """Encoders with typed edges or hyperedges are refused."""
     sequence = _sequence(seed=8)
-    delayed = DelayEmbeddingEncoder(
-        RelGraphEncoder(3, 8, 4, 2, num_layers=1),
-        n_delays=1,
-    )
+    typed = RelGraphEncoder(3, 8, 4, 2, num_layers=1)
     with pytest.raises(ValueError, match="RelGraph"):
-        validate_graph_batching_request(_batching_stub(encoder=delayed), (sequence,))
+        validate_graph_batching_request(_batching_stub(encoder=typed), (sequence,))
     with pytest.raises(ValueError, match="hypergraph"):
         validate_graph_batching_request(
             _batching_stub(encoder=HypergraphEncoder(3, 8, 4, num_layers=1)),

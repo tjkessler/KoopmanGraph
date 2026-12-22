@@ -1,14 +1,12 @@
-"""Snapshot coercion and validation helpers for graph sequences.
+"""Checks applied to snapshots and to the records that travel with them.
 
-Power-user helpers shared by :class:`~koopman_graph.data.GraphSnapshotSequence`
-and :class:`~koopman_graph.data.HeteroGraphSnapshotSequence` construction.
-Prefer constructing sequences via the container APIs; import these symbols only
-when validating or coercing inputs outside that path.
+The sequence classes run them on construction.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import warnings
+from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 import torch
@@ -85,7 +83,7 @@ def _require_hetero_node_x(
             f"expected types {list(snapshot.node_types)}"
         )
         raise ValueError(msg)
-    features = snapshot[node_type].x
+    features = getattr(snapshot[node_type], "x", None)
     if features is None:
         msg = f"Snapshot {index} node type {node_type!r} has no feature tensor x"
         raise ValueError(msg)
@@ -124,7 +122,8 @@ def infer_hetero_schema(
     Raises
     ------
     ValueError
-        If the snapshot has no node types, no edge types, or missing features.
+        If the snapshot has no node types, no edge types, or missing features, or
+        an edge type names an unknown node type or has an invalid ``edge_index``.
     """
     if not snapshot.node_types:
         msg = f"Snapshot {index} has no node types"
@@ -159,7 +158,7 @@ def infer_hetero_schema(
             )
             raise ValueError(msg)
         store = snapshot[edge_type]
-        if store.edge_index is None:
+        if getattr(store, "edge_index", None) is None:
             msg = f"Snapshot {index} edge type {edge_type!r} has no edge_index"
             raise ValueError(msg)
         edge_index = store.edge_index
@@ -247,7 +246,7 @@ def hetero_snapshots_have_dynamic_topology(
     snapshots: Sequence[HeteroData],
     edge_types: Sequence[EdgeTypeTriple],
 ) -> bool:
-    """Return whether any relation's ``edge_index`` differs from snapshot 0.
+    """Return whether the edges or weights of a relation differ from snapshot 0.
 
     Parameters
     ----------
@@ -259,16 +258,19 @@ def hetero_snapshots_have_dynamic_topology(
     Returns
     -------
     bool
-        ``True`` when at least one relation differs in ``edge_index``.
+        ``True`` when at least one relation differs in ``edge_index`` or
+        ``edge_weight``.
     """
     if not snapshots:
         return False
     reference = snapshots[0]
     for snapshot in snapshots[1:]:
         for edge_type in edge_types:
+            here, first = snapshot[edge_type], reference[edge_type]
             if not torch.equal(
-                snapshot[edge_type].edge_index,
-                reference[edge_type].edge_index,
+                here.edge_index, first.edge_index
+            ) or not _same_optional_tensor(
+                getattr(here, "edge_weight", None), getattr(first, "edge_weight", None)
             ):
                 return True
     return False
@@ -357,7 +359,8 @@ def validate_hetero_observation_masks(
     Raises
     ------
     ValueError
-        If keys, shapes, or observed-node constraints fail.
+        If the keys do not match the node types, or a mask has an invalid shape,
+        dtype, or value.
     """
     expected_types = set(num_nodes)
     mask_types = set(observation_masks)
@@ -387,11 +390,9 @@ def validate_hetero_presence_masks(
     num_timesteps: int,
     num_nodes: Mapping[str, int],
 ) -> dict[str, Tensor]:
-    """Validate per-type entity presence masks for a hetero sequence.
+    """Check the masks that say which nodes of each type exist.
 
-    Presence marks whether an entity **exists** in each type's fixed union
-    (``N_τ``). Distinct from :func:`validate_hetero_observation_masks`
-    (measured vs present).
+    For measured and unmeasured nodes see :func:`validate_hetero_observation_masks`.
 
     Parameters
     ----------
@@ -568,8 +569,9 @@ def coerce_hyperedge_weight(
     Parameters
     ----------
     hyperedge_weight : array-like or None
-        Weights with shape ``(num_hyperedges,)``, indexed by the distinct
-        hyperedge ids in ``hyperedge_index[1]``.
+        Weights with shape ``(num_hyperedges,)``, indexed by hyperedge id.
+        ``num_hyperedges`` is the largest id in ``hyperedge_index[1]`` plus one, so
+        unused ids below it need a weight too.
     hyperedge_index : Tensor
         Validated bipartite incidence with shape ``(2, nnz)``.
     dtype : torch.dtype
@@ -683,9 +685,9 @@ def sequence_has_hyperedges(snapshots: Sequence[Data]) -> bool:
 def require_no_hyperedges(sequence: object) -> None:
     """Reject hyperedge-carrying sequences for non-hypergraph consumers.
 
-    Classical baselines, :class:`~koopman_graph.env.GraphKoopmanEnv`, and the
-    current neural ``fit`` path do not consume ``hyperedge_index``. Passing a
-    hyperedge-carrying sequence would otherwise silently ignore the incidence.
+    Classical baselines, :class:`~koopman_graph.env.GraphKoopmanEnv`, and models
+    without a hypergraph encoder or operator do not use ``hyperedge_index``. Without
+    this check they would silently ignore the hyperedges.
 
     Parameters
     ----------
@@ -834,7 +836,8 @@ def validate_observation_masks(
     ----------
     observation_masks : Tensor
         Boolean or 0/1 mask with shape ``(num_timesteps, num_nodes)``.
-        ``True`` (or ``1``) means the node is observed at that timestep.
+        ``True`` (or ``1``) means the node is observed at that timestep. The dtype
+        is ``bool``, ``float32``, ``int32``, or ``int64``.
     num_timesteps : int
         Expected number of snapshots.
     num_nodes : int
@@ -848,8 +851,14 @@ def validate_observation_masks(
     Raises
     ------
     ValueError
-        If ``observation_masks`` has invalid shape, dtype, or no observed nodes
-        at any timestep.
+        If ``observation_masks`` has an invalid shape or dtype, or a value other than
+        0 and 1.
+
+    Notes
+    -----
+    Timesteps without any observed node are legal: they describe a network
+    outage. :func:`~koopman_graph.data.temporal_split` rejects a split slice
+    that contains no measurement at all.
     """
     if observation_masks.ndim != 2:
         msg = (
@@ -877,15 +886,7 @@ def validate_observation_masks(
             msg = "numeric observation_masks must contain only 0 and 1"
             raise ValueError(msg)
 
-    mask = observation_masks.bool()
-    empty_timesteps = torch.where(~mask.any(dim=1))[0]
-    if empty_timesteps.numel() > 0:
-        msg = (
-            "observation_masks must have at least one observed node per timestep; "
-            f"timesteps with no observations: {empty_timesteps.tolist()}"
-        )
-        raise ValueError(msg)
-    return mask
+    return observation_masks.bool()
 
 
 def validate_presence_masks(
@@ -894,13 +895,10 @@ def validate_presence_masks(
     num_timesteps: int,
     num_nodes: int,
 ) -> Tensor:
-    """Validate optional per-snapshot entity presence masks.
+    """Check the mask that says which nodes exist at each step.
 
-    Presence marks whether an entity **exists** in the fixed union universe
-    at a timestep (shape ``(T, N_max)``). This is distinct from
-    :func:`validate_observation_masks`, which marks whether an existing
-    entity was **measured**. Inactive entities may carry padded zero feature
-    rows; enforcing that padding is a separate churn-contract concern.
+    The mask has shape ``(T, num_nodes)``. For measured and unmeasured nodes see
+    :func:`validate_observation_masks`.
 
     Parameters
     ----------
@@ -1141,6 +1139,11 @@ def validate_snapshot_metadata(snapshots: Sequence[Data]) -> None:
         msg = "GraphSnapshotSequence requires at least one snapshot"
         raise ValueError(msg)
 
+    for idx, snapshot in enumerate(snapshots):
+        if snapshot.x is None:
+            msg = f"Snapshot {idx} has no node features x"
+            raise ValueError(msg)
+
     reference = snapshots[0]
     ref_num_nodes = reference.num_nodes
     ref_in_channels = reference.x.shape[1]
@@ -1162,8 +1165,26 @@ def validate_snapshot_metadata(snapshots: Sequence[Data]) -> None:
             raise ValueError(msg)
 
 
+def _same_optional_tensor(left: Tensor | None, right: Tensor | None) -> bool:
+    """Return whether both tensors are missing or equal.
+
+    Parameters
+    ----------
+    left, right : Tensor or None
+        Tensors to compare.
+
+    Returns
+    -------
+    bool
+        ``True`` if nothing differs.
+    """
+    if left is None or right is None:
+        return left is right
+    return torch.equal(left, right)
+
+
 def snapshots_have_dynamic_topology(snapshots: Sequence[Data]) -> bool:
-    """Return whether any snapshot differs in ``edge_index`` from the first.
+    """Return whether the edges or their weights differ between snapshots.
 
     Parameters
     ----------
@@ -1173,13 +1194,17 @@ def snapshots_have_dynamic_topology(snapshots: Sequence[Data]) -> bool:
     Returns
     -------
     bool
-        ``True`` when at least one snapshot uses a different ``edge_index``.
+        ``True`` when at least one snapshot has another ``edge_index`` or
+        ``edge_weight`` than the first.
     """
     if not snapshots:
         return False
-    reference = snapshots[0].edge_index
+    reference = snapshots[0]
+    weight = snapshot_edge_weight(reference)
     return any(
-        not torch.equal(snapshot.edge_index, reference) for snapshot in snapshots[1:]
+        not torch.equal(snapshot.edge_index, reference.edge_index)
+        or not _same_optional_tensor(snapshot_edge_weight(snapshot), weight)
+        for snapshot in snapshots[1:]
     )
 
 
@@ -1219,3 +1244,169 @@ def validate_shared_topology(snapshots: Sequence[Data]) -> None:
         ):
             msg = f"Snapshot {idx} has a different edge_weight than snapshot 0"
             raise ValueError(msg)
+
+
+def check_finite_features(
+    sequences: Iterable[object],
+    *,
+    name: str = "trajectory",
+    controls: bool = True,
+    edge_weights: bool = True,
+) -> None:
+    """Reject NaN and infinite features, controls, and edge weights.
+
+    The last control is not checked, because no step uses it.
+
+    Parameters
+    ----------
+    sequences : iterable of SnapshotSequence
+        Trajectories for training or validation.
+    name : str, optional
+        What to call them in the message. Default is ``"trajectory"``.
+    controls, edge_weights : bool, optional
+        Whether to check them. Pass ``False`` for a model that does not use them.
+
+    Raises
+    ------
+    ValueError
+        If a value is NaN or infinite. One such value makes every weight NaN.
+    """
+    for index, sequence in enumerate(sequences):
+        typed = hasattr(sequence, "node_types")
+        for t in range(sequence.num_timesteps):  # type: ignore[attr-defined]
+            snapshot = sequence[t]  # type: ignore[index]
+            stores = (
+                {f" of type {name!r}": snapshot[name] for name in snapshot.node_types}
+                if typed
+                else {"": snapshot}
+            )
+            for label, store in stores.items():
+                finite = torch.isfinite(store.x)
+                if bool(finite.all()):
+                    continue
+                node, channel = torch.nonzero(~finite)[0].tolist()
+                msg = (
+                    f"Features must be finite, but {name} {index} has "
+                    f"{float(store.x[node, channel])} at time {t}, node {node}{label}, "
+                    f"channel {channel}. Mark missing readings with observation_masks "
+                    "and fill them with a number (see "
+                    "koopman_graph.data.missing_value_mask)."
+                )
+                raise ValueError(msg)
+            if not edge_weights:
+                continue
+            for store in snapshot.edge_stores if typed else [snapshot]:
+                weight = getattr(store, "edge_weight", None)
+                if weight is not None and not bool(torch.isfinite(weight).all()):
+                    msg = (
+                        f"Edge weights must be finite, but {name} {index} has NaN "
+                        f"or infinite ones at time {t}."
+                    )
+                    raise ValueError(msg)
+        inputs = getattr(sequence, "control_inputs", None) if controls else None
+        parts = inputs.values() if isinstance(inputs, Mapping) else [inputs]
+        if any(p is not None and not bool(torch.isfinite(p[:-1]).all()) for p in parts):
+            msg = f"Controls must be finite, but {name} {index} has NaN or infinity."
+            raise ValueError(msg)
+
+
+def warn_about_ignored_masks(
+    sequence: object, user: str, *, stacklevel: int = 3
+) -> None:
+    """Warn if a method that treats every reading as measured gets data with gaps.
+
+    Parameters
+    ----------
+    sequence : SnapshotSequence or sequence of Data
+        Data given to the method.
+    user : str
+        Name of the method for the message.
+    stacklevel : int, optional
+        Stack level for the warning. Default is ``3``.
+
+    Warns
+    -----
+    UserWarning
+        If an observation or presence mask has a ``False`` entry.
+    """
+    present = []
+    for name in ("observation_masks", "presence_masks"):
+        masks = getattr(sequence, name, None)
+        parts = masks.values() if isinstance(masks, Mapping) else [masks]
+        if masks is not None and not all(bool(part.all()) for part in parts):
+            present.append(name)
+    if present:
+        warnings.warn(
+            f"{user} ignores {' and '.join(present)}: missing readings are used as if "
+            "they had been measured. Fill them in or leave them out first.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+
+
+def warn_about_ignored_times(
+    sequence: object, time_step: float | None, user: str, *, stacklevel: int = 3
+) -> None:
+    """Warn if timestamps are ignored that disagree with the time step of the model.
+
+    Parameters
+    ----------
+    sequence : SnapshotSequence or sequence of Data
+        Data given to the method.
+    time_step : float or None
+        Time step that the method uses between any two snapshots. ``None`` accepts any
+        even spacing.
+    user : str
+        Name of the method for the message.
+    stacklevel : int, optional
+        Stack level for the warning. Default is ``3``.
+
+    Warns
+    -----
+    UserWarning
+        If an interval between snapshots differs from ``time_step`` by more than 1%.
+    """
+    timestamps = getattr(sequence, "timestamps", None)
+    if timestamps is None or timestamps.numel() < 2:
+        return
+    steps = timestamps.double().diff()
+    if time_step is None:
+        time_step = float(steps.mean())
+    if bool(((steps - time_step).abs() > 0.01 * time_step).any()):
+        warnings.warn(
+            f"{user} ignores timestamps and takes snapshots to be {time_step:.3g} "
+            f"apart, but they are {float(steps.min()):.3g} to "
+            f"{float(steps.max()):.3g} apart.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+
+
+def warn_about_uneven_time_steps(
+    sequences: Iterable[object], *, stacklevel: int = 3
+) -> None:
+    """Warn if a discrete-time fit gets unevenly spaced timestamps.
+
+    Parameters
+    ----------
+    sequences : iterable of SnapshotSequence
+        Training trajectories. Those without timestamps are not checked.
+    stacklevel : int, optional
+        Stack level for the warning. Default is ``3``.
+    """
+    for sequence in sequences:
+        timestamps = getattr(sequence, "timestamps", None)
+        if timestamps is None or timestamps.numel() < 3:
+            continue
+        steps = timestamps.double().diff()
+        shortest, longest = float(steps.min()), float(steps.max())
+        if longest - shortest <= 0.01 * abs(longest):
+            continue
+        warnings.warn(
+            f"Time steps range from {shortest:.3g} to {longest:.3g}, but this "
+            "discrete-time fit treats every step as equal. Use "
+            "GraphKoopmanModel(..., dynamics_mode='continuous') or resample.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+        return

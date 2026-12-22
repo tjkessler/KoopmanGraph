@@ -1,8 +1,8 @@
-"""Joint stability certificates (re-export from operators).
+"""Stability bounds and certificates for the assembled network operator.
 
-Implementation lives in :mod:`koopman_graph.operators.joint_stability` so
-operator modules never import the analysis package. The analysis façade keeps
-these names for the public analysis surface.
+See :func:`~koopman_graph.analysis.gershgorin_radius_bound`,
+:func:`~koopman_graph.analysis.schur_radius_bound`, and
+:func:`~koopman_graph.analysis.lyapunov_joint_bound`.
 """
 
 from __future__ import annotations

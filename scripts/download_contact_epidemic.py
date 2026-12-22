@@ -31,7 +31,8 @@ SocioPatterns primary-school contact network
 
 Page: {DATASET_PAGE_URL}
 
-Assets (CC-BY-NC-SA — do not redistribute in this repository):
+Assets (CC BY-NC-SA: share only with attribution, under the same license, and not
+commercially):
   • Contacts (gzipped TSV): {CONTACTS_URL}
     SHA256: {CONTACTS_SHA256}
   • Metadata (id, class, gender): {METADATA_URL}
@@ -115,7 +116,7 @@ def main() -> None:
         fetch=args.fetch,
     )
     print(f"Cached contact-epidemic benchmark at {path}")
-    print("License: CC-BY-NC-SA (SocioPatterns); do not redistribute raw assets.")
+    print("License: CC BY-NC-SA (SocioPatterns). Attribution, no commercial use.")
 
 
 if __name__ == "__main__":

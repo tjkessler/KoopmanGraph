@@ -153,9 +153,9 @@ def test_duplicate_undirected_edge_raises() -> None:
 def test_degree_ceiling() -> None:
     """Degrees above the teaching MVP raise."""
     complex_ = _filled_triangle()
-    with pytest.raises(ValueError, match="teaching MVP"):
+    with pytest.raises(ValueError, match="must be in"):
         boundary_operator(complex_, MAX_CELL_COMPLEX_DEGREE + 1)
-    with pytest.raises(ValueError, match="teaching MVP"):
+    with pytest.raises(ValueError, match="must be in"):
         hodge_laplacian(complex_, -1)
 
 

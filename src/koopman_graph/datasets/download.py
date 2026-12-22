@@ -1,9 +1,6 @@
-"""Shared HTTP download helpers for cached benchmark datasets.
+"""Download files and check their hashes.
 
-Power-user module used by METR-LA, PEMS, IEEE 118, contact-epidemic, and
-teaching-cache acquisition scripts. Prefer the public benchmark classmethods
-(``load_topology`` / ``load_sequence``); call these helpers only when writing
-fetch scripts or new downloaders.
+Used by the dataset loaders and by the ``scripts/download_*.py`` scripts.
 """
 
 from __future__ import annotations
@@ -157,8 +154,7 @@ def download_url_to_path(
         When provided, hash the stream and raise ``ValueError`` on mismatch.
     timeout : float, optional
         Socket timeout in seconds. Default is
-        :data:`DEFAULT_FILE_DOWNLOAD_TIMEOUT` (longer than in-memory fetches
-        for large teaching archives).
+        :data:`DEFAULT_FILE_DOWNLOAD_TIMEOUT`, which allows for large archives.
     chunk_size : int, optional
         Read size in bytes. Default is :data:`DEFAULT_DOWNLOAD_CHUNK_SIZE`.
 
@@ -172,7 +168,8 @@ def download_url_to_path(
     OSError
         If the request fails (wraps ``URLError``).
     ValueError
-        If ``expected_sha256`` is set and the digest does not match.
+        If ``expected_sha256`` is set and the digest does not match. The file is
+        deleted.
     """
     destination.parent.mkdir(parents=True, exist_ok=True)
     hasher = hashlib.sha256() if expected_sha256 is not None else None
@@ -196,6 +193,7 @@ def download_url_to_path(
                 f"SHA256 mismatch for {label}: got {digest}, "
                 f"expected {expected_sha256.lower()}"
             )
+            destination.unlink()
             raise ValueError(msg)
     return destination
 

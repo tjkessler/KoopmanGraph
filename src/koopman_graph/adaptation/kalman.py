@@ -1,4 +1,4 @@
-"""Reference linear-Gaussian Kalman filter and RTS smoother numerics."""
+"""Linear Kalman filter and smoother, and the types of their results."""
 
 from __future__ import annotations
 
@@ -10,25 +10,43 @@ from torch import Tensor
 
 @dataclass(frozen=True)
 class FilterResult:
-    """Per-timestep filtered or smoothed latent means and covariances.
-
-    Public result types in this package are frozen dataclasses with attribute
-    access (not mapping/dict styles).
+    """Estimated latent states with their uncertainty.
 
     Attributes
     ----------
     latents : Tensor
-        Filtered or smoothed latent states with shape
-        ``(num_timesteps, num_nodes, latent_dim)``.
+        Filtered or smoothed means with shape ``(num_timesteps, num_nodes,
+        latent_dim)``.
     covariances : Tensor
-        Flattened-state covariances with shape
-        ``(num_timesteps, num_nodes * latent_dim, num_nodes * latent_dim)``.
-        Node blocks are stacked in row-major order matching ``latents.reshape
-        (..., -1)``.
+        Covariances with shape ``(num_timesteps, num_nodes * latent_dim, num_nodes *
+        latent_dim)``, in the order of ``latents.reshape(num_timesteps, -1)``.
     """
 
     latents: Tensor
     covariances: Tensor
+
+
+@dataclass(frozen=True)
+class SmootherMoments:
+    """Smoothed states with the covariance between consecutive times.
+
+    These moments are what an expectation-maximization step needs to fit a linear model
+    to noisy data.
+
+    Attributes
+    ----------
+    latents : Tensor
+        Smoothed means with shape ``(num_timesteps, num_nodes, latent_dim)``.
+    covariances : Tensor
+        Smoothed covariances with shape ``(T, D, D)`` and ``D = num_nodes *
+        latent_dim``.
+    cross_covariances : Tensor
+        ``Cov(x_{t+1}, x_t | all data)`` with shape ``(T - 1, D, D)``.
+    """
+
+    latents: Tensor
+    covariances: Tensor
+    cross_covariances: Tensor
 
 
 def reference_kalman_filter(
@@ -42,34 +60,34 @@ def reference_kalman_filter(
     p0: Tensor,
     control_bias: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
-    """Run a textbook linear-Gaussian Kalman filter (predict then update).
+    """Run a linear Kalman filter over a sequence of measurements.
 
-    Parameters use column-vector state convention.
+    The model is ``x_{t+1} = A x_t + b_t + w``, ``y_t = H x_t + v`` with column vectors.
 
     Parameters
     ----------
     transition : Tensor
-        State transition matrix ``A`` with shape ``(D, D)``.
+        Transition matrix ``A`` with shape ``(D, D)``.
     process_cov : Tensor
-        Process noise covariance ``Q`` with shape ``(D, D)``.
+        Covariance ``Q`` of the process noise ``w`` with shape ``(D, D)``.
     observation : Tensor
         Observation matrix ``H`` with shape ``(M, D)``.
     observation_cov : Tensor
-        Observation noise covariance ``R`` with shape ``(M, M)``.
+        Covariance ``R`` of the measurement noise ``v`` with shape ``(M, M)``.
     measurements : Tensor
-        Measurement sequence with shape ``(T, M)``.
+        Measurements ``y`` with shape ``(T, M)``.
     x0 : Tensor
-        Prior mean with shape ``(D,)``.
+        Mean before the first measurement with shape ``(D,)``.
     p0 : Tensor
-        Prior covariance with shape ``(D, D)``.
+        Covariance before the first measurement with shape ``(D, D)``.
     control_bias : Tensor or None, optional
-        Optional per-interval additive bias with shape ``(T-1, D)``.
+        Offset ``b`` of each step with shape ``(T-1, D)``.
 
     Returns
     -------
     tuple of Tensor
-        Filtered means, filtered covariances, one-step predicted means, and
-        one-step predicted covariances.
+        Filtered means, filtered covariances, predicted means, and predicted
+        covariances, with time on the first axis.
     """
     t_steps = measurements.shape[0]
     dim = x0.shape[0]
@@ -101,7 +119,7 @@ def reference_kalman_filter(
         innov = measurements[t] - observation @ x_pred
         x_filt = x_pred + gain @ innov
         p_filt = (eye - gain @ observation) @ p_pred
-        # Symmetrize for numerical hygiene.
+        # Rounding makes the covariance slightly asymmetric.
         p_filt = 0.5 * (p_filt + p_filt.T)
         means[t] = x_filt
         covs[t] = p_filt
@@ -118,25 +136,25 @@ def rts_smooth(
     pred_means: Tensor,
     pred_covs: Tensor,
 ) -> tuple[Tensor, Tensor]:
-    """Rauch–Tung–Striebel smoother given forward-filter caches.
+    """Smooth filtered estimates with later data (Rauch-Tung-Striebel).
 
     Parameters
     ----------
     transition : Tensor
-        Constant transition matrix used for smoother gains.
+        Transition matrix with shape ``(D, D)``, equal for all steps.
     filtered_means : Tensor
         Filtered means with shape ``(T, D)``.
     filtered_covs : Tensor
         Filtered covariances with shape ``(T, D, D)``.
     pred_means : Tensor
-        One-step predicted means with shape ``(T, D)``.
+        Means predicted one step ahead with shape ``(T, D)``.
     pred_covs : Tensor
-        One-step predicted covariances with shape ``(T, D, D)``.
+        Covariances predicted one step ahead with shape ``(T, D, D)``.
 
     Returns
     -------
     tuple of Tensor
-        Smoothed means and covariances.
+        Smoothed means with shape ``(T, D)`` and covariances with shape ``(T, D, D)``.
     """
     t_steps = filtered_means.shape[0]
     means = filtered_means.clone()

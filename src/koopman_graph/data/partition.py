@@ -1,7 +1,7 @@
-"""Random node-cluster subgraph partitions (ClusterGCN / GraphSAINT teaching).
+"""Train on random clusters of nodes when a graph does not fit in memory.
 
-Training approximation over induced subgraphs. Default predict/evaluate
-remain full-graph.
+Edges between clusters are dropped, so this approximates training on the full graph.
+Forecasts still use the full graph.
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from torch import Tensor
 from torch_geometric.data import Data
 from torch_geometric.utils import subgraph
 
+from koopman_graph.graph_utils import snapshot_edge_weight
+
 
 def cluster_node_partition(
     num_nodes: int,
@@ -20,7 +22,7 @@ def cluster_node_partition(
     *,
     generator: torch.Generator | None = None,
 ) -> Tensor:
-    """Assign each node a cluster id in ``[0, num_clusters)``.
+    """Assign every node to a random cluster.
 
     Parameters
     ----------
@@ -35,6 +37,11 @@ def cluster_node_partition(
     -------
     Tensor
         Integer assignment of shape ``(num_nodes,)``.
+
+    Raises
+    ------
+    ValueError
+        If ``num_nodes`` or ``num_clusters`` is below 1.
     """
     if num_clusters < 1:
         raise ValueError(f"num_clusters must be positive, got {num_clusters}")
@@ -53,7 +60,7 @@ def induced_cluster_subgraph(
     cluster_id: int,
     assignment: Tensor,
 ) -> Data:
-    """Return the induced subgraph of one cluster.
+    """Return the subgraph of one cluster.
 
     Parameters
     ----------
@@ -67,7 +74,7 @@ def induced_cluster_subgraph(
     Returns
     -------
     Data
-        Induced subgraph with relabeled nodes.
+        Induced subgraph with relabeled nodes and the weights of its edges.
 
     Raises
     ------
@@ -80,13 +87,17 @@ def induced_cluster_subgraph(
     node_idx = mask.nonzero(as_tuple=False).view(-1)
     if node_idx.numel() == 0:
         raise ValueError(f"cluster {cluster_id} is empty")
-    edge_index, _ = subgraph(
+    edge_index, edge_weight = subgraph(
         node_idx,
         data.edge_index,
+        edge_attr=snapshot_edge_weight(data),
         relabel_nodes=True,
         num_nodes=data.x.shape[0],
     )
-    return Data(x=data.x[node_idx], edge_index=edge_index)
+    cluster = Data(x=data.x[node_idx], edge_index=edge_index)
+    if edge_weight is not None:
+        cluster.edge_weight = edge_weight
+    return cluster
 
 
 def iter_cluster_subgraphs(
@@ -95,7 +106,7 @@ def iter_cluster_subgraphs(
     *,
     generator: torch.Generator | None = None,
 ) -> Iterator[Data]:
-    """Yield induced cluster subgraphs for sampled training.
+    """Iterate over the subgraphs of all clusters.
 
     Compose with :class:`~koopman_graph.data.NeighborWindowSampler` by
     sampling windows on each subgraph. Default ``predict`` / ``evaluate``
@@ -114,6 +125,12 @@ def iter_cluster_subgraphs(
     ------
     Data
         Non-empty induced subgraphs.
+
+    Raises
+    ------
+    ValueError
+        If ``data`` has no node features ``x`` or no ``edge_index``, or ``num_clusters``
+        is below 1. The error appears when the iteration starts.
     """
     if data.x is None:
         raise ValueError("iter_cluster_subgraphs requires Data.x")

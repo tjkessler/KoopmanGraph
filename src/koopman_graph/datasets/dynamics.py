@@ -1,10 +1,7 @@
-"""Shared Laplacian diffusion dynamics for benchmark datasets.
+"""Diffusion on a graph, used by the simulated datasets.
 
-Uses the same pseudoinverse-normalized Laplacian ``L_sym = P - Â`` as
-:func:`~koopman_graph.observables.graph_laplacian_features` (via
-:mod:`koopman_graph.graph_utils`), but assembles a **dense** one-step diffusion
-operator for offline benchmark rollouts. Prefer the sparse matvec path in
-``observables`` for hybrid physics lifting at training time.
+One step is a dense matrix built from the normalized Laplacian ``L_sym = P - Â``, the
+same as in :func:`~koopman_graph.observables.graph_laplacian_features`.
 """
 
 from __future__ import annotations

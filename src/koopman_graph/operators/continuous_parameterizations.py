@@ -1,18 +1,11 @@
-"""Structural / dense generator assembly and reset for continuous operators.
-
-Shallow sibling of :mod:`koopman_graph.operators.continuous`. Holds cohesive
-ODO / Schur / dissipative / Lyapunov / dense mechanics used by
-:class:`~koopman_graph.operators.continuous.ContinuousKoopmanOperator` without
-introducing a parameterization class hierarchy. Prefer importing via
-``continuous`` re-exports when writing against the continuous capability
-surface.
-"""
+"""Build and reset the continuous-time parameterizations of the generator ``L``."""
 
 from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
 from koopman_graph.operators.contract import (
     DISSIPATIVE_MIN_EIGENVALUE,
     STABILITY_EPS_MARGIN,
@@ -21,6 +14,7 @@ from koopman_graph.operators.contract import (
     StabilityCertificate,
     build_stability_certificate,
     cayley_orthogonal,
+    skew_noise,
     strict_spectral_bound,
 )
 
@@ -29,23 +23,20 @@ def negative_strict_diagonal_values(
     raw: Tensor,
     max_real_eigenvalue: float,
 ) -> Tensor:
-    """Map raw parameters to strictly negative diagonal generator eigenvalues.
+    """Map unconstrained parameters to strictly negative eigenvalues.
 
     Parameters
     ----------
     raw : Tensor
         Unconstrained diagonal parameters with shape ``(latent_dim,)``.
     max_real_eigenvalue : float
-        Magnitude scale for stable real parts.
+        Largest decay rate.
 
     Returns
     -------
     Tensor
-        Strictly negative diagonal eigenvalues in ``(-bound, 0)``. A floor of
-        :data:`~koopman_graph.operators.STABILITY_EPS_MARGIN` (capped at half
-        the bound) keeps ``raw = 0`` strictly left of the imaginary axis, so
-        structural ``schur`` / ``lyapunov`` generators remain Hurwitz even at
-        the origin of parameter space.
+        Values in ``(-max_real_eigenvalue, 0)``, at most ``-1e-4`` (or half the bound,
+        if that is smaller in magnitude), so ``raw = 0`` is still stable.
     """
     bound = strict_spectral_bound(max_real_eigenvalue)
     eps = min(STABILITY_EPS_MARGIN, 0.5 * bound)
@@ -53,18 +44,17 @@ def negative_strict_diagonal_values(
 
 
 def identity_negative_diag_raw(max_real_eigenvalue: float) -> float:
-    """Return raw diagonal init for a near-zero stable generator.
+    """Return the raw value that maps to one percent of the largest decay rate.
 
     Parameters
     ----------
     max_real_eigenvalue : float
-        Magnitude scale for structurally stable negative real parts.
+        Largest decay rate.
 
     Returns
     -------
     float
-        Unconstrained raw value whose mapped eigenvalue is near the origin
-        but strictly negative.
+        Starting value before the ``tanh`` map.
     """
     bound = strict_spectral_bound(max_real_eigenvalue)
     target = -bound * 1e-2
@@ -78,21 +68,21 @@ def assemble_odo_generator(
     diag_raw: Tensor,
     max_real_eigenvalue: float,
 ) -> Tensor:
-    """Assemble the ODO generator ``L = O_1 D O_2^T``.
+    """Assemble ``L = O_1 D O_2^T`` with negative diagonal ``D``.
 
     Parameters
     ----------
     cayley_O1, cayley_O2 : Tensor
-        Cayley factors for the two orthogonal matrices.
+        Parameters of the two orthogonal matrices.
     diag_raw : Tensor
         Unconstrained diagonal parameters.
     max_real_eigenvalue : float
-        Magnitude scale for negative diagonal entries.
+        Largest magnitude of the diagonal entries.
 
     Returns
     -------
     Tensor
-        Assembled generator matrix.
+        Matrix with shape ``(d, d)``. Its eigenvalues can have positive real part.
     """
     o1, o2 = cayley_orthogonal(cayley_O1), cayley_orthogonal(cayley_O2)
     values = negative_strict_diagonal_values(diag_raw, max_real_eigenvalue)
@@ -105,23 +95,23 @@ def assemble_schur_generator(
     schur_off_raw: Tensor,
     max_real_eigenvalue: float,
 ) -> Tensor:
-    """Assemble the Schur-form generator ``L = Q T Q^T``.
+    """Assemble ``L = Q T Q^T`` with upper-triangular ``T``.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley factor for the orthogonal matrix ``Q``.
+        Parameters of the orthogonal matrix ``Q``.
     schur_diag_raw : Tensor
         Unconstrained diagonal parameters of ``T``.
     schur_off_raw : Tensor
-        Strictly upper-triangular entries of ``T`` (lower triangle ignored).
+        Entries of ``T`` above the diagonal. The rest is ignored.
     max_real_eigenvalue : float
-        Magnitude scale for negative diagonal entries.
+        Largest decay rate.
 
     Returns
     -------
     Tensor
-        Assembled generator matrix.
+        Matrix with real negative eigenvalues.
     """
     diag_vals = negative_strict_diagonal_values(schur_diag_raw, max_real_eigenvalue)
     triangular = torch.triu(schur_off_raw, diagonal=1) + torch.diag(diag_vals)
@@ -133,19 +123,19 @@ def assemble_dissipative_generator(
     dissipative_L: Tensor,
     latent_dim: int,
 ) -> Tensor:
-    """Assemble the dissipative generator ``L = -(S)`` with SPD ``S``.
+    """Assemble ``L = -S`` with symmetric positive-definite ``S``.
 
     Parameters
     ----------
     dissipative_L : Tensor
         Lower-triangular factor parameters.
     latent_dim : int
-        Latent dimension (square size of ``L``).
+        Size of ``L``.
 
     Returns
     -------
     Tensor
-        Symmetric negative-definite generator matrix.
+        Symmetric matrix with eigenvalues below ``-1e-3``.
     """
     lower = torch.tril(dissipative_L)
     diag_index = torch.arange(latent_dim, device=lower.device)
@@ -162,19 +152,19 @@ def lyapunov_diagonal(
     lyap_diag_raw: Tensor,
     max_real_eigenvalue: float,
 ) -> Tensor:
-    """Return negative diagonal eigenvalues for the Lyapunov parameterization.
+    """Return the eigenvalues of the ``"lyapunov"`` parameterization.
 
     Parameters
     ----------
     lyap_diag_raw : Tensor
         Unconstrained diagonal parameters.
     max_real_eigenvalue : float
-        Magnitude scale for stable real parts.
+        Largest decay rate.
 
     Returns
     -------
     Tensor
-        Strictly negative diagonal eigenvalues.
+        Strictly negative values.
     """
     return negative_strict_diagonal_values(lyap_diag_raw, max_real_eigenvalue)
 
@@ -183,19 +173,19 @@ def lyapunov_certificate_matrix(
     cayley_Q: Tensor,
     lyap_p_raw: Tensor,
 ) -> Tensor:
-    """Return the Lyapunov certificate matrix ``P = Q diag(p) Q^T``.
+    """Return the Lyapunov matrix ``P = Q diag(p) Q^T``.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley factor for the orthogonal matrix ``Q``.
+        Parameters of the orthogonal matrix ``Q``.
     lyap_p_raw : Tensor
-        Unconstrained positive-diagonal parameters of ``P``.
+        Unconstrained parameters of the positive diagonal ``p``.
 
     Returns
     -------
     Tensor
-        Symmetric positive-definite Lyapunov matrix.
+        Symmetric positive-definite matrix.
     """
     q = cayley_orthogonal(cayley_Q)
     p = torch.nn.functional.softplus(lyap_p_raw) + 1e-6
@@ -207,21 +197,21 @@ def assemble_lyapunov_generator(
     lyap_diag_raw: Tensor,
     max_real_eigenvalue: float,
 ) -> Tensor:
-    """Assemble the Lyapunov generator ``L = Q diag(d) Q^T``.
+    """Assemble the symmetric matrix ``L = Q diag(d) Q^T``.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley factor for the orthogonal matrix ``Q``.
+        Parameters of the orthogonal matrix ``Q``.
     lyap_diag_raw : Tensor
         Unconstrained diagonal parameters.
     max_real_eigenvalue : float
-        Magnitude scale for negative diagonal entries.
+        Largest decay rate.
 
     Returns
     -------
     Tensor
-        Assembled generator matrix.
+        Symmetric matrix with negative eigenvalues.
     """
     q = cayley_orthogonal(cayley_Q)
     return q @ torch.diag(lyapunov_diagonal(lyap_diag_raw, max_real_eigenvalue)) @ q.T
@@ -233,23 +223,27 @@ def reset_dense_generator(
     init_mode: InitMode,
     init_scale: float,
 ) -> None:
-    """Reinitialize a dense learnable generator matrix ``L``.
+    """Reinitialize a dense generator ``L`` in place.
 
     Parameters
     ----------
     matrix : Tensor
-        Dense parameter tensor mutated in place.
+        Matrix to overwrite.
     init_mode : InitMode
-        Initialization strategy.
+        How the matrix starts.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     if init_mode == "identity":
         nn.init.zeros_(matrix)
     elif init_mode == "identity_noise":
-        nn.init.zeros_(matrix)
         with torch.no_grad():
-            matrix.add_(torch.randn_like(matrix) * init_scale)
+            matrix.copy_(skew_noise(matrix, init_scale))
     elif init_mode == "xavier":
         nn.init.xavier_uniform_(matrix)
     else:
@@ -266,22 +260,27 @@ def reset_odo_generator(
     init_scale: float,
     max_real_eigenvalue: float,
 ) -> None:
-    """Reinitialize ODO generator parameters in place.
+    """Reinitialize the ``"odo"`` parameters in place.
 
     Parameters
     ----------
     cayley_O1 : Tensor
-        First Cayley skew factor.
+        Parameters of the first orthogonal matrix.
     cayley_O2 : Tensor
-        Second Cayley skew factor.
+        Parameters of the second orthogonal matrix.
     diag_raw : Tensor
-        Unconstrained diagonal raw parameters.
+        Unconstrained diagonal parameters.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
     max_real_eigenvalue : float
-        Upper bound used for identity diagonal initialization.
+        Largest decay rate, which sets where the diagonal starts.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     nn.init.zeros_(cayley_O1)
     nn.init.zeros_(cayley_O2)
@@ -308,22 +307,27 @@ def reset_schur_generator(
     init_scale: float,
     max_real_eigenvalue: float,
 ) -> None:
-    """Reinitialize Schur generator parameters in place.
+    """Reinitialize the ``"schur"`` parameters in place.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley skew factor for the orthogonal Schur basis.
+        Parameters of the orthogonal matrix ``Q``.
     schur_diag_raw : Tensor
-        Unconstrained Schur diagonal raw parameters.
+        Unconstrained diagonal parameters.
     schur_off_raw : Tensor
-        Unconstrained upper-triangular off-diagonal parameters.
+        Entries above the diagonal.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
     max_real_eigenvalue : float
-        Upper bound used for identity diagonal initialization.
+        Largest decay rate, which sets where the diagonal starts.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     nn.init.zeros_(cayley_Q)
     nn.init.zeros_(schur_off_raw)
@@ -349,16 +353,21 @@ def reset_dissipative_generator(
     init_mode: InitMode,
     init_scale: float,
 ) -> None:
-    """Reinitialize dissipative generator parameters in place.
+    """Reinitialize the ``"dissipative"`` parameters in place.
 
     Parameters
     ----------
     dissipative_L : Tensor
-        Lower-triangular factor for the SPD generator.
+        Lower-triangular factor of ``S``.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     nn.init.zeros_(dissipative_L)
     if init_mode == "identity_noise":
@@ -380,22 +389,27 @@ def reset_lyapunov_generator(
     init_scale: float,
     max_real_eigenvalue: float,
 ) -> None:
-    """Reinitialize Lyapunov generator parameters in place.
+    """Reinitialize the ``"lyapunov"`` parameters in place.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley skew factor for the Lyapunov eigenbasis.
+        Parameters of the orthogonal matrix ``Q``.
     lyap_diag_raw : Tensor
-        Unconstrained Lyapunov eigenvalue raw parameters.
+        Unconstrained parameters of the eigenvalues.
     lyap_p_raw : Tensor
-        Unconstrained Lyapunov certificate diagonal raw parameters.
+        Unconstrained parameters of the diagonal of ``P``.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
     max_real_eigenvalue : float
-        Upper bound used for identity diagonal initialization.
+        Largest decay rate, which sets where the eigenvalues start.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     nn.init.zeros_(cayley_Q)
     if init_mode in {"identity", "identity_noise"}:
@@ -416,19 +430,19 @@ def reset_lyapunov_generator(
 
 
 def max_real_part_of_generator(generator: Tensor) -> Tensor:
-    """Return ``max Re(λ_i(L))`` from an assembled continuous generator.
+    """Return the largest real part of the eigenvalues of a generator.
 
     Parameters
     ----------
     generator : Tensor
-        Assembled generator ``L`` with shape ``(latent_dim, latent_dim)``.
+        Matrix ``L`` with shape ``(latent_dim, latent_dim)``.
 
     Returns
     -------
     Tensor
-        Scalar tensor ``\\max_i \\operatorname{Re}(\\lambda_i(L))``.
+        Scalar ``max Re λ_i(L)``.
     """
-    return torch.linalg.eigvals(generator).real.max()
+    return _linalg.eigvals(generator).real.max()
 
 
 def continuous_bound_metric(
@@ -441,42 +455,38 @@ def continuous_bound_metric(
     dissipative_generator: Tensor | None = None,
     assembled_generator: Tensor | None = None,
 ) -> Tensor:
-    """Cheap soft/structural monitoring bound for continuous generators.
+    """Return the largest real part that the parameters allow.
 
-    For ``"odo"`` / ``"schur"`` / ``"lyapunov"``, this is a diagonal-factor
-    bound (not necessarily the true max real eigenvalue of assembled ``L``).
-    For ``"dissipative"``, this is the largest eigenvalue of the
-    symmetric-part generator. For ``"dense"``, this equals
-    :func:`max_real_part_of_generator`. ``"auxiliary_spectral"`` has no
-    fixed global bound.
+    For ``"schur"`` and ``"lyapunov"`` this is the largest diagonal entry, for
+    ``"dissipative"`` and ``"dense"`` the largest real part of the eigenvalues. For
+    ``"odo"`` it is the largest diagonal entry, which does not bound the eigenvalues.
 
     Parameters
     ----------
     parameterization : Parameterization
-        Active generator parameterization.
+        Parameterization of ``L``. Its parameters must be given.
     max_real_eigenvalue : float
-        Magnitude scale for structurally stable negative real parts.
+        Largest decay rate.
     diag_raw : Tensor or None, optional
-        ODO diagonal raw parameters.
+        Diagonal parameters of ``"odo"``.
     schur_diag_raw : Tensor or None, optional
-        Schur diagonal raw parameters.
+        Diagonal parameters of ``"schur"``.
     lyap_diag_raw : Tensor or None, optional
-        Lyapunov diagonal raw parameters.
+        Eigenvalue parameters of ``"lyapunov"``.
     dissipative_generator : Tensor or None, optional
-        Assembled dissipative generator.
+        Assembled ``L`` of ``"dissipative"``.
     assembled_generator : Tensor or None, optional
-        Assembled dense generator (for the dense eigvals path).
+        Assembled ``L`` of ``"dense"``.
 
     Returns
     -------
     Tensor
-        Scalar bound metric for the active parameterization.
+        Scalar.
 
     Raises
     ------
     ValueError
-        If ``parameterization="auxiliary_spectral"`` or required tensors are
-        missing for the active mode.
+        If ``parameterization="auxiliary_spectral"`` or a required argument is missing.
     """
     if parameterization in {"odo", "schur", "lyapunov"}:
         if parameterization == "odo":
@@ -494,7 +504,7 @@ def continuous_bound_metric(
         if dissipative_generator is None:
             msg = "dissipative bound_metric requires dissipative_generator"
             raise ValueError(msg)
-        return torch.linalg.eigvalsh(dissipative_generator).max()
+        return _linalg.eigvalsh(dissipative_generator).max()
     if parameterization == "auxiliary_spectral":
         msg = (
             "bound_metric is unavailable for parameterization="
@@ -515,25 +525,30 @@ def continuous_stability_certificate(
     lyapunov_diagonal: Tensor | None = None,
     lyapunov_matrix: Tensor | None = None,
 ) -> StabilityCertificate | None:
-    """Hurwitz stability certificate for continuous structural modes.
+    """Return the stability margin guaranteed by a parameterization, if any.
 
     Parameters
     ----------
     parameterization : Parameterization
-        Active generator parameterization.
+        Parameterization of ``L``.
     bound_metric : Tensor or None, optional
-        Continuous :func:`continuous_bound_metric` value (used for ``schur`` /
-        ``dissipative`` margins).
+        Value of :func:`continuous_bound_metric`, for ``"schur"`` and ``"dissipative"``.
     lyapunov_diagonal : Tensor or None, optional
-        Lyapunov diagonal eigenvalues (``"lyapunov"`` margin path).
+        Eigenvalues, for ``"lyapunov"``.
     lyapunov_matrix : Tensor or None, optional
-        Lyapunov certificate matrix ``P``.
+        Lyapunov matrix ``P``, for ``"lyapunov"``.
 
     Returns
     -------
     StabilityCertificate or None
-        Frozen certificate for structural modes; ``None`` for soft /
-        auxiliary modes.
+        Certificate for ``"schur"``, ``"dissipative"``, and ``"lyapunov"``, otherwise
+        ``None``.
+
+    Raises
+    ------
+    ValueError
+        If ``lyapunov_diagonal`` is missing for ``"lyapunov"``, or ``bound_metric`` for
+        ``"schur"`` or ``"dissipative"``.
     """
     if parameterization == "lyapunov":
         if lyapunov_diagonal is None:

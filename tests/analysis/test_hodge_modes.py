@@ -311,7 +311,7 @@ def test_hodge_decompose_modes_rejects_invalid_inputs() -> None:
     with pytest.raises(ValueError, match="infer"):
         flat = _spectrum_from_columns(torch.ones(_CYCLE_N * 2, 1))
         hodge_decompose_modes(flat, edge_index, num_nodes=_CYCLE_N)
-    with pytest.raises(ValueError, match="k=2"):
+    with pytest.raises(ValueError, match="degree must be 0"):
         hodge_decompose_modes(valid, edge_index, num_nodes=_CYCLE_N, degree=2)
     with pytest.raises(ValueError, match="degree=1 requires"):
         nodes = _spectrum_from_columns(torch.ones(_CYCLE_N, 1))

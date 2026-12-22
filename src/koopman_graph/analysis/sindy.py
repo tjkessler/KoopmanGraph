@@ -1,9 +1,9 @@
-"""Sparse identification of nonlinear dynamics (SINDy) on learned latents.
+"""Sparse polynomial equations for latent dynamics (SINDy).
 
-Fits a sparse library expansion of the model's **encoded** latent
-trajectories via sequentially thresholded least squares (STLSQ). This is an
-interpretability / diagnostics tool for the learned latent map — it does
-**not** recover physical governing equations in the original coordinates.
+Encodes a snapshot sequence with a fitted model and looks for a few polynomial terms
+that explain the latent dynamics, by sequentially thresholded least squares (STLSQ). The
+equations are written in latent coordinates, which are defined by the encoder, so they
+do not directly give governing equations of the original variables.
 
 References
 ----------
@@ -24,8 +24,11 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
+from koopman_graph._evaluation import evaluation_mode
 from koopman_graph.baselines.base import require_static_topology
 from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
+from koopman_graph.data.construction import use_learned_graph
 from koopman_graph.graph_utils import (
     resolve_edge_index,
     resolve_edge_weight,
@@ -39,26 +42,25 @@ SINDyMode = Literal["discrete", "derivative"]
 
 @dataclass(frozen=True)
 class SINDyReport:
-    """Sparse library fit of learned latent dynamics.
+    """Sparse equations fitted to latent dynamics.
 
     Attributes
     ----------
     coefficients : Tensor
-        Sparse coefficient matrix ``Ξ`` with shape
-        ``(n_features, latent_dim)``. Inactive entries are exactly zero.
+        Matrix ``Ξ`` with shape ``(n_features, latent_dim)``, one column per latent
+        coordinate. Inactive entries are exactly zero.
     active_mask : Tensor
-        Boolean mask with the same shape as ``coefficients``.
+        ``True`` for active terms, with the shape of ``coefficients``.
     term_names : tuple of str
-        Library column names aligned with ``coefficients`` rows.
+        Name of the library term in each row of ``coefficients``, such as ``"z0*z1"``.
     residual : float
-        Mean squared residual of the final sparse fit.
+        Mean squared error of the sparse fit.
     threshold_history : tuple of float
-        Absolute threshold applied at each STLSQ iteration (length
-        ``≤ max_iter``).
+        Threshold applied at each iteration. Its length is the number of iterations run.
     mode : {"discrete", "derivative"}
-        Target construction used for the fit.
+        Whether the next state or the time derivative was fitted.
     library : {"poly", "graph"}
-        Candidate library family.
+        Library of candidate terms.
     """
 
     coefficients: Tensor
@@ -71,19 +73,18 @@ class SINDyReport:
 
 
 def _monomial_name(indices: tuple[int, ...]) -> str:
-    """Format a multi-index monomial name such as ``z0^2*z1``.
+    """Format a monomial name such as ``z0^2*z1``.
 
     Parameters
     ----------
-
-    indices : tuple[int, ...]
-        See the function signature / summary for ``indices``.
+    indices : tuple of int
+        Coordinate of each factor, for example ``(0, 0, 1)``. Empty for the constant.
 
     Returns
     -------
-
     str
-        See summary line."""
+        Name of the monomial, ``"1"`` for the constant.
+    """
     if not indices:
         return "1"
     counts: dict[int, int] = {}
@@ -100,21 +101,20 @@ def _monomial_name(indices: tuple[int, ...]) -> str:
 
 
 def _poly_multi_indices(latent_dim: int, degree: int) -> list[tuple[int, ...]]:
-    """Return multi-indices for monomials of total degree ``1..degree``.
+    """List the monomials of total degree ``1`` to ``degree``.
 
     Parameters
     ----------
-
     latent_dim : int
-        See the function signature / summary for ``latent_dim``.
+        Number of latent coordinates.
     degree : int
-        See the function signature / summary for ``degree``.
+        Largest total degree.
 
     Returns
     -------
-
-    list[tuple[int, ...]]
-        See summary line."""
+    list of tuple of int
+        Coordinates of the factors of each monomial.
+    """
     indices: list[tuple[int, ...]] = []
     for total_degree in range(1, degree + 1):
         indices.extend(combinations_with_replacement(range(latent_dim), total_degree))
@@ -128,26 +128,30 @@ def _build_poly_library(
     include_constant: bool = True,
     name_prefix: str = "",
 ) -> tuple[Tensor, list[str]]:
-    """Build a polynomial feature matrix for rows of ``z``.
+    """Evaluate all monomials up to a total degree.
 
     Parameters
     ----------
     z : Tensor
-        Latent samples with shape ``(num_samples, latent_dim)``.
+        Latent states with shape ``(num_samples, latent_dim)``.
     degree : int
-        Maximum total monomial degree (``≥ 1``).
+        Largest total degree, at least 1.
     include_constant : bool, optional
-        When ``True``, prepend a column of ones named ``1`` (or
-        ``{prefix}1``).
+        Prepend a column of ones, named ``"1"`` after the prefix. Default is ``True``.
     name_prefix : str, optional
-        Prefix for all term names (used for ``L_sym`` blocks).
+        Prefix of all term names. Default is ``""``.
 
     Returns
     -------
     Theta : Tensor
-        Library matrix with shape ``(num_samples, n_features)``.
+        Values with shape ``(num_samples, n_features)``.
     term_names : list of str
-        Column names aligned with ``Theta``.
+        Names of the columns of ``Theta``.
+
+    Raises
+    ------
+    ValueError
+        If ``z`` is not two-dimensional, or ``degree`` is below 1.
     """
     if z.ndim != 2:
         msg = f"z must have shape (num_samples, latent_dim), got {tuple(z.shape)}"
@@ -180,31 +184,31 @@ def _build_graph_library(
     edge_weight: Tensor | None,
     degree: int,
 ) -> tuple[Tensor, list[str]]:
-    """Polynomial library on ``z`` augmented with poly features of ``L_sym z``.
+    """Evaluate monomials of ``z`` and of the graph Laplacian applied to ``z``.
 
     Parameters
     ----------
-
     z_nodes : Tensor
-        See the function signature / summary for ``z_nodes``.
+        Latent states with shape ``(num_nodes, latent_dim)``.
     edge_index : Tensor
-        See the function signature / summary for ``edge_index``.
-    edge_weight : Tensor | None
-        See the function signature / summary for ``edge_weight``.
+        Edges with shape ``(2, E)``.
+    edge_weight : Tensor or None
+        Edge weights with shape ``(E,)``.
     degree : int
-        See the function signature / summary for ``degree``.
+        Largest total degree.
 
     Returns
     -------
-
-    tuple[Tensor, list[str]]
-        See summary line.
+    Theta : Tensor
+        Values with shape ``(num_nodes, n_features)``.
+    term_names : list of str
+        Names of the columns. Laplacian terms start with ``"Lsym:"``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``z_nodes`` is not two-dimensional.
+    """
     if z_nodes.ndim != 2:
         msg = (
             "z_nodes must have shape (num_nodes, latent_dim), "
@@ -234,31 +238,37 @@ def _stlsq(
     threshold: float,
     max_iter: int,
 ) -> tuple[Tensor, Tensor, tuple[float, ...]]:
-    """Sequentially thresholded least squares (column-wise STLSQ).
+    """Fit sparse coefficients by sequentially thresholded least squares.
+
+    Entries below ``threshold`` are set to zero and the remaining ones are fitted again,
+    column by column, until nothing changes.
 
     Parameters
     ----------
-
     theta : Tensor
-        See the function signature / summary for ``theta``.
+        Library values with shape ``(num_samples, n_features)``.
     target : Tensor
-        See the function signature / summary for ``target``.
+        Targets with shape ``(num_samples, latent_dim)``.
     threshold : float
-        See the function signature / summary for ``threshold``.
+        Smallest absolute coefficient to keep.
     max_iter : int
-        See the function signature / summary for ``max_iter``.
+        Largest number of iterations.
 
     Returns
     -------
-
-    tuple[Tensor, Tensor, tuple[float, ...]]
-        See summary line.
+    coefficients : Tensor
+        Sparse coefficients with shape ``(n_features, latent_dim)``.
+    active_mask : Tensor
+        ``True`` for nonzero coefficients.
+    history : tuple of float
+        Threshold applied at each iteration.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``threshold`` is negative, ``max_iter`` is below 1, or the shapes do not
+        match.
+    """
     if threshold < 0:
         msg = f"threshold must be non-negative, got {threshold}"
         raise ValueError(msg)
@@ -313,26 +323,25 @@ def _encode_latent_trajectory(
     model: ModeShapeModel,
     sequence: GraphSnapshotSequence,
 ) -> list[Tensor]:
-    """Encode each snapshot into latents ``(N, d)``.
+    """Encode every snapshot of a sequence.
 
     Parameters
     ----------
-
-    model : GraphKoopmanModel
-        See the function signature / summary for ``model``.
+    model : ModeShapeModel
+        Model providing ``encode_at``.
     sequence : GraphSnapshotSequence
-        See the function signature / summary for ``sequence``.
+        Snapshots to encode.
 
     Returns
     -------
-
-    list[Tensor]
-        See summary line."""
-    latents: list[Tensor] = []
-    for index in range(sequence.num_timesteps):
-        with torch.no_grad():
-            latents.append(model.encode_at(sequence, index).detach())
-    return latents
+    list of Tensor
+        One latent tensor with shape ``(num_nodes, latent_dim)`` per snapshot.
+    """
+    with evaluation_mode(model), torch.no_grad():
+        return [
+            model.encode_at(sequence, index).detach()
+            for index in range(sequence.num_timesteps)
+        ]
 
 
 def _finite_difference_targets(
@@ -341,25 +350,29 @@ def _finite_difference_targets(
     timestamps: Tensor | None,
     time_step: float,
 ) -> tuple[Tensor, Tensor]:
-    r"""Build stacked ``(Z_t, \dot Z_t)`` pairs via forward differences.
+    r"""Estimate time derivatives of latent states by forward differences.
 
     Parameters
     ----------
-
-    latents : Sequence[Tensor]
-        See the function signature / summary for ``latents``.
-    timestamps : Tensor | None
-        See the function signature / summary for ``timestamps``.
+    latents : sequence of Tensor
+        Latent states with shape ``(N, d)``, one per snapshot.
+    timestamps : Tensor or None
+        Times of the snapshots, or ``None`` for uniform spacing.
     time_step : float
-        See the function signature / summary for ``time_step``.
+        Spacing used when ``timestamps`` is ``None``.
 
     Returns
     -------
-
     states : Tensor
-        Stacked node states at times ``0 .. T-2`` with shape ``(S, d)``.
+        Node states at all times but the last, stacked to shape ``(S, d)``.
     derivatives : Tensor
-        Matching finite-difference targets with shape ``(S, d)``."""
+        Matching derivatives with shape ``(S, d)``.
+
+    Raises
+    ------
+    ValueError
+        If there are fewer than two latent states, or a time interval is not positive.
+    """
     if len(latents) < 2:
         msg = "derivative mode requires at least two latent frames"
         raise ValueError(msg)
@@ -385,25 +398,25 @@ def _finite_difference_targets(
 def _discrete_pairs(
     latents: Sequence[Tensor],
 ) -> tuple[Tensor, Tensor]:
-    """Stack ``(Z_t, Z_{t+1})`` node rows for discrete SINDy.
+    """Stack pairs of consecutive latent states over nodes and times.
 
     Parameters
     ----------
-
-    latents : Sequence[Tensor]
-        See the function signature / summary for ``latents``.
+    latents : sequence of Tensor
+        Latent states with shape ``(N, d)``, one per snapshot.
 
     Returns
     -------
-
-    tuple[Tensor, Tensor]
-        See summary line.
+    states : Tensor
+        States before each step, stacked to shape ``(S, d)``.
+    next_states : Tensor
+        States after each step, with the same shape.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If there are fewer than two snapshots.
+    """
     if len(latents) < 2:
         msg = "discrete mode requires at least two latent frames"
         raise ValueError(msg)
@@ -421,35 +434,35 @@ def _library_for_frames(
     edge_weight: Tensor | None,
     frame_indices: Sequence[int],
 ) -> tuple[Tensor, tuple[str, ...]]:
-    """Build stacked Θ for selected frames (node rows concatenated).
+    """Evaluate the library on the nodes of several snapshots.
 
     Parameters
     ----------
-
-    latents : Sequence[Tensor]
-        See the function signature / summary for ``latents``.
-    library : SINDyLibrary
-        See the function signature / summary for ``library``.
+    latents : sequence of Tensor
+        Latent states with shape ``(N, d)``, one per snapshot.
+    library : {"poly", "graph"}
+        Library of candidate terms.
     degree : int
-        See the function signature / summary for ``degree``.
-    edge_index : Tensor | None
-        See the function signature / summary for ``edge_index``.
-    edge_weight : Tensor | None
-        See the function signature / summary for ``edge_weight``.
-    frame_indices : Sequence[int]
-        See the function signature / summary for ``frame_indices``.
+        Largest total degree.
+    edge_index : Tensor or None
+        Edges, required for ``"graph"``.
+    edge_weight : Tensor or None
+        Edge weights for ``edge_index``.
+    frame_indices : sequence of int
+        Snapshots to use.
 
     Returns
     -------
-
-    tuple[Tensor, tuple[str, ...]]
-        See summary line.
+    Theta : Tensor
+        Library values with one row per node and snapshot.
+    term_names : tuple of str
+        Names of the columns.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If no snapshots are given, or ``"graph"`` is used without edges.
+    """
     blocks: list[Tensor] = []
     term_names: list[str] | None = None
     for index in frame_indices:
@@ -480,50 +493,52 @@ def identify_sparse_dynamics(
     mode: SINDyMode = "discrete",
     max_iter: int = 10,
 ) -> SINDyReport:
-    """Identify sparse latent dynamics via STLSQ on a candidate library.
+    """Find sparse polynomial equations for the latent dynamics of a model.
 
-    Encodes the snapshot sequence with ``model``, builds a polynomial (or
-    graph-augmented) feature library over **per-node** latent rows, and fits
+    Encodes the sequence and fits one set of equations to all nodes. Rows of ``Z`` are
+    nodes, ``Θ`` holds the library terms, and ``Ξ`` the sparse coefficients:
 
     - discrete: ``Z_{t+1} ≈ Θ(Z_t) Ξ``
-    - derivative: ``\\dot Z_t ≈ Θ(Z_t) Ξ`` with forward differences
+    - derivative: ``dZ_t/dt ≈ Θ(Z_t) Ξ``, with forward differences
 
-    .. warning::
-
-       The fit describes the model's **learned latent** dynamics, not
-       physical governing equations in the original node features.
+    The equations hold in latent coordinates, which the encoder defines. To interpret
+    them in the original variables, use an encoder whose latent coordinates you
+    understand.
 
     Parameters
     ----------
-    model : GraphKoopmanModel
-        Fitted (or otherwise configured) model used only for encoding.
+    model : ModeShapeModel
+        Fitted model, used only to encode the snapshots.
     sequence : GraphSnapshotSequence or sequence of Data
-        Snapshot trajectory. Graph library requires static pairwise topology.
+        Snapshots, at least two. A delay model needs ``n_delays + 1``, because its first
+        ``n_delays - 1`` states are left out of the fit. The ``"graph"`` library needs a
+        fixed graph.
     library : {"poly", "graph"}, optional
-        ``"poly"`` uses constant + monomials up to ``degree``. ``"graph"``
-        appends the same monomials of ``L_sym Z`` (symmetric normalized
-        Laplacian). Default ``"poly"``.
+        ``"poly"`` (default) uses a constant and all monomials up to ``degree``.
+        ``"graph"`` adds the same monomials of the neighbor term ``L_sym Z``, where
+        ``L_sym`` is the symmetric normalized Laplacian.
     degree : int, optional
-        Maximum total polynomial degree. Default ``2``.
+        Largest total degree of the monomials. Default is ``2``.
     threshold : float
-        Absolute STLSQ threshold. Required (no silent default).
+        Coefficients with a smaller absolute value are set to zero. Choose it from the
+        scale of the latent states: compare the residual at several values.
     mode : {"discrete", "derivative"}, optional
-        Target construction. Derivative mode uses ``sequence.timestamps``
-        when present, otherwise ``model.time_step``. Default ``"discrete"``.
+        ``"discrete"`` (default) fits the next state. ``"derivative"`` fits the time
+        derivative, using ``sequence.timestamps`` if present and ``model.time_step``
+        otherwise.
     max_iter : int, optional
-        Maximum STLSQ iterations. Default ``10``.
+        Largest number of thresholding iterations. Default is ``10``.
 
     Returns
     -------
     SINDyReport
-        Sparse coefficients, active mask, term names, residual, and
-        threshold history.
+        Coefficients, names of the terms, and residual.
 
     Raises
     ------
     ValueError
-        If arguments are invalid, the sequence is too short, or graph-library
-        topology is missing / dynamic.
+        If an argument is invalid, the sequence is too short, or ``"graph"`` is used
+        with a missing or changing graph.
     """
     if library not in {"poly", "graph"}:
         msg = f"library must be 'poly' or 'graph', got {library!r}"
@@ -544,10 +559,16 @@ def identify_sparse_dynamics(
     edge_weight: Tensor | None = None
     if library == "graph":
         require_static_topology(resolved)
-        edge_index = resolve_edge_index(resolved[0], None)
-        edge_weight = resolve_edge_weight(resolved[0], None)
+        with torch.no_grad():
+            graph = use_learned_graph(model, resolved)[0]
+        edge_index = resolve_edge_index(graph, None)
+        edge_weight = resolve_edge_weight(graph, None)
 
     latents = _encode_latent_trajectory(model, resolved)
+    if model.n_delays > 1:
+        # The first states of a delay model see zeros instead of a history.
+        latents = latents[model.n_delays - 1 :]
+        resolved = resolved.slice(model.n_delays - 1, resolved.num_timesteps)
     latent_dim = latents[0].shape[-1]
     if any(frame.shape[-1] != latent_dim for frame in latents):
         msg = "encoded latent dimension is inconsistent across timesteps"
@@ -579,6 +600,7 @@ def identify_sparse_dynamics(
         )
         raise ValueError(msg)
 
+    theta, target = _linalg.on_solver_device(theta), _linalg.on_solver_device(target)
     coefficients, active_mask, history = _stlsq(
         theta,
         target,

@@ -101,7 +101,12 @@ def _watts_strogatz_edge_index(
     return torch.tensor([src_list, dst_list], dtype=torch.long)
 
 
-def _row_normalized_adjacency(edge_index: Tensor, num_nodes: int) -> Tensor:
+def _row_normalized_adjacency(
+    edge_index: Tensor,
+    num_nodes: int,
+    *,
+    dtype: torch.dtype = torch.float32,
+) -> Tensor:
     """Return a dense row-stochastic adjacency matrix.
 
     Parameters
@@ -110,13 +115,15 @@ def _row_normalized_adjacency(edge_index: Tensor, num_nodes: int) -> Tensor:
         COO edge index with shape ``(2, E)``.
     num_nodes : int
         Number of nodes.
+    dtype : torch.dtype, optional
+        Floating dtype. Default is ``torch.float32``.
 
     Returns
     -------
     Tensor
         Dense row-normalized adjacency with shape ``(N, N)``.
     """
-    adj = torch.zeros((num_nodes, num_nodes), dtype=torch.float32)
+    adj = torch.zeros((num_nodes, num_nodes), dtype=dtype)
     row, col = edge_index
     adj[row, col] = 1.0
     deg = adj.sum(dim=1, keepdim=True).clamp(min=1.0)
@@ -146,21 +153,30 @@ def _validate_positive_int(name: str, value: int, *, minimum: int = 1) -> None:
 
 
 class EpidemicNetworkBenchmark:
-    """Networked SIR epidemic dynamics on ring / small-world / custom graphs.
+    """Simulated SIR epidemic on a contact network.
 
     Node features are susceptible / infected / recovered fractions
     ``(S, I, R)`` that sum to one. Infection uses a discrete-time force-of-
-    infection update matching ``examples/06_epidemic_ring.ipynb`` (patient-zero
-    seed at node 0 plus a small neighbor seed at node 1).
+    infection update. The outbreak starts at node 0, with a small seed at node 1.
 
-    Optional **contact-reduction** controls ``u_t`` in ``[0, 1]`` scale the infection
-    term as ``beta * (1 - u_t) * S * force``, a control-affine / multiplicative
-    intervention suitable for bilinear Koopman demos.
+    Optional controls ``u_t`` in ``[0, 1]`` reduce contacts: the infection term becomes
+    ``beta * (1 - u_t) * S * force``. The control multiplies the state, so a model needs
+    ``control_mode="bilinear"`` to represent it.
 
     Notes
     -----
     Use :meth:`generate` to sample trajectories. Topology choices are ring,
     Watts–Strogatz small-world, or a caller-supplied edge index.
+
+    Examples
+    --------
+    >>> from koopman_graph.datasets import EpidemicNetworkBenchmark
+    >>> outbreak = EpidemicNetworkBenchmark.generate(
+    ...     num_nodes=12, num_timesteps=40, seed=0
+    ... )
+    >>> infected = [float(snapshot.x[:, 1].mean()) for snapshot in outbreak]
+    >>> 0 < infected.index(max(infected)) < 39  # the outbreak rises, then falls
+    True
     """
 
     IN_CHANNELS = IN_CHANNELS_SIR
@@ -173,10 +189,11 @@ class EpidemicNetworkBenchmark:
         max_reduction: float = 0.7,
         dtype: torch.dtype = torch.float32,
     ) -> Tensor:
-        """Build a mid-horizon contact-reduction schedule.
+        """Build a schedule that reduces contacts after a given time.
 
-        ``u_t = 0`` until ``onset_fraction`` of the horizon, then linearly ramps
-        to ``max_reduction`` and holds. Shape is ``(num_timesteps, 1)``.
+        ``u_t = 0`` until ``onset_fraction`` of the horizon, then rises linearly
+        and reaches ``max_reduction`` at the last step. Shape is
+        ``(num_timesteps, 1)``.
 
         Parameters
         ----------
@@ -194,6 +211,11 @@ class EpidemicNetworkBenchmark:
         -------
         Tensor
             Intervention controls with shape ``(num_timesteps, 1)``.
+
+        Raises
+        ------
+        ValueError
+            If ``onset_fraction`` or ``max_reduction`` is outside 0 to 1.
         """
         _validate_positive_int("num_timesteps", num_timesteps)
         if not 0.0 <= onset_fraction <= 1.0:
@@ -231,7 +253,7 @@ class EpidemicNetworkBenchmark:
         seed: int | None = None,
         dtype: torch.dtype = torch.float32,
     ) -> GraphSnapshotSequence:
-        """Generate a networked SIR snapshot sequence.
+        """Simulate an epidemic and return the ``(S, I, R)`` fractions of every node.
 
         Parameters
         ----------
@@ -243,11 +265,16 @@ class EpidemicNetworkBenchmark:
             Contact topology. ``custom`` requires ``edge_index``. Default is
             ``"ring"``.
         beta : float, optional
-            Infection rate. Default is ``0.45``.
+            Infection rate per step. Where ``beta`` times the infected share of
+            the neighbors exceeds one, the whole susceptible fraction is
+            infected. Default is ``0.45``.
         gamma : float, optional
-            Recovery rate. Default is ``0.12``.
+            Recovery rate per step; values above one act as one. Default is
+            ``0.12``.
         edge_index : Tensor, optional
-            Custom ``(2, E)`` edge index when ``topology="custom"``.
+            Custom ``(2, E)`` edge index when ``topology="custom"``. A node is
+            infected by the nodes its edges point to, so list contacts in both
+            directions.
         small_world_k : int, optional
             Watts–Strogatz degree (even). Default is ``4``.
         rewire_prob : float, optional
@@ -355,7 +382,7 @@ class EpidemicNetworkBenchmark:
             )
             raise ValueError(msg)
 
-        adj = _row_normalized_adjacency(edges, num_nodes)
+        adj = _row_normalized_adjacency(edges, num_nodes, dtype=dtype)
         s = torch.ones(num_nodes, dtype=dtype)
         i = torch.zeros(num_nodes, dtype=dtype)
         r = torch.zeros(num_nodes, dtype=dtype)
@@ -374,8 +401,9 @@ class EpidemicNetworkBenchmark:
             contact_scale = 1.0
             if controls is not None:
                 contact_scale = float(1.0 - controls[step, 0].item())
-            infection = beta * contact_scale * s * neighbor_i
-            recovered = gamma * i
+            # No step can infect more than S or cure more than I.
+            infection = torch.minimum(beta * contact_scale * s * neighbor_i, s)
+            recovered = torch.minimum(gamma * i, i)
             i = (i + infection - recovered).clamp(min=0.0)
             r = (r + recovered).clamp(min=0.0)
             s = (1.0 - i - r).clamp(min=0.0)

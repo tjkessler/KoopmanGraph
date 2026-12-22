@@ -1,4 +1,4 @@
-"""Forward, backward, and Lie consistency losses."""
+"""Losses that compare successive latent states."""
 
 from __future__ import annotations
 
@@ -16,24 +16,17 @@ from koopman_graph.losses.reconstruction import masked_mse_loss
 
 
 class ForwardConsistencyLoss(nn.Module):
-    """Penalize deviation from linear latent evolution under the Koopman operator.
+    """Forward consistency: the error of the linear step in latent coordinates.
 
-    For latent row encodings ``z_t`` and ``z_{t+1}``, the loss is the element-wise
-    mean squared error between the propagated state ``z_t @ K.T`` (plus optional
-    control) and ``z_{t+1}``:
+    The loss is the mean squared difference between the advanced state ``z_t @ K.T``,
+    plus control if there is any, and the next state ``z_{t+1}``:
 
     .. math::
 
         \\mathcal{L}_{\\mathrm{fc}}
         = \\mathrm{mean}\\big((z_t K^{\\top} - z_{t+1})^2\\big)
 
-    This matches ``torch.nn.functional.mse_loss`` (average over all entries),
-    not an unnormalized Frobenius or Euclidean squared norm.
-
-    Notes
-    -----
-    This module is stateless. Call :meth:`forward` with consecutive latent
-    encodings and a :class:`~koopman_graph.operators.KoopmanOperator`.
+    The mean runs over all entries.
     """
 
     def forward(
@@ -56,52 +49,53 @@ class ForwardConsistencyLoss(nn.Module):
         edge_indices: Sequence[Tensor] | None = None,
         edge_weights: Sequence[Tensor | None] | None = None,
         num_nodes_dict: Mapping[str, int] | None = None,
+        parameters: Tensor | None = None,
     ) -> Tensor:
-        """Compute forward consistency loss between consecutive latent states.
+        """Return the loss for two successive latent states.
 
         Parameters
         ----------
         z_t : Tensor
-            Latent encoding at time ``t``, shape ``(..., latent_dim)``.
+            Latent state before the step, with shape ``(..., latent_dim)``.
         z_t1 : Tensor
-            Latent encoding at time ``t+1``, same shape as ``z_t``.
-        koopman : KoopmanOperator or ContinuousKoopmanOperator
-            Learnable linear propagator applied to ``z_t``.
+            Latent state after the step, with the same shape.
+        koopman : nn.Module
+            The operator, for example a
+            :class:`~koopman_graph.operators.KoopmanOperator`.
         control : Tensor or None, optional
-            Control input driving the transition from ``t`` to ``t+1``.
+            Control input during the step.
         delta_t : float, Tensor, or None, optional
-            Integration interval for continuous-time operators. Ignored for
-            discrete operators.
+            Time between the states. Used by continuous operators only.
         default_delta_t : float or Tensor, optional
-            Fallback when ``delta_t is None`` in continuous mode. Pass the
-            model ``time_step`` for model-backed training; bare calls default
-            to ``1.0``.
+            Interval used when ``delta_t`` is ``None``. Default is ``1.0``; pass the
+            ``time_step`` of the model.
         mask : Tensor or None, optional
-            Optional boolean node mask with shape ``(num_nodes,)``. When set,
-            MSE is averaged over observed nodes only.
+            Observed nodes, with shape ``(num_nodes,)``. Only they count.
         edge_index : Tensor or None, optional
-            Topology for networked graph operators (ignored by per-node).
+            Edges, for operators that couple neighbors.
         edge_weight : Tensor or None, optional
-            Optional edge weights for networked graph operators.
+            Edge weights.
         hyperedge_index : Tensor or None, optional
-            Incidence for hypergraph operators.
+            Hyperedges, for hypergraph operators.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights.
+            Hyperedge weights.
         tail_index, head_index : Tensor or None, optional
-            Directed-hypergraph incidence for random-walk modes.
+            Tails and heads of directed hyperedges.
         latent_window : Tensor or None, optional
-            Latent history for global/local operators.
+            Recent latent states, for ``"global_local"`` operators.
         edge_indices : sequence of Tensor or None, optional
-            Per-relation banks for multiplex / hetero operators.
+            Edges per relation, for operators with several edge types.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            Weights per relation.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts for typed hetero operators.
+            Number of nodes per type, with several node types.
+        parameters : Tensor or None, optional
+            Operating condition, for parametric operators.
 
         Returns
         -------
         Tensor
-            Scalar mean-squared error between propagated ``z_t`` and ``z_t1``.
+            Mean squared error.
         """
         z_pred = propagate_latent(
             koopman,
@@ -119,6 +113,7 @@ class ForwardConsistencyLoss(nn.Module):
             edge_indices=edge_indices,
             edge_weights=edge_weights,
             num_nodes_dict=num_nodes_dict,
+            parameters=parameters,
         )
         if mask is None:
             return nn.functional.mse_loss(z_pred, z_t1)
@@ -126,40 +121,23 @@ class ForwardConsistencyLoss(nn.Module):
 
 
 class BackwardConsistencyLoss(nn.Module):
-    """Penalize deviation from inverse linear latent evolution under **K**.
+    """Backward consistency: the error of the inverse linear step.
 
-    For latent row encodings ``z_t`` and ``z_{t+1}`` with forward dynamics
-    ``z_{t+1} = z_t @ K.T``, the backward consistency term is the element-wise
-    mean squared error between ``z_t`` and the inverse propagation of
-    ``z_{t+1}`` (``z_{t+1} @ (K^{\\dagger}).T`` after removing control):
+    With ``z_{t+1} = z_t @ K.T``, the inverse step should lead back from ``z_{t+1}`` to
+    ``z_t``:
 
     .. math::
 
         \\mathcal{L}_{\\mathrm{bc}}
         = \\mathrm{mean}\\big((z_t - z_{t+1} (K^{\\dagger})^{\\top})^2\\big)
 
-    where ``K^{\\dagger}`` denotes an inverse or pseudo-inverse of ``K``.
-    As with the forward term, this is ``mse_loss`` (mean over entries), not
-    ``\\|\\cdot\\|_F^2``.
+    ``K^{\\dagger}`` is the inverse or pseudo-inverse of ``K``, and the mean runs over
+    all entries.
 
-    Trade-offs
-    ----------
-    **Benefits:** Enforces bidirectional linear consistency, which can improve
-    Koopman operator identifiability and training stability when paired with
-    the forward consistency term (see Lusch et al., 2018; Mezić, 2021).
-
-    **Costs:** Dense unconstrained ``K`` requires a matrix inverse or
-    pseudo-inverse. The ODO parameterization
-    (:attr:`~koopman_graph.operators.KoopmanOperator.parameterization`
-    ``"odo"``) provides a cheap exact factorized inverse of the diagonal
-    factors (discrete ODO still lacks a structural ε-interior certificate).
-    For dense ``K``, sequence-level training precomputes the inverse once per
-    step rather than per snapshot pair.
-
-    Notes
-    -----
-    This module is stateless. Call :meth:`forward` with consecutive latent
-    encodings and a :class:`~koopman_graph.operators.KoopmanOperator`.
+    Use it together with the forward term for reversible dynamics (Lusch et al., 2018).
+    It suits strongly damped systems less, because their inverse grows fast. A
+    ``"dense"`` operator needs a matrix inverse in every optimizer step; for ``"odo"``
+    the inverse is cheap.
     """
 
     def forward(
@@ -182,52 +160,46 @@ class BackwardConsistencyLoss(nn.Module):
         edge_indices: Sequence[Tensor] | None = None,
         edge_weights: Sequence[Tensor | None] | None = None,
     ) -> Tensor:
-        """Compute backward consistency loss between consecutive latent states.
+        """Return the loss for two successive latent states.
 
         Parameters
         ----------
         z_t : Tensor
-            Latent encoding at time ``t``, shape ``(..., latent_dim)``.
+            Latent state before the step, with shape ``(..., latent_dim)``.
         z_t1 : Tensor
-            Latent encoding at time ``t+1``, same shape as ``z_t``.
-        koopman : :class:`~koopman_graph.operators.KoopmanOperator`
-            Learnable linear propagator whose inverse step is applied to
-            ``z_t1``.
+            Latent state after the step, with the same shape.
+        koopman : nn.Module
+            The operator, which must provide an inverse step.
         control : Tensor or None, optional
-            Control input that drove the forward transition from ``t`` to
-            ``t+1``.
+            Control input during the step.
         inverse_matrix : Tensor or None, optional
-            Precomputed dense inverse matrix reused across pair evaluations.
+            Inverse matrix, if already computed.
         delta_t : float, Tensor, or None, optional
-            Integration interval for continuous-time operators. Ignored for
-            discrete operators.
+            Time between the states. Used by continuous operators only.
         default_delta_t : float or Tensor, optional
-            Fallback when ``delta_t is None`` in continuous mode. Pass the
-            model ``time_step`` for model-backed training; bare calls default
-            to ``1.0``.
+            Interval used when ``delta_t`` is ``None``. Default is ``1.0``; pass the
+            ``time_step`` of the model.
         mask : Tensor or None, optional
-            Optional boolean node mask with shape ``(num_nodes,)``. When set,
-            MSE is averaged over observed nodes only.
+            Observed nodes, with shape ``(num_nodes,)``. Only they count.
         edge_index : Tensor or None, optional
-            Topology for networked graph operators (ignored by per-node).
+            Edges, for operators that couple neighbors.
         edge_weight : Tensor or None, optional
-            Optional edge weights for networked graph operators.
+            Edge weights.
         hyperedge_index : Tensor or None, optional
-            Incidence for hypergraph operators.
+            Hyperedges, for hypergraph operators.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights.
+            Hyperedge weights.
         tail_index, head_index : Tensor or None, optional
-            Directed-hypergraph incidence for random-walk modes.
+            Tails and heads of directed hyperedges.
         edge_indices : sequence of Tensor or None, optional
-            Per-relation banks for multiplex / hetero operators.
+            Edges per relation, for operators with several edge types.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights.
+            Weights per relation.
 
         Returns
         -------
         Tensor
-            Scalar mean-squared error between ``z_t`` and the inverse
-            propagation of ``z_t1``.
+            Mean squared error.
         """
         z_recovered = inverse_propagate_latent(
             koopman,
@@ -251,10 +223,10 @@ class BackwardConsistencyLoss(nn.Module):
 
 
 class LieConsistencyLoss(nn.Module):
-    r"""Penalize disagreement between a known vector field and latent dynamics.
+    r"""Agreement of a continuous generator with a known right-hand side.
 
-    For observables ``phi`` and a known autonomous continuous vector field
-    ``f``, this implements the physics-informed Koopman-network residual
+    If the dynamics ``dx/dt = f(x)`` are known, the latent coordinates ``phi(x)`` should
+    satisfy the chain rule:
 
     .. math::
 
@@ -263,14 +235,8 @@ class LieConsistencyLoss(nn.Module):
           \left(\nabla_x \phi(x) f(x) - L(\phi(x))\phi(x)\right)^2
           \right),
 
-    where ``L(z)`` is either a fixed continuous generator or the instantaneous
-    generator of an ``auxiliary_spectral`` operator. The Jacobian-vector
-    product is evaluated by autograd without materializing the full Jacobian.
-
-    Notes
-    -----
-    This is a continuous-time consistency penalty. It does not by itself
-    impose Hamiltonian, symplectic, or other structure preservation.
+    ``L(z)`` is the generator, which depends on ``z`` for ``"auxiliary_spectral"``
+    operators. The product with the Jacobian is computed without forming the matrix.
     """
 
     def forward(
@@ -281,30 +247,30 @@ class LieConsistencyLoss(nn.Module):
         dynamics_fn: Callable[[Tensor], Tensor],
         koopman: KoopmanPropagator,
     ) -> Tensor:
-        """Compute the Lie-derivative residual.
+        """Return the loss at one state.
 
         Parameters
         ----------
         state : Tensor
-            Physical state at which to evaluate the residual.
+            State at which the two sides are compared.
         observable_fn : callable
-            Differentiable map from ``state`` to latent observables.
+            Differentiable map from the state to latent coordinates.
         dynamics_fn : callable
-            Known vector field mapping ``state`` to ``dx/dt``.
+            Known right-hand side, from the state to ``dx/dt``.
         koopman : KoopmanOperatorContract
-            Continuous operator exposing ``generator_at(z)``.
+            Continuous operator with a method ``generator_at(z)``.
 
         Returns
         -------
         Tensor
-            Scalar mean-squared Lie residual.
+            Mean squared error.
 
         Raises
         ------
         ValueError
-            If the vector field or generator has an incompatible shape.
+            If the right-hand side or the generator has the wrong shape.
         TypeError
-            If the operator does not expose ``generator_at``.
+            If the operator has no ``generator_at``.
         """
         vector_field = dynamics_fn(state)
         if vector_field.shape != state.shape:

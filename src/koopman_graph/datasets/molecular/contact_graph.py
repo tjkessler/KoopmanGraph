@@ -1,18 +1,13 @@
-"""Contact-graph construction from Cartesian coordinates (teaching MD path).
+"""Contact graphs from atomic coordinates.
 
-Canonical length unit
----------------------
-All positions and cutoffs are interpreted in **nanometres** (nm). Parameter
-names carry the unit suffix (``positions_nm``, ``cutoff_nm``). Callers that
-hold ångströms must convert (``1 Å = 0.1 nm``) before calling.
+All lengths are in nanometers. Convert ångströms first (``1 Å = 0.1 nm``).
 
 Granularity
 -----------
-* ``\"atom\"`` (default) — one node per coordinate row; an undirected edge
-  exists when the Euclidean distance is at most ``cutoff_nm``.
-* ``\"residue\"`` — one node per unique residue id; an undirected edge exists
-  when **any** atom pair belonging to the two residues lies within
-  ``cutoff_nm``.
+* ``"atom"`` (default): one node per atom. Two atoms are connected when they are at most
+  ``cutoff_nm`` apart.
+* ``"residue"``: one node per residue. Two residues are connected when any pair of their
+  atoms is at most ``cutoff_nm`` apart.
 
 Edge orientation matches the package ``B_1`` convention: one column per
 undirected contact with ``i < j`` stored as ``(i → j)`` (tail ``i``, head
@@ -39,35 +34,36 @@ def contact_edge_index(
     granularity: ContactGranularity = "atom",
     residue_ids: Tensor | None = None,
 ) -> Tensor:
-    """Build an oriented contact ``edge_index`` from coordinates in nanometres.
+    """Connect atoms or residues that are close to each other.
 
     Parameters
     ----------
     positions_nm : Tensor
-        Cartesian coordinates with shape ``(num_atoms, 3)`` in **nanometres**.
+        Coordinates in nanometers, shape ``(num_atoms, 3)``.
     cutoff_nm : float
-        Inclusive contact distance in **nanometres**. Must be finite and
-        strictly positive; values above ``5.0`` nm are rejected as likely
-        unit errors for biomolecular contacts.
+        Largest contact distance in nanometers. Values above ``5.0`` raise an error,
+        because they usually mean ångströms.
     granularity : {"atom", "residue"}, optional
         ``\"atom\"`` (default) connects atom nodes. ``\"residue\"`` connects
         residue nodes when any inter-residue atom pair is within cutoff
         (requires ``residue_ids``).
     residue_ids : Tensor or None, optional
         Integer residue label per atom with shape ``(num_atoms,)``. Required
-        when ``granularity=\"residue\"``.
+        when ``granularity=\"residue\"``, and must be ``None`` otherwise.
 
     Returns
     -------
     Tensor
         Oriented edges ``(2, num_edges)`` with one column per undirected
         contact, ``i < j``, sorted by ``(i, j)``. Empty ``(2, 0)`` when no
-        contacts exist.
+        contacts exist. Residue nodes are numbered in the order of their sorted labels.
 
     Raises
     ------
     ValueError
         If shapes, cutoff, granularity, or residue ids are invalid.
+    TypeError
+        If ``positions_nm`` or ``residue_ids`` is not a tensor.
     """
     cutoff = _validate_cutoff_nm(cutoff_nm)
     positions = _validate_positions_nm(positions_nm)
@@ -84,12 +80,12 @@ def contact_edge_index(
 
 
 def _validate_cutoff_nm(cutoff_nm: float) -> float:
-    """Validate a contact cutoff expressed in nanometres.
+    """Validate a contact cutoff expressed in nanometers.
 
     Parameters
     ----------
     cutoff_nm : float
-        Contact distance in nanometres.
+        Contact distance in nanometers.
 
     Returns
     -------
@@ -120,16 +116,26 @@ def _validate_cutoff_nm(cutoff_nm: float) -> float:
 
 
 def _validate_positions_nm(positions_nm: Tensor) -> Tensor:
-    """Validate coordinate tensor shape and finiteness.
+    """Check the shape of the coordinates and that they are finite.
 
     Parameters
     ----------
-    positions_nm
-        See signature.
+    positions_nm : Tensor
+        Coordinates to check.
 
     Returns
     -------
-        See signature."""
+        Tensor
+            Coordinates in double precision.
+
+    Raises
+    ------
+    TypeError
+        If ``positions_nm`` is not a tensor.
+    ValueError
+        If ``positions_nm`` does not have shape ``(num_atoms, 3)``, is empty, or has
+        values that are not finite.
+    """
     if not isinstance(positions_nm, Tensor):
         msg = f"positions_nm must be a Tensor, got {type(positions_nm).__name__}"
         raise TypeError(msg)
@@ -149,16 +155,23 @@ def _validate_positions_nm(positions_nm: Tensor) -> Tensor:
 
 
 def _validate_granularity(granularity: str) -> ContactGranularity:
-    """Normalize the contact granularity string.
+    """Check the name of the granularity.
 
     Parameters
     ----------
-    granularity
-        See signature.
+    granularity : str
+        Value to check.
 
     Returns
     -------
-        See signature."""
+        str
+            ``"atom"`` or ``"residue"``.
+
+    Raises
+    ------
+    ValueError
+        If ``granularity`` is neither ``"atom"`` nor ``"residue"``.
+    """
     if granularity not in ("atom", "residue"):
         msg = f"granularity must be 'atom' or 'residue', got {granularity!r}"
         raise ValueError(msg)
@@ -166,18 +179,28 @@ def _validate_granularity(granularity: str) -> ContactGranularity:
 
 
 def _validate_residue_ids(residue_ids: Tensor | None, *, num_atoms: int) -> Tensor:
-    """Validate per-atom residue labels for residue-granularity contacts.
+    """Check the residue label of every atom.
 
     Parameters
     ----------
-    residue_ids
-        See signature.
-    num_atoms
-        See signature.
+    residue_ids : Tensor or None
+        Integer labels with shape ``(num_atoms,)``.
+    num_atoms : int
+        Number of atoms.
 
     Returns
     -------
-        See signature."""
+        Tensor
+            Labels as 64-bit integers.
+
+    Raises
+    ------
+    TypeError
+        If ``residue_ids`` is given but is not a tensor.
+    ValueError
+        If ``residue_ids`` is ``None``, does not have one entry per atom, or does not
+        hold integers.
+    """
     if residue_ids is None:
         msg = "residue_ids is required when granularity='residue'"
         raise ValueError(msg)
@@ -197,16 +220,18 @@ def _validate_residue_ids(residue_ids: Tensor | None, *, num_atoms: int) -> Tens
 
 
 def _pairs_to_edge_index(pairs: list[tuple[int, int]]) -> Tensor:
-    """Convert sorted undirected ``(i, j)`` pairs with ``i < j`` to edge_index.
+    """Convert pairs ``(i, j)`` with ``i < j`` to an ``edge_index``.
 
     Parameters
     ----------
-    pairs
-        See signature.
+    pairs : list of tuple
+        Node pairs. Duplicates are removed.
 
     Returns
     -------
-        See signature."""
+        Tensor
+            Sorted edges with shape ``(2, E)``, one direction per pair.
+    """
     if not pairs:
         return torch.zeros((2, 0), dtype=torch.long)
     ordered = sorted(set(pairs))
@@ -216,18 +241,20 @@ def _pairs_to_edge_index(pairs: list[tuple[int, int]]) -> Tensor:
 
 
 def _atom_contact_edges(positions_nm: Tensor, cutoff_nm: float) -> Tensor:
-    """Atom-node contacts from pairwise Euclidean distances (nm).
+    """Return the edges between atoms within the cutoff.
 
     Parameters
     ----------
-    positions_nm
-        See signature.
-    cutoff_nm
-        See signature.
+    positions_nm : Tensor
+        Coordinates with shape ``(num_atoms, 3)``.
+    cutoff_nm : float
+        Largest contact distance.
 
     Returns
     -------
-        See signature."""
+        Tensor
+            Edges with shape ``(2, E)``.
+    """
     num_atoms = int(positions_nm.shape[0])
     # (N, N, 3) differences; diagonal ignored.
     delta = positions_nm.unsqueeze(0) - positions_nm.unsqueeze(1)
@@ -245,20 +272,22 @@ def _residue_contact_edges(
     residue_ids: Tensor,
     cutoff_nm: float,
 ) -> Tensor:
-    """Residue-node contacts when any inter-residue atom pair is within cutoff.
+    """Return the edges between residues with a pair of atoms within the cutoff.
 
     Parameters
     ----------
-    positions_nm
-        See signature.
-    residue_ids
-        See signature.
-    cutoff_nm
-        See signature.
+    positions_nm : Tensor
+        Coordinates with shape ``(num_atoms, 3)``.
+    residue_ids : Tensor
+        Residue label of every atom.
+    cutoff_nm : float
+        Largest contact distance.
 
     Returns
     -------
-        See signature."""
+        Tensor
+            Edges with shape ``(2, E)``. Nodes follow the sorted residue labels.
+    """
     unique_ids = torch.unique(residue_ids, sorted=True)
     id_list = [int(r) for r in unique_ids.tolist()]
     # Contiguous node index per sorted unique residue id.

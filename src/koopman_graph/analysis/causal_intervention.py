@@ -1,21 +1,21 @@
-"""Labeled synthetic SCM interventions (not Granger discovery).
+"""Interventions on a synthetic structural causal model with known edges.
 
-:func:`teaching_three_node_scm` is a three-node acyclic linear Gaussian
-fixture with a known edge ``0 → 1`` and an independent node ``2``.
-:func:`recover_synthetic_interventional_edges` scores
-``|E[X_j | do(X_i = v_hi)] - E[X_j | do(X_i = v_lo)]|`` on that
-generator. The protocol is **synthetic** and **interventional** on
-the fixture only.
+A structural causal model (SCM) assigns each node a value from its parents plus noise.
+:func:`~koopman_graph.analysis.teaching_three_node_scm` builds a linear Gaussian example
+with one edge ``0 → 1`` and an independent node ``2``.
+:func:`~koopman_graph.analysis.recover_synthetic_interventional_edges` finds the edges
+by setting each node to two values and measuring the shift ``|E[X_j | do(X_i = v_hi)] -
+E[X_j | do(X_i = v_lo)]|``.
 
-:func:`~koopman_graph.analysis.granger_latent_influence` remains
-**non-interventional**. This module does not change that helper and
-does not claim observational causal discovery on field data.
-
-This module must not import :mod:`koopman_graph.model`.
+Use the module to see what interventions reveal when the answer is known. It needs a
+system you can sample under interventions, so it does not apply to recorded data. For
+recorded data, :func:`~koopman_graph.analysis.granger_latent_influence` gives
+non-interventional, predictive scores.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -49,7 +49,7 @@ __all__ = [
 
 
 def _require_square_weights(weights: Tensor) -> Tensor:
-    """Cast and validate a square contemporaneous weight matrix.
+    """Validate a square edge-weight matrix and convert it to ``float64``.
 
     Parameters
     ----------
@@ -74,7 +74,7 @@ def _require_square_weights(weights: Tensor) -> Tensor:
     if int(weights.shape[0]) < 2:
         msg = f"synthetic SCM requires N >= 2, got N={int(weights.shape[0])}"
         raise ValueError(msg)
-    table = weights.detach().to(dtype=torch.float64, device="cpu").clone()
+    table = weights.detach().cpu().to(dtype=torch.float64).clone()
     if not bool(torch.isfinite(table).all()):
         msg = "weights must be finite"
         raise ValueError(msg)
@@ -85,7 +85,7 @@ def _require_square_weights(weights: Tensor) -> Tensor:
 
 
 def _topological_order(weights: Tensor) -> tuple[int, ...]:
-    """Kahn topological order for an acyclic weight matrix.
+    """Return a parent-before-child node order of an acyclic graph.
 
     Parameters
     ----------
@@ -163,26 +163,27 @@ def _draw_assignment(
     intervene_source: int | None,
     intervene_value: float | None,
 ) -> Tensor:
-    """Solve one contemporaneous assignment, optionally under a do-set.
+    """Compute one sample of all nodes, optionally under an intervention.
 
     Parameters
     ----------
     weights : Tensor
-        Square ``(N, N)`` matrix with ``weights[i, j]`` = edge ``i → j``.
+        Matrix with shape ``(N, N)``; ``weights[i, j]`` is the coefficient on edge ``i →
+        j``.
     noise : Tensor
-        Exogenous noise with shape ``(N,)``.
+        Noise of each node with shape ``(N,)``.
     order : tuple of int
-        Topological order.
+        Topological order of the nodes.
     intervene_source : int or None
-        Node whose structural equation is replaced. ``None`` is
-        observational.
+        Node whose equation is replaced by a constant, or ``None`` for an observational
+        sample.
     intervene_value : float or None
-        Value assigned under ``do(X_i = v)``.
+        Value assigned to ``intervene_source``.
 
     Returns
     -------
     Tensor
-        One draw with shape ``(N,)``.
+        One sample with shape ``(N,)``.
     """
     n_nodes = int(weights.shape[0])
     assigned = torch.zeros(n_nodes, dtype=weights.dtype)
@@ -203,20 +204,20 @@ def _sample_rows(
     intervene_source: int | None,
     intervene_value: float | None,
 ) -> Tensor:
-    """Draw independent rows from the observational or do-law.
+    """Draw independent samples with or without an intervention.
 
     Parameters
     ----------
     scm : SyntheticSCM
-        Labeled synthetic fixture.
+        Synthetic structural causal model.
     n_samples : int
         Number of independent draws.
     generator : torch.Generator
-        CPU generator for the exogenous noise.
+        CPU generator for the noise.
     intervene_source : int or None
-        Intervened node, or ``None`` for the observational law.
+        Node to intervene on, or ``None`` for observational samples.
     intervene_value : float or None
-        do-value when ``intervene_source`` is set.
+        Value assigned to ``intervene_source``. Required when a source is given.
 
     Returns
     -------
@@ -226,7 +227,8 @@ def _sample_rows(
     Raises
     ------
     ValueError
-        If ``n_samples`` or the intervention index is invalid.
+        If ``n_samples`` is below 1, ``intervene_source`` is out of range, or
+        ``intervene_value`` is missing.
     """
     if n_samples < 1:
         msg = f"n_samples must be >= 1, got {n_samples}"
@@ -261,7 +263,7 @@ def _sample_rows(
 
 @dataclass(frozen=True)
 class SyntheticSCM:
-    """Acyclic linear Gaussian teaching SCM (labeled synthetic).
+    """Acyclic linear Gaussian structural causal model with known edges.
 
     Attributes
     ----------
@@ -269,13 +271,13 @@ class SyntheticSCM:
         Shape ``(N, N)``. Entry ``(i, j)`` is the coefficient on the
         directed edge ``i → j``. The diagonal is zero.
     noise_scale : float
-        Standard deviation of independent Gaussian exogenous noise.
+        Standard deviation of the independent Gaussian noise on each node.
     seed : int
         Default seed used by the sampling helpers.
     labeled_synthetic : bool
-        Always ``True``. This fixture is not a field-data SCM.
+        Always ``True``. Marks samples as synthetic rather than measured.
     order : tuple of int
-        Topological order filled at construction.
+        Topological order of the nodes, computed at construction.
     """
 
     weights: Tensor
@@ -285,13 +287,12 @@ class SyntheticSCM:
     order: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        """Validate the labeled synthetic fixture.
+        """Validate the fields and compute the topological order.
 
         Raises
         ------
         ValueError
-            If the weights, noise scale, seed, or synthetic flag are
-            invalid.
+            If the weights, noise scale, seed, or synthetic flag are invalid.
         """
         table = _require_square_weights(self.weights)
         object.__setattr__(self, "weights", table)
@@ -319,22 +320,21 @@ class SyntheticSCM:
 
 @dataclass(frozen=True)
 class SyntheticInterventionReport:
-    """Recovered do-edges on a labeled synthetic SCM.
+    """Edges recovered by intervening on a synthetic structural causal model.
 
     Attributes
     ----------
     scores : Tensor
-        Shape ``(N, N)``. Entry ``(i, j)`` is the absolute mean shift
-        of node ``j`` under ``do(X_i = v_hi)`` versus
-        ``do(X_i = v_lo)``. The diagonal is zero.
+        Shape ``(N, N)``. Entry ``(i, j)`` is the absolute change in the mean of node
+        ``j`` between ``do(X_i = v_hi)`` and ``do(X_i = v_lo)``. The diagonal is zero.
     recovered_edges : tuple of tuple of int
         Pairs with ``scores[i, j] > threshold``.
     true_edges : tuple of tuple of int
-        Ground-truth edges of the synthetic fixture.
+        Edges of the model that generated the samples.
     threshold : float
-        Absolute ATE cutoff used to form ``recovered_edges``.
+        Smallest mean shift that counts as an edge.
     labeled_synthetic : bool
-        Always ``True``. This report is not observational Granger.
+        Always ``True``. Marks the result as synthetic.
     """
 
     scores: Tensor
@@ -344,7 +344,7 @@ class SyntheticInterventionReport:
     labeled_synthetic: bool = True
 
     def __post_init__(self) -> None:
-        """Validate the interventional recovery record.
+        """Validate shapes, threshold, and the synthetic flag.
 
         Raises
         ------
@@ -359,7 +359,7 @@ class SyntheticInterventionReport:
         object.__setattr__(
             self,
             "scores",
-            self.scores.detach().to(dtype=torch.float64, device="cpu").clone(),
+            self.scores.detach().cpu().to(dtype=torch.float64).clone(),
         )
         object.__setattr__(self, "recovered_edges", tuple(sorted(self.recovered_edges)))
         object.__setattr__(self, "true_edges", tuple(sorted(self.true_edges)))
@@ -378,31 +378,35 @@ def teaching_three_node_scm(
     edge_weight: float = DEFAULT_SCM_EDGE_WEIGHT,
     noise_scale: float = DEFAULT_SCM_NOISE_SCALE,
 ) -> SyntheticSCM:
-    """Build the three-node teaching SCM with a known edge ``0 → 1``.
+    """Build a three-node structural causal model with one edge, ``0 → 1``.
+
+    Node ``2`` is independent of the other two.
 
     Parameters
     ----------
     seed : int, optional
-        Default sampling seed.
+        Default seed for sampling. Default is ``0``.
     edge_weight : float, optional
-        Coefficient on ``0 → 1``. Must be nonzero.
+        Coefficient on ``0 → 1``. Must be nonzero. Default is ``0.8``.
     noise_scale : float, optional
-        Exogenous Gaussian scale.
+        Standard deviation of the noise on each node. Default is ``0.05``.
 
     Returns
     -------
     SyntheticSCM
-        Labeled synthetic fixture. Node ``2`` is independent.
+        The model, ready for sampling.
 
     Raises
     ------
     ValueError
-        If ``edge_weight`` is zero.
+        If ``edge_weight`` is zero or not finite, or ``noise_scale`` is not positive.
     """
-    if abs(float(edge_weight)) <= 1e-12:
-        msg = "teaching SCM edge_weight must be nonzero"
+    if not math.isfinite(edge_weight) or abs(float(edge_weight)) <= 1e-12:
+        msg = "edge_weight must be nonzero, otherwise the graph has no causal effect"
         raise ValueError(msg)
-    weights = torch.zeros(TEACHING_SCM_N_NODES, TEACHING_SCM_N_NODES)
+    weights = torch.zeros(
+        TEACHING_SCM_N_NODES, TEACHING_SCM_N_NODES, dtype=torch.float64
+    )
     weights[0, 1] = float(edge_weight)
     table = _require_square_weights(weights)
     return SyntheticSCM(
@@ -419,21 +423,26 @@ def sample_synthetic_observational(
     *,
     generator: torch.Generator | None = None,
 ) -> Tensor:
-    """Draw observational samples from a labeled synthetic SCM.
+    """Draw observational samples from a synthetic structural causal model.
 
     Parameters
     ----------
     scm : SyntheticSCM
-        Labeled synthetic fixture.
+        Synthetic structural causal model.
     n_samples : int
         Number of independent draws.
     generator : torch.Generator or None, optional
-        CPU generator. Default seeds from ``scm.seed``.
+        CPU generator. ``None`` creates one seeded with ``scm.seed``.
 
     Returns
     -------
     Tensor
         Table with shape ``(n_samples, N)``.
+
+    Raises
+    ------
+    ValueError
+        If ``n_samples`` is below 1.
     """
     rng = torch.Generator()
     if generator is None:
@@ -457,25 +466,30 @@ def sample_synthetic_intervention(
     n_samples: int,
     generator: torch.Generator | None = None,
 ) -> Tensor:
-    """Draw samples from ``do(X_source = value)`` on a synthetic SCM.
+    """Draw samples from a synthetic model under ``do(X_source = value)``.
 
     Parameters
     ----------
     scm : SyntheticSCM
-        Labeled synthetic fixture.
+        Synthetic structural causal model.
     source : int
-        Intervened node. Its structural equation is replaced.
+        Node to intervene on. Its equation is replaced by ``value``.
     value : float
         Assigned value.
     n_samples : int
         Number of independent draws.
     generator : torch.Generator or None, optional
-        CPU generator. Default seeds from ``scm.seed + 1 + source``.
+        CPU generator. ``None`` creates one seeded with ``scm.seed + 1 + source``.
 
     Returns
     -------
     Tensor
         Table with shape ``(n_samples, N)``.
+
+    Raises
+    ------
+    ValueError
+        If ``n_samples`` is below 1 or ``source`` is not a node of ``scm``.
     """
     rng = torch.Generator()
     if generator is None:
@@ -500,35 +514,34 @@ def recover_synthetic_interventional_edges(
     threshold: float = DEFAULT_ATE_THRESHOLD,
     seed: int | None = None,
 ) -> SyntheticInterventionReport:
-    """Recover directed edges from paired do-interventions on a toy SCM.
+    """Recover the edges of a synthetic model by intervening on each node.
 
-    For each source ``i`` the helper compares mean node features under
-    ``do(X_i = intervention_high)`` and ``do(X_i = intervention_low)``.
-    This is a labeled synthetic protocol, not
-    :func:`~koopman_graph.analysis.granger_latent_influence`.
+    For each source ``i`` the function compares the node means under ``do(X_i =
+    intervention_high)`` and ``do(X_i = intervention_low)``. A node whose mean shifts by
+    more than ``threshold`` is a direct or indirect effect of ``i``.
 
     Parameters
     ----------
     scm : SyntheticSCM
-        Labeled synthetic fixture.
+        Synthetic structural causal model.
     n_samples : int, optional
-        Independent draws per do-value.
+        Independent samples per intervention value. Default is ``512``.
     intervention_low, intervention_high : float, optional
-        Pair of do-values. They must differ.
+        The two intervention values, ``-1.0`` and ``1.0`` by default. They must differ.
     threshold : float, optional
-        Absolute mean-shift cutoff that marks a recovered edge.
+        Smallest absolute mean shift that counts as an edge. Default is ``0.25``.
     seed : int or None, optional
-        Base seed for the paired interventions. Default is ``scm.seed``.
+        Base seed for the interventions. Default is ``scm.seed``.
 
     Returns
     -------
     SyntheticInterventionReport
-        Absolute mean-shift scores and the recovered edge set.
+        Mean-shift scores and the recovered edges.
 
     Raises
     ------
     ValueError
-        If the do-values coincide or ``threshold`` is not positive.
+        If the two intervention values coincide or ``threshold`` is not positive.
     """
     if abs(float(intervention_high) - float(intervention_low)) <= 1e-12:
         msg = "intervention_high and intervention_low must differ"

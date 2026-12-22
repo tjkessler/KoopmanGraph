@@ -1,27 +1,18 @@
-"""Residual-tube tightening for additive discrete Koopman-MPC.
+"""Model predictive control with a margin for model error.
 
-:class:`TubeKoopmanMPC` shrinks nominal output boxes by conformal
-quantiles or ensemble residual radii, then solves the same condensed
-QP as :class:`~koopman_graph.mpc.KoopmanMPC`. Closed-loop
-:meth:`~TubeKoopmanMPC.evaluate` reports constraint-violation rate,
-feasibility rate, and quadratic stage cost against the **nominal**
-boxes.
+:class:`~koopman_graph.mpc.TubeKoopmanMPC` shrinks the output limits by the expected
+prediction error at each step and then plans as :class:`~koopman_graph.mpc.KoopmanMPC`
+does. The error comes from conformal intervals, from the spread of an ensemble, or from
+numbers you supply. The idea follows tube-based control (Zhang, Pan, Scattolini, Yu, and
+Xu, *Automatica* 137:110114, 2022, doi:10.1016/j.automatica.2021.110114,
+``Zhang2022TubeMPC``), which adds a nonlinear feedback law to prove robustness. That
+feedback law is not included here.
 
-This is a residual-tube helper after Zhang, Pan, Scattolini, Yu, and
-Xu, *Automatica* 137:110114 (2022), doi:10.1016/j.automatica.2021.110114
-(``Zhang2022TubeMPC``). Local decoder linearization remains. The report
-is not a recursive-feasibility or Lyapunov closed-loop certificate, and
-the helper is not a chance-constraint solver. Zhang et al. prove
-closed-loop robustness for an r-KMPC scheme with an offline nonlinear
-ancillary law; this MVP does not implement that ancillary controller
-or those proofs.
-
-Additive discrete per-node operators only. Bilinear, networked, and
-continuous plants are refused. Named chance-constraint language
-requires :class:`~koopman_graph.uq.JointCoverageSpec` with the shipped
-``per_node_marginal`` / ``block="none"`` pair.
-
-This module must not import :mod:`koopman_graph.identification`.
+The smaller limits can make a plan impossible, and a possible plan at one step does not
+ensure one at the next (no recursive feasibility). When that happens in a simulation,
+the controller uses, in this order, a plan that violates the smaller limits as little as
+possible, the previous plan shifted by one step, or a zero input within its limits. The
+``feasibility_rate`` in the report says how often none of these was needed.
 """
 
 from __future__ import annotations
@@ -35,19 +26,17 @@ from numpy.typing import NDArray
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph._evaluation import evaluation_mode
 from koopman_graph.model import GraphKoopmanModel
 from koopman_graph.mpc.controller import (
     KoopmanMPC,
     ReferenceLike,
     _as_numpy,
     _conformal_stage_margins,
-    _decoder_jacobian,
-    _mean_latent,
     _resolve_reference,
     _validate_constraint_tightening,
     _validate_mpc_model,
 )
-from koopman_graph.mpc.qp import assemble_condensed_mpc, solve_dense_qp
 from koopman_graph.uq.common import PredictionInterval, snapshot_with_features
 from koopman_graph.uq.coverage import JointCoverageSpec, require_shipped_coverage
 
@@ -61,27 +50,25 @@ __all__ = [
 
 
 def ensemble_residual_radii(interval: PredictionInterval) -> Tensor:
-    """Pool per-step ensemble half-widths from a prediction interval.
+    """Convert a prediction interval to one margin per step.
 
     Parameters
     ----------
     interval : PredictionInterval
-        Homogeneous mean / lower / upper bands. Each step uses
-        ``(upper - lower) / 2``; the scalar radius is the maximum over
-        nodes and features (same Minkowski radius as an aggregate
-        conformal quantile).
+        Interval from an ensemble or another method. The margin of a step is the largest
+        value of ``(upper - lower) / 2`` over nodes and features.
 
     Returns
     -------
     Tensor
-        Non-negative radii with shape ``(H,)`` for ``H`` forecast steps.
+        Margins with shape ``(H,)`` for ``H`` forecast steps.
 
     Raises
     ------
     TypeError
-        If a band lacks homogeneous ``x`` node features.
+        If the snapshots have no ``x`` or several node types.
     ValueError
-        If the interval is empty or a half-width is negative.
+        If the interval has no steps or an upper bound is below the lower one.
     """
     if len(interval.lower) < 1 or len(interval.upper) < 1:
         msg = "PredictionInterval must contain at least one forecast step"
@@ -115,26 +102,25 @@ def _horizon_radii(
     *,
     horizon: int,
 ) -> NDArray[np.float64]:
-    """Coerce ensemble radii to a length-``H`` non-negative vector.
+    """Convert given margins to one non-negative number per step.
 
     Parameters
     ----------
     residual_source : Tensor or ndarray
-        Scalar, ``(H,)``, or ``(H, F)`` half-widths. A trailing feature
-        axis is reduced by a max so the tube is a scalar Minkowski
-        radius per stage.
+        Scalar, ``(H,)``, or ``(H, F)`` margins. The largest value over features is
+        used.
     horizon : int
-        MPC horizon ``H``.
+        Horizon ``H``.
 
     Returns
     -------
     ndarray
-        Radii with shape ``(H,)``.
+        Margins with shape ``(H,)``.
 
     Raises
     ------
     ValueError
-        If the shape is too short, has the wrong rank, or is negative.
+        If there are too few steps, too many dimensions, or a negative value.
     """
     arr = np.asarray(residual_source, dtype=np.float64)
     if arr.ndim == 0:
@@ -172,20 +158,19 @@ def _stage_margins_from_radii(
     *,
     horizon: int,
 ) -> NDArray[np.float64]:
-    """Map per-horizon radii to MPC stages ``h = 0..H``.
+    """Add a zero margin for the current state.
 
     Parameters
     ----------
     radii : ndarray
-        Non-negative half-widths with shape ``(H,)``.
+        Margins with shape ``(H,)``.
     horizon : int
-        MPC horizon ``H``.
+        Horizon ``H``.
 
     Returns
     -------
     ndarray
-        Margins with shape ``(H + 1,)``. Stage ``0`` is ``0``; stages
-        ``1..H`` use ``radii[h - 1]``.
+        Margins with shape ``(H + 1,)``, zero at stage 0.
     """
     vec = np.asarray(radii, dtype=np.float64).reshape(-1)
     margins = np.zeros(horizon + 1, dtype=np.float64)
@@ -201,32 +186,30 @@ def _resolve_stage_margins(
     y_min: NDArray[np.float64],
     y_max: NDArray[np.float64],
 ) -> NDArray[np.float64]:
-    """Build per-stage output margins from conformal or ensemble residuals.
+    """Return the margin of each stage from any supported source.
 
     Parameters
     ----------
     residual_source : ConformalKoopmanUQ or PredictionInterval or array
-        Calibrated conformal wrapper on ``model``, a homogeneous
-        prediction interval, or explicit radii.
+        Intervals calibrated on ``model``, a prediction interval, or explicit margins.
     model : GraphKoopmanModel
-        Plant model passed to :class:`TubeKoopmanMPC`.
+        Model of the controller.
     horizon : int
-        MPC horizon ``H``.
+        Horizon ``H``.
     y_min, y_max : ndarray
-        Nominal output boxes (required so margins have something to
-        shrink).
+        Output limits.
 
     Returns
     -------
     ndarray
-        Non-negative margins with shape ``(H + 1,)``.
+        Margins with shape ``(H + 1,)``, non-negative.
 
     Raises
     ------
     TypeError
-        If ``residual_source`` is not a supported residual object.
+        If ``residual_source`` is of another type.
     """
-    # Import at call time so mpc ↔ conformal stays a soft peer link.
+    # Imported here so that loading mpc does not load uq.
     from koopman_graph.uq import ConformalKoopmanUQ
 
     if isinstance(residual_source, ConformalKoopmanUQ):
@@ -258,29 +241,28 @@ def _resolve_stage_margins(
     raise TypeError(msg)
 
 
-def _mean_decoded_numpy(model: GraphKoopmanModel, graph: Data) -> NDArray[np.float64]:
-    """Decode a snapshot and reduce node features to a mean output.
+def _node_outputs(graph: Data) -> NDArray[np.float64]:
+    """Return the node features of a snapshot as an array.
 
     Parameters
     ----------
-    model : GraphKoopmanModel
-        Fitted model whose decoder maps latents to features.
     graph : Data
-        Current snapshot.
+        Snapshot returned by the plant.
 
     Returns
     -------
     ndarray
-        Mean decoded features with shape ``(F,)``.
+        Features with shape ``(N, F)``.
+
+    Raises
+    ------
+    ValueError
+        If the snapshot has no node features.
     """
-    with torch.no_grad():
-        z = model.encode(graph)
-        decoded = model.decoder(
-            z,
-            graph.edge_index,
-            getattr(graph, "edge_weight", None),
-        )
-        return decoded.mean(dim=0).detach().cpu().numpy().astype(np.float64)
+    if graph.x is None:
+        msg = "the plant must return snapshots with node features x"
+        raise ValueError(msg)
+    return graph.x.detach().cpu().numpy().astype(np.float64)
 
 
 def _outside_nominal_box(
@@ -290,23 +272,23 @@ def _outside_nominal_box(
     *,
     atol: float = 1e-6,
 ) -> bool:
-    """Return whether any coordinate leaves the nominal output box.
+    """Return whether an output lies outside its limits.
 
     Parameters
     ----------
     y : ndarray
-        Mean decoded output with shape ``(F,)``.
+        Outputs with shape ``(F,)`` or ``(N, F)``.
     y_min, y_max : ndarray
-        Nominal box bounds with shape ``(F,)``.
+        Output limits with shape ``(F,)``.
     atol : float, optional
-        Absolute slack for floating-point comparisons.
+        Tolerance for rounding. Default is ``1e-6``.
 
     Returns
     -------
     bool
-        ``True`` when any coordinate is outside ``[y_min, y_max]``.
+        ``True`` when any value is outside ``[y_min, y_max]``.
     """
-    vec = np.asarray(y, dtype=np.float64).reshape(-1)
+    vec = np.asarray(y, dtype=np.float64)
     lo = np.asarray(y_min, dtype=np.float64).reshape(-1)
     hi = np.asarray(y_max, dtype=np.float64).reshape(-1)
     return bool(np.any(vec < lo - atol) or np.any(vec > hi + atol))
@@ -319,23 +301,23 @@ def _quadratic_stage_cost(
     q_cost: NDArray[np.floating],
     r_cost: NDArray[np.floating],
 ) -> float:
-    """Scalar tracking-plus-input cost for one applied stage.
+    """Compute the cost of one step from output error and input.
 
     Parameters
     ----------
     y : ndarray
-        Mean decoded output with shape ``(F,)``.
+        Node-averaged output with shape ``(F,)``.
     reference : ndarray
-        One-step output target with shape ``(F,)``.
+        Target output with shape ``(F,)``.
     u : ndarray
-        Applied control with shape ``(C,)``.
+        Applied input with shape ``(C,)``.
     q_cost, r_cost : ndarray
-        PSD output and input weights.
+        Output and input cost matrices.
 
     Returns
     -------
     float
-        ``(y - r)^T Q (y - r) + u^T R u``.
+        ``(y - r)ᵀ Q (y - r) + uᵀ R u``.
     """
     err = np.asarray(y, dtype=np.float64).reshape(-1) - np.asarray(
         reference, dtype=np.float64
@@ -347,17 +329,17 @@ def _quadratic_stage_cost(
 
 
 def _fallback_control(controller: KoopmanMPC) -> Tensor:
-    """Zero input clipped to the declared control box.
+    """Return a zero input, moved into the input limits if necessary.
 
     Parameters
     ----------
     controller : KoopmanMPC
-        Inner additive plant used for bound shapes.
+        Controller with the limits.
 
     Returns
     -------
     Tensor
-        Control with shape ``(control_dim,)``.
+        Input with shape ``(control_dim,)``.
     """
     control_dim = controller._operator.control_dim
     first = np.zeros(control_dim, dtype=np.float64)
@@ -373,62 +355,62 @@ def _default_model_plant(
     graph: Data,
     control: Tensor,
 ) -> Data:
-    """Advance the fitted discrete plant by one controlled step.
+    """Advance the fitted model by one step with a given input.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Discrete controlled model.
+        Fitted model with control input.
     graph : Data
         Current snapshot.
     control : Tensor
-        Global control with shape ``(control_dim,)``.
+        Input with shape ``(control_dim,)``.
 
     Returns
     -------
     Data
-        Decoded snapshot after ``koopman.advance``.
+        Decoded next snapshot.
     """
-    with torch.no_grad():
+    with evaluation_mode(model), torch.no_grad():
         z = model.encode(graph)
+        edges, weights = model.resolve_pairwise_topology(graph)
         z_next = model.koopman.advance(
-            z,
-            control=control,
-            edge_index=graph.edge_index,
-            edge_weight=getattr(graph, "edge_weight", None),
+            z, control=control, edge_index=edges, edge_weight=weights
         )
-        decoded = model.decoder(
-            z_next,
-            graph.edge_index,
-            getattr(graph, "edge_weight", None),
-        )
+        decoded = model.decoder(z_next, edges, weights)
     return snapshot_with_features(graph, decoded)
 
 
 @dataclass(frozen=True)
 class TubeMPCReport:
-    """Closed-loop residual-tube evaluation against nominal boxes.
+    """Limits kept and cost paid in a simulated run.
+
+    All limits are the ones you asked for, not the smaller ones used for planning.
 
     Attributes
     ----------
     violation_rate : float
-        Fraction of steps whose mean decoded output leaves the
-        **nominal** ``y_min`` / ``y_max`` box (any coordinate). This is
-        a constraint-violation rate, not tracking MSE.
+        Fraction of steps at which the node-averaged output of the plant was outside
+        ``y_min`` or ``y_max`` for any feature.
     feasibility_rate : float
-        Fraction of steps whose tightened QP returned a solution.
+        Fraction of steps at which a plan within the smaller limits existed. The other
+        steps used a fallback input.
     cost : float
-        Mean quadratic stage cost on feasible steps. ``nan`` when no
-        step was feasible.
+        Mean of ``(y - r)ᵀ Q (y - r) + uᵀ R u`` over the steps with such a plan, ``nan``
+        without any.
     n_steps : int
-        Closed-loop length.
+        Number of simulated steps.
     n_feasible : int
-        Number of successful QP solves.
+        Number of steps with a plan within the smaller limits.
     n_violations : int
-        Number of nominal-box violations.
+        Number of steps outside the limits.
     coverage : JointCoverageSpec
-        Named estimand attached to the residual source. Shipped MVP is
-        ``per_node_marginal`` / ``block="none"``.
+        What the margins are meant to cover. See
+        :class:`~koopman_graph.uq.JointCoverageSpec`.
+    node_violation_rate : float or None
+        Fraction of steps at which at least one node was outside the limits. The
+        controller limits only the node average, so this can be large while
+        ``violation_rate`` is zero.
     """
 
     violation_rate: float
@@ -438,14 +420,15 @@ class TubeMPCReport:
     n_feasible: int
     n_violations: int
     coverage: JointCoverageSpec
+    node_violation_rate: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate rate / count consistency.
+        """Check that counts and rates agree.
 
         Raises
         ------
         ValueError
-            If counts or rates are inconsistent.
+            If they do not.
         """
         if self.n_steps < 1:
             msg = f"n_steps must be >= 1, got {self.n_steps}"
@@ -469,41 +452,36 @@ class TubeMPCReport:
 
 
 class TubeKoopmanMPC:
-    """Tube-tightened additive discrete Koopman-MPC.
+    """Track a reference and leave a margin for model error.
 
-    Residual radii come from a calibrated
-    :class:`~koopman_graph.uq.ConformalKoopmanUQ`, a homogeneous
-    :class:`~koopman_graph.uq.PredictionInterval`, or an explicit
-    ``(H,)`` / ``(H, F)`` tensor. The inner QP uses the eroded boxes;
-    :meth:`evaluate` scores the **nominal** boxes.
-
-    This is not Zhang et al. r-KMPC (offline nonlinear feedback plus a
-    closed-loop robustness proof; ``Zhang2022TubeMPC``). Local
-    linearization honesty is unchanged. Simultaneous / event coverage
-    targets raise.
+    Plans with output limits that are shrunk by the expected prediction error at each
+    step, so the real system violates the original limits less often than with
+    :class:`~koopman_graph.mpc.KoopmanMPC`. Use :meth:`evaluate` to measure how often.
+    No bound on the violations of a closed loop is proven.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Fitted model with a discrete per-node additive
-        ``KoopmanOperator``.
+        Fitted model with a per-node operator in discrete time and additive control.
     horizon : int
-        Prediction horizon ``H >= 1``.
+        Number of steps to plan, ``H >= 1``.
     Q, R : Tensor or ndarray
-        PSD stage output and input cost matrices.
+        Output and input cost matrices, symmetric positive semidefinite.
     residual_source : ConformalKoopmanUQ or PredictionInterval or array
-        Calibrated conformal wrapper, ensemble interval, or explicit
-        non-negative residual radii.
+        Source of the margins: a calibrated
+        :class:`~koopman_graph.uq.ConformalKoopmanUQ` of the same model, a
+        :class:`~koopman_graph.uq.PredictionInterval` over the horizon, or non-negative
+        numbers with shape ``(H,)`` or ``(H, F)``. Of ``(H, F)`` the largest value per
+        step is used for all features.
     y_min, y_max : Tensor or ndarray
-        Nominal output boxes. Both are required so violations have a
-        declared set and the tube has a set to erode.
+        Output limits with shape ``(F,)``. Both are required.
     Qf : Tensor or ndarray or None, optional
-        Terminal output cost (defaults to ``Q``).
+        Output cost at the last step. ``None`` (default) uses ``Q``.
     u_min, u_max : Tensor or ndarray or None, optional
-        Box bounds on each control ``u_h``.
+        Limits of each input.
     coverage : JointCoverageSpec or None, optional
-        Named chance-constraint estimand. Default is
-        ``per_node_marginal`` / ``block="none"``. Other targets raise.
+        What the margins are meant to cover. Only the default, per-node coverage without
+        dependence, is supported.
 
     References
     ----------
@@ -511,8 +489,7 @@ class TubeKoopmanMPC:
     Robust tube-based model predictive control with Koopman operators.
     *Automatica*, 137, 110114.
     https://doi.org/10.1016/j.automatica.2021.110114
-    (``Zhang2022TubeMPC``; lineage for residual tubes — not a
-    certificate that this helper inherits their closed-loop proofs.)
+    (``Zhang2022TubeMPC``)
     """
 
     def __init__(
@@ -530,13 +507,20 @@ class TubeKoopmanMPC:
         u_max: Tensor | NDArray[np.floating] | None = None,
         coverage: JointCoverageSpec | None = None,
     ) -> None:
-        """Initialize residual-tube MPC from an additive discrete plant.
+        """Check the model and compute the margins.
 
         Parameters
         ----------
-        model, horizon, Q, R, residual_source, y_min, y_max, Qf, u_min,
+        model, horizon, Q, R, residual_source, y_min, y_max, Qf, u_min
+            See the class description.
         u_max, coverage
-            See the class docstring.
+            See the class description.
+
+        Raises
+        ------
+        ValueError
+            If the model does not use additive control, or if ``y_min`` or ``y_max`` is
+            missing.
         """
         operator = _validate_mpc_model(model)
         if operator.control_mode != "additive":
@@ -573,7 +557,7 @@ class TubeKoopmanMPC:
 
     @property
     def model(self) -> GraphKoopmanModel:
-        """Fitted plant composed by the inner additive controller.
+        """Model used for planning.
 
         Returns
         -------
@@ -584,12 +568,12 @@ class TubeKoopmanMPC:
 
     @property
     def horizon(self) -> int:
-        """Prediction horizon ``H``.
+        """Number of steps to plan, ``H``.
 
         Returns
         -------
         int
-            Horizon used by the inner QP.
+            The horizon.
         """
         return self._controller.horizon
 
@@ -598,66 +582,74 @@ class TubeKoopmanMPC:
         current_graph: Data,
         reference: ReferenceLike,
     ) -> Tensor:
-        """Compute the first receding-horizon control on the tightened boxes.
+        """Plan within the smaller limits and return the first input.
 
         Parameters
         ----------
         current_graph : Data
-            Current snapshot (features + topology).
+            Current snapshot with features and edges.
         reference : Tensor or sequence
-            Constant ``(F,)`` reference or trajectory ``(H+1, F)``.
+            Target output with shape ``(F,)``, or one target per stage with shape ``(H +
+            1, F)``.
 
         Returns
         -------
         Tensor
-            Control action with shape ``(control_dim,)``.
+            Input with shape ``(control_dim,)``.
 
         Raises
         ------
         ImportError
-            If OSQP (``[mpc]``) is not installed.
+            If OSQP is not installed.
         RuntimeError
-            If the tightened QP is infeasible.
+            If no plan satisfies the smaller limits.
+        """
+        plan = self._controller._solve_plan(
+            current_graph, reference, stage_margins=self._stage_margins
+        )
+        return torch.tensor(plan[0], dtype=torch.float32)
+
+    def _plan_step(
+        self,
+        current: Data,
+        reference: ReferenceLike,
+        previous: NDArray[np.float64] | None,
+    ) -> tuple[NDArray[np.float64], bool]:
+        """Plan one simulated step, with fallbacks.
+
+        Parameters
+        ----------
+        current : Data
+            Current snapshot.
+        reference : Tensor or sequence
+            Target output.
+        previous : ndarray or None
+            Plan of the previous step.
+
+        Returns
+        -------
+        tuple
+            Inputs with shape ``(H, control_dim)``, and whether a plan within the
+            smaller limits existed.
         """
         controller = self._controller
-        with torch.no_grad():
-            z = controller.model.encode(current_graph)
-            mean_z = _mean_latent(z)
-            edges = current_graph.edge_index
-            weights = getattr(current_graph, "edge_weight", None)
-            c_mat = _decoder_jacobian(
-                controller.model,
-                mean_z,
-                num_nodes=z.shape[0],
-                edge_index=edges,
-                edge_weight=weights,
+        margins = self._stage_margins
+        try:
+            plan = controller._solve_plan(current, reference, stage_margins=margins)
+        except RuntimeError:
+            pass
+        else:
+            return plan, True
+        try:
+            plan = controller._solve_plan(
+                current, reference, stage_margins=margins, soften=True
             )
-        a_mat, b_mat = controller._plant_matrices()
-        refs = _resolve_reference(
-            reference, horizon=controller.horizon, out_dim=c_mat.shape[0]
-        )
-        p_mat, q_vec, a_ineq, l_vec, u_vec = assemble_condensed_mpc(
-            a_mat=a_mat,
-            b_mat=b_mat,
-            c_mat=c_mat,
-            x0=mean_z.detach().cpu().numpy().astype(np.float64),
-            references=refs,
-            q_cost=controller.Q,
-            r_cost=controller.R,
-            qf_cost=controller.Qf,
-            u_min=controller.u_min,
-            u_max=controller.u_max,
-            y_min=controller.y_min,
-            y_max=controller.y_max,
-            stage_margins=self._stage_margins,
-        )
-        u_star = solve_dense_qp(p_mat, q_vec, a_ineq, l_vec, u_vec)
-        first = u_star[: controller._operator.control_dim].copy()
-        if controller.u_min is not None:
-            first = np.maximum(first, controller.u_min)
-        if controller.u_max is not None:
-            first = np.minimum(first, controller.u_max)
-        return torch.tensor(first, dtype=torch.float32)
+        except RuntimeError:
+            if previous is not None:
+                return np.vstack([previous[1:], previous[-1:]]), False
+            hold = _as_numpy(_fallback_control(controller))
+            return np.tile(hold, (controller.horizon, 1)), False
+        return plan, False
 
     def rollout(
         self,
@@ -667,33 +659,33 @@ class TubeKoopmanMPC:
         *,
         plant: PlantFn | None = None,
     ) -> list[Data]:
-        """Closed-loop receding-horizon simulation on a discrete plant.
+        """Simulate the controller and return the snapshots.
 
-        Infeasible QP solves apply a clipped-zero fallback control so
-        the episode continues. Prefer :meth:`evaluate` when the
-        constraint-violation rate is the quantity of interest.
+        When no plan exists, a fallback input is applied and the simulation goes on. Use
+        :meth:`evaluate` to count violations.
 
         Parameters
         ----------
         initial_graph : Data
-            Episode origin.
+            Starting snapshot.
         reference : Tensor or sequence
-            Tracking reference (constant or trajectory).
+            Target output as for :meth:`solve`. Targets per stage are the same at every
+            step of the simulation, counted from that step.
         steps : int
-            Number of closed-loop steps.
+            Number of steps to simulate.
         plant : callable or None, optional
-            ``plant(graph, u) -> next_graph``. Default advances the
-            fitted model.
+            Function ``plant(graph, u)`` that returns the next snapshot. ``None``
+            (default) uses the fitted model.
 
         Returns
         -------
         list of Data
-            Decoded snapshots after each applied control.
+            One snapshot after each input.
 
         Raises
         ------
         ValueError
-            If ``steps < 1``.
+            If ``steps`` is below 1.
         """
         report_plant = plant
         snapshots, _report = self._closed_loop(
@@ -712,32 +704,31 @@ class TubeKoopmanMPC:
         *,
         plant: PlantFn | None = None,
     ) -> TubeMPCReport:
-        """Closed-loop violation, feasibility, and cost on nominal boxes.
+        """Simulate the controller and count violations of the original limits.
 
         Parameters
         ----------
         initial_graph : Data
-            Episode origin.
+            Starting snapshot.
         reference : Tensor or sequence
-            Tracking reference (constant or trajectory).
+            Target output as for :meth:`solve`. Targets per stage are the same at every
+            step of the simulation, counted from that step.
         steps : int
-            Number of closed-loop steps.
+            Number of steps to simulate.
         plant : callable or None, optional
-            ``plant(graph, u) -> next_graph``. Default advances the
-            fitted model. Use a mismatched plant when the residual
-            tube is meant to absorb a declared disturbance.
+            Function ``plant(graph, u)`` that returns the next snapshot. ``None``
+            (default) uses the fitted model, which has no model error. Pass a different
+            plant, such as a simulator, to see whether the margins suffice.
 
         Returns
         -------
         TubeMPCReport
-            Constraint-violation rate, feasibility rate, and mean
-            feasible-stage cost. Not tracking MSE alone, and not a
-            recursive-feasibility certificate.
+            Violation rates, fraction of steps with a plan, and mean cost.
 
         Raises
         ------
         ValueError
-            If ``steps < 1``.
+            If ``steps`` is below 1.
         """
         _snapshots, report = self._closed_loop(
             initial_graph,
@@ -755,28 +746,28 @@ class TubeKoopmanMPC:
         *,
         plant: PlantFn | None,
     ) -> tuple[list[Data], TubeMPCReport]:
-        """Run one closed-loop episode and accumulate the tube report.
+        """Simulate the controller and collect snapshots and counts.
 
         Parameters
         ----------
         initial_graph : Data
-            Episode origin.
+            Starting snapshot.
         reference : Tensor or sequence
-            Tracking reference (constant or trajectory).
+            Target output.
         steps : int
-            Number of closed-loop steps.
+            Number of steps to simulate.
         plant : callable or None
-            Optional plant override.
+            Function that returns the next snapshot, or ``None`` for the fitted model.
 
         Returns
         -------
         tuple
-            Decoded snapshots and the :class:`TubeMPCReport`.
+            Snapshots and the :class:`TubeMPCReport`.
 
         Raises
         ------
         ValueError
-            If ``steps < 1``.
+            If ``steps`` is below 1.
         """
         if steps < 1:
             msg = f"steps must be >= 1, got {steps}"
@@ -792,24 +783,24 @@ class TubeKoopmanMPC:
         outputs: list[Data] = []
         n_feasible = 0
         n_violations = 0
+        n_node_violations = 0
         cost_sum = 0.0
+        plan: NDArray[np.float64] | None = None
         for _ in range(steps):
-            try:
-                action = self.solve(current, reference)
-            except RuntimeError:
-                action = _fallback_control(controller)
-                feasible = False
-            else:
-                feasible = True
-                n_feasible += 1
+            plan, feasible = self._plan_step(current, reference, plan)
+            n_feasible += int(feasible)
+            action = torch.tensor(plan[0], dtype=torch.float32)
             if plant is None:
                 current = _default_model_plant(controller.model, current, action)
             else:
                 current = plant(current, action)
             outputs.append(current)
-            y = _mean_decoded_numpy(controller.model, current)
+            nodes = _node_outputs(current)
+            y = nodes.mean(axis=0)
             if _outside_nominal_box(y, controller.y_min, controller.y_max):
                 n_violations += 1
+            if _outside_nominal_box(nodes, controller.y_min, controller.y_max):
+                n_node_violations += 1
             if feasible:
                 cost_sum += _quadratic_stage_cost(
                     y,
@@ -827,5 +818,6 @@ class TubeKoopmanMPC:
             n_feasible=n_feasible,
             n_violations=n_violations,
             coverage=self.coverage,
+            node_violation_rate=n_node_violations / steps,
         )
         return outputs, report

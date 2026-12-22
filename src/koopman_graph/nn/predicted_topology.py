@@ -1,11 +1,10 @@
-"""Opt-in next-step topology heads (link formation / dissolution).
+"""Networks that predict the edges of the next snapshot from the latent state.
 
-Distinct from :class:`~koopman_graph.nn.AdaptiveAdjacency`, which is a
-static Graph WaveNet self-adaptive adjacency. The default graph-state
-path is :class:`SparseCandidateTopologyHead` (at most ``candidate_k``
-destinations per node). :class:`PredictedTopologyHead` remains the
-power-user dense :math:`N\\times N` MLP behind ``dense_mlp``, with an
-:math:`N` ceiling.
+:class:`~koopman_graph.model.GraphKoopmanModel` creates them when ``graph_dynamics`` is
+set. :class:`~koopman_graph.nn.SparseCandidateTopologyHead` scores a few candidate edges
+per node and suits most graphs. :class:`~koopman_graph.nn.PredictedTopologyHead` scores
+all pairs, for up to 64 nodes. :class:`~koopman_graph.nn.AdaptiveAdjacency` instead
+learns one graph that does not change over time.
 """
 
 from __future__ import annotations
@@ -46,19 +45,19 @@ __all__ = [
 
 
 def _pair_mlp(latent_dim: int, hidden_dim: int) -> nn.Sequential:
-    """Return the shared two-layer pair scorer.
+    """Create the network that scores a pair of nodes.
 
     Parameters
     ----------
     latent_dim : int
-        Node latent width.
+        Number of latent coordinates per node.
     hidden_dim : int
         Hidden width.
 
     Returns
     -------
     nn.Sequential
-        ``(2 d) → hidden → 1`` MLP.
+        Two-layer network from ``2 * latent_dim`` inputs to one score.
     """
     return nn.Sequential(
         nn.Linear(2 * latent_dim, hidden_dim),
@@ -75,34 +74,35 @@ def build_candidate_index(
     generator: torch.Generator | None = None,
     device: torch.device | str | None = None,
 ) -> Tensor:
-    """Build a COO candidate set with at most ``candidate_k`` destinations each.
+    """Choose at most ``candidate_k`` possible targets for the edges of each node.
 
-    Existing ``edge_index`` destinations (excluding self-loops) are kept
-    first, then filled with random other nodes. The helper never
-    materializes an :math:`N\\times N` adjacency.
+    Targets of existing edges come first, up to ``candidate_k``. The rest is filled with
+    random nodes.
 
     Parameters
     ----------
     num_nodes : int
-        Node count :math:`N`.
+        Number of nodes, at least 2.
     candidate_k : int
-        Maximum destinations per source (positive).
+        Number of targets per node.
     edge_index : Tensor or None, optional
-        Optional COO ``(2, E)`` of current edges.
+        Current edges ``(2, E)``.
     generator : torch.Generator or None, optional
-        RNG for fill samples. ``None`` uses the global generator.
+        Generator for the random targets. ``None`` (default) draws the same ones in
+        every call, so forecasts repeat.
     device : torch.device or str or None, optional
-        Output device. Defaults to ``edge_index.device`` when given.
+        Device of the result. Defaults to that of ``edge_index``.
 
     Returns
     -------
     Tensor
-        COO index ``(2, E)`` with ``E <= N * min(k, N-1)``.
+        Candidate edges with shape ``(2, E)``, at most ``candidate_k`` per node.
 
     Raises
     ------
     ValueError
-        If ``num_nodes < 2`` or ``candidate_k < 1``.
+        If ``num_nodes < 2``, ``candidate_k < 1``, or ``edge_index`` does not have shape
+        ``(2, E)``.
     """
     if int(num_nodes) < 2:
         msg = f"num_nodes must be at least 2, got {num_nodes}"
@@ -117,6 +117,8 @@ def build_candidate_index(
         resolved_device = edge_index.device
     else:
         resolved_device = torch.device("cpu")
+    if generator is None:
+        generator = torch.Generator().manual_seed(0)
     cap = min(int(candidate_k), int(num_nodes) - 1)
     src_parts: list[Tensor] = []
     dst_parts: list[Tensor] = []
@@ -138,16 +140,17 @@ def build_candidate_index(
                     bucket.append(dst_i)
     for source in range(int(num_nodes)):
         chosen = list(existing[source])
-        if len(chosen) < cap:
-            banned = {source, *chosen}
-            pool = [node for node in range(int(num_nodes)) if node not in banned]
-            need = cap - len(chosen)
-            if pool:
-                order = torch.randperm(
-                    len(pool), device=resolved_device, generator=generator
-                )
-                for offset in order.tolist()[:need]:
-                    chosen.append(pool[int(offset)])
+        need = cap - len(chosen)
+        if need > 0:
+            banned = sorted({source, *chosen})
+            free = int(num_nodes) - len(banned)
+            order = torch.randperm(free, device=generator.device, generator=generator)
+            for offset in order[:need].tolist():
+                # Turn a position among the free nodes into a node index.
+                node = int(offset)
+                for other in banned:
+                    node += node >= other
+                chosen.append(node)
         if not chosen:
             continue
         src_parts.append(
@@ -161,21 +164,20 @@ def build_candidate_index(
 
 
 class PredictedTopologyHead(nn.Module):
-    """Predict dense pairwise edge logits from node latents.
+    """Score every pair of nodes as a possible edge.
 
-    Power-user ``dense_mlp`` path. Prefer
-    :class:`SparseCandidateTopologyHead` for graph-state closure.
-    Distinct from :class:`~koopman_graph.nn.AdaptiveAdjacency`.
+    Cost grows with the square of the number of nodes, so ``max_nodes`` limits it.
+    Prefer :class:`~koopman_graph.nn.SparseCandidateTopologyHead` for larger graphs.
 
     Parameters
     ----------
     latent_dim : int
-        Node latent width.
+        Number of latent coordinates per node.
     hidden_dim : int, optional
-        MLP hidden width. Default is 32.
+        Hidden width of the scoring network. Default is ``32``.
     max_nodes : int, optional
-        Dense :math:`N\\times N` ceiling. Default
-        :data:`DENSE_TOPOLOGY_MAX_NODES` (64). Keyword-only.
+        Largest number of nodes allowed. Default is
+        :data:`~koopman_graph.nn.DENSE_TOPOLOGY_MAX_NODES` (64).
     """
 
     def __init__(
@@ -185,16 +187,21 @@ class PredictedTopologyHead(nn.Module):
         *,
         max_nodes: int = DENSE_TOPOLOGY_MAX_NODES,
     ) -> None:
-        """Initialize the pairwise MLP.
+        """Create the scoring network.
 
         Parameters
         ----------
         latent_dim : int
-            Node latent width.
+            Number of latent coordinates per node.
         hidden_dim : int, optional
-            MLP hidden width.
+            Hidden width.
         max_nodes : int, optional
-            Dense node-count ceiling.
+            Largest number of nodes allowed.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim`` or ``hidden_dim`` is below 1, or ``max_nodes`` is below 2.
         """
         super().__init__()
         if latent_dim < 1:
@@ -208,22 +215,24 @@ class PredictedTopologyHead(nn.Module):
         self.mlp = _pair_mlp(int(latent_dim), int(hidden_dim))
 
     def pairwise_logits(self, z: Tensor) -> Tensor:
-        """Return dense ``(N, N)`` logits.
+        """Return a score for every pair of nodes.
 
         Parameters
         ----------
         z : Tensor
-            Node latents ``(N, d)``.
+            Latent coordinates ``(N, d)``.
 
         Returns
         -------
         Tensor
-            Dense logits ``(N, N)``.
+            Scores ``(N, N)``. The sigmoid of entry ``(i, j)`` is the probability of an
+            edge from ``i`` to ``j``. The diagonal holds a very negative number, so
+            self-loops have probability zero.
 
         Raises
         ------
         ValueError
-            If ``z`` is not rank-2 or :math:`N` exceeds ``max_nodes``.
+            If ``z`` is not a matrix or has more than ``max_nodes`` rows.
         """
         if z.ndim != 2:
             raise ValueError(f"z must have shape (N, d), got {tuple(z.shape)}")
@@ -241,7 +250,7 @@ class PredictedTopologyHead(nn.Module):
         pairs = torch.cat([left, right], dim=-1)
         logits = self.mlp(pairs).squeeze(-1)
         logits = logits.clone()
-        logits.fill_diagonal_(-1e9)
+        logits.fill_diagonal_(torch.finfo(logits.dtype).min)
         return logits
 
     def edge_index(
@@ -251,21 +260,24 @@ class PredictedTopologyHead(nn.Module):
         threshold: float = 0.0,
         top_k: int | None = None,
     ) -> Tensor:
-        """Threshold or top-k the logits into a COO ``edge_index``.
+        """Return the edges with the highest scores.
 
         Parameters
         ----------
         z : Tensor
-            Node latents.
+            Latent coordinates ``(N, d)``.
         threshold : float, optional
-            Logit threshold when ``top_k`` is None.
+            Edges with a score above this are kept, if ``top_k`` is ``None``. Default is
+            ``0.0``, a probability of one half.
         top_k : int or None, optional
-            If set, keep this many outgoing edges per node.
+            Number of outgoing edges to keep per node. ``None`` (default) uses
+            ``threshold`` instead.
 
         Returns
         -------
         Tensor
-            COO ``edge_index`` of shape ``(2, E)``.
+            Edges with shape ``(2, E)``. If no score passes the threshold, a ring over
+            all nodes, so that the graph is not empty.
         """
         logits = self.pairwise_logits(z)
         num_nodes = logits.shape[0]
@@ -283,36 +295,36 @@ class PredictedTopologyHead(nn.Module):
         return torch.stack([src, dst], dim=0)
 
     def forward(self, z: Tensor) -> Tensor:
-        """Return pairwise logits.
+        """Return a score for every pair of nodes, the same as :meth:`pairwise_logits`.
 
         Parameters
         ----------
         z : Tensor
-            Node latents.
+            Latent coordinates ``(N, d)``.
 
         Returns
         -------
         Tensor
-            Dense logits.
+            Scores ``(N, N)``.
         """
         return self.pairwise_logits(z)
 
 
 class SparseCandidateTopologyHead(nn.Module):
-    """Score edge logits only on a sparse candidate COO index.
+    """Score a few candidate edges per node.
 
-    Default graph-state topology head. Logits have shape ``(E,)`` with
-    ``E <= N * candidate_k``, not dense ``(N, N)``.
+    The candidates are the current edges and some random ones, so the cost of the scores
+    grows linearly with the number of nodes.
 
     Parameters
     ----------
     latent_dim : int
-        Node latent width.
+        Number of latent coordinates per node.
     hidden_dim : int, optional
-        MLP hidden width. Default is 32.
+        Hidden width of the scoring network. Default is ``32``.
     candidate_k : int, optional
-        Maximum destinations per source when building candidates.
-        Default is 8.
+        Number of candidates per node. Default is ``8``. A node with more outgoing edges
+        than this loses the others when edges are predicted.
     """
 
     def __init__(
@@ -322,16 +334,21 @@ class SparseCandidateTopologyHead(nn.Module):
         *,
         candidate_k: int = DEFAULT_CANDIDATE_K,
     ) -> None:
-        """Initialize the sparse pair scorer.
+        """Create the scoring network.
 
         Parameters
         ----------
         latent_dim : int
-            Node latent width.
+            Number of latent coordinates per node.
         hidden_dim : int, optional
-            MLP hidden width.
+            Hidden width.
         candidate_k : int, optional
-            Candidate cap per source.
+            Number of candidates per node.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim``, ``hidden_dim``, or ``candidate_k`` is below 1.
         """
         super().__init__()
         if latent_dim < 1:
@@ -345,25 +362,25 @@ class SparseCandidateTopologyHead(nn.Module):
         self.mlp = _pair_mlp(int(latent_dim), int(hidden_dim))
 
     def pair_logits(self, z: Tensor, candidate_index: Tensor) -> Tensor:
-        """Return one logit per candidate edge.
+        """Return a score for each candidate edge.
 
         Parameters
         ----------
         z : Tensor
-            Node latents ``(N, d)``.
+            Latent coordinates ``(N, d)``.
         candidate_index : Tensor
-            COO ``(2, E)``.
+            Candidate edges ``(2, E)``.
 
         Returns
         -------
         Tensor
-            Logits ``(E,)``.
+            Scores ``(E,)``. The sigmoid of a score is the probability of an edge.
 
         Raises
         ------
         ValueError
-            If ranks are wrong, ``E`` exceeds ``N (N-1)``, or
-            indices are out of range.
+            If a shape is wrong, there are more than ``N (N-1)`` candidates, or a node
+            index is out of range.
         """
         if z.ndim != 2:
             raise ValueError(f"z must have shape (N, d), got {tuple(z.shape)}")
@@ -399,22 +416,23 @@ class SparseCandidateTopologyHead(nn.Module):
         *,
         threshold: float = 0.0,
     ) -> Tensor:
-        """Keep candidate edges whose logits exceed ``threshold``.
+        """Return the candidate edges with a score above a threshold.
 
         Parameters
         ----------
         z : Tensor
-            Node latents.
+            Latent coordinates ``(N, d)``.
         candidate_index : Tensor
-            COO candidates ``(2, E)``.
+            Candidate edges ``(2, E)``.
         threshold : float, optional
-            Logit threshold. Default ``0.0``.
+            Edges with a score above this are kept. Default is ``0.0``, a probability of
+            one half.
 
         Returns
         -------
         Tensor
-            Filtered COO ``(2, E_keep)``. If none pass, returns a
-            cycle of self-avoiding fallback edges.
+            Edges with shape ``(2, E_keep)``. If no candidate passes, a ring over all
+            nodes, so that the graph is never empty.
         """
         logits = self.pair_logits(z, candidate_index)
         keep = logits > threshold
@@ -425,43 +443,46 @@ class SparseCandidateTopologyHead(nn.Module):
         return candidate_index[:, keep]
 
     def forward(self, z: Tensor, candidate_index: Tensor) -> Tensor:
-        """Return sparse candidate logits.
+        """Return a score for each candidate edge.
 
         Parameters
         ----------
         z : Tensor
-            Node latents.
+            Latent coordinates ``(N, d)``.
         candidate_index : Tensor
-            COO candidates.
+            Candidate edges ``(2, E)``.
 
         Returns
         -------
         Tensor
-            Logits ``(E,)``.
+            Scores ``(E,)``.
         """
         return self.pair_logits(z, candidate_index)
 
 
 class PresenceHead(nn.Module):
-    """Linear per-node presence logit from node latents.
+    """Predict which nodes are present in the next snapshot.
 
-    Used when :class:`~koopman_graph.data.GraphDynamicsConfig` is attached.
-    BCE-with-logits targets the next-step presence mask when the sequence
-    carries masks; otherwise the term is skipped.
+    Trained only if the sequence has presence masks.
 
     Parameters
     ----------
     latent_dim : int
-        Node latent width.
+        Number of latent coordinates per node.
     """
 
     def __init__(self, latent_dim: int) -> None:
-        """Initialize the linear presence scorer.
+        """Create the linear scoring layer.
 
         Parameters
         ----------
         latent_dim : int
-            Node latent width.
+            Number of latent coordinates per node.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim`` is below 1.
         """
         super().__init__()
         if latent_dim < 1:
@@ -470,17 +491,23 @@ class PresenceHead(nn.Module):
         self.linear = nn.Linear(int(latent_dim), 1)
 
     def forward(self, z: Tensor) -> Tensor:
-        """Return one logit per node.
+        """Return a score for each node.
 
         Parameters
         ----------
         z : Tensor
-            Node latents ``(N, d)``.
+            Latent coordinates ``(N, d)``.
 
         Returns
         -------
         Tensor
-            Logits ``(N,)``.
+            Scores ``(N,)``. The sigmoid of a score is the probability that the node is
+            present.
+
+        Raises
+        ------
+        ValueError
+            If ``z`` does not have shape ``(N, latent_dim)``.
         """
         if z.ndim != 2:
             raise ValueError(f"z must have shape (N, d), got {tuple(z.shape)}")
@@ -494,19 +521,24 @@ def _destination_buckets(
     num_nodes: int,
     edge_index: Tensor | None,
 ) -> dict[int, list[int]]:
-    """Collect unique off-diagonal destinations per source.
+    """List the targets of the edges of each node.
 
     Parameters
     ----------
     num_nodes : int
-        Node count :math:`N`.
+        Number of nodes.
     edge_index : Tensor or None
-        Optional COO ``(2, E)``.
+        Edges ``(2, E)``.
 
     Returns
     -------
     dict of int to list of int
-        Destinations keyed by source, without self-loops.
+        Targets per node, without duplicates and self-loops.
+
+    Raises
+    ------
+    ValueError
+        If ``edge_index`` does not have shape ``(2, E)``.
     """
     buckets: dict[int, list[int]] = {index: [] for index in range(int(num_nodes))}
     if edge_index is None:
@@ -533,24 +565,24 @@ def _coo_from_buckets(
     *,
     device: torch.device,
 ) -> Tensor:
-    """Stack per-source destination lists into a COO index.
+    """Turn lists of targets into an edge tensor.
 
     Parameters
     ----------
     buckets : dict of int to list of int
-        Destinations keyed by source.
+        Targets per node.
     device : torch.device
-        Output device.
+        Device of the result.
 
     Returns
     -------
     Tensor
-        COO ``(2, E)``.
+        Edges ``(2, E)``.
 
     Raises
     ------
     ValueError
-        If every bucket is empty.
+        If there are no edges.
     """
     src_parts: list[Tensor] = []
     dst_parts: list[Tensor] = []
@@ -576,35 +608,32 @@ def build_supervision_index(
     generator: torch.Generator | None = None,
     device: torch.device | str | None = None,
 ) -> Tensor:
-    """Build a COO supervision set from current edges union true next edges.
+    """Choose the node pairs on which edge prediction is trained.
 
-    Existing current and true-next destinations (excluding self-loops) are
-    kept first. Random fill then raises each source to ``candidate_k``
-    destinations when the union is smaller. If the union already exceeds
-    ``candidate_k``, the union is kept and fill is skipped so formation
-    positives that fit in the union are not dropped. ``candidate_k`` remains
-    an inference construction cap.
+    All current edges and all edges of the next snapshot are included. Random pairs are
+    added until each node has ``candidate_k`` of them. Unlike in
+    :func:`~koopman_graph.nn.build_candidate_index`, existing edges are never dropped,
+    so a node can have more.
 
     Parameters
     ----------
     num_nodes : int
-        Node count :math:`N`.
+        Number of nodes, at least 2.
     candidate_k : int
-        Inference construction cap per source (positive).
+        Number of pairs per node to reach.
     current_edge_index : Tensor or None
-        COO ``(2, E)`` of the source snapshot.
+        Edges ``(2, E)`` of the current snapshot.
     next_edge_index : Tensor
-        COO ``(2, E')`` of the true next snapshot.
+        Edges ``(2, E')`` of the next snapshot.
     generator : torch.Generator or None, optional
-        RNG for fill samples. ``None`` uses the global generator.
+        Generator for the random pairs. ``None`` uses the global one.
     device : torch.device or str or None, optional
-        Output device. Defaults to ``next_edge_index.device``.
+        Device of the result. Defaults to that of ``next_edge_index``.
 
     Returns
     -------
     Tensor
-        COO index ``(2, E)``. ``E`` may exceed ``N k`` when the union
-        is larger than the inference cap.
+        Node pairs with shape ``(2, E)``.
 
     Raises
     ------
@@ -650,21 +679,26 @@ def candidate_edge_labels(
     true_next_index: Tensor,
     num_nodes: int,
 ) -> Tensor:
-    """Return 0/1 labels for whether each candidate appears in the next graph.
+    """Mark which candidate edges exist in the next snapshot.
 
     Parameters
     ----------
     candidate_index : Tensor
-        COO candidates ``(2, E)``.
+        Candidate edges ``(2, E)``.
     true_next_index : Tensor
-        True next-step COO ``(2, E')``.
+        Edges ``(2, E')`` of the next snapshot.
     num_nodes : int
-        Node count used to hash pairs.
+        Number of nodes.
 
     Returns
     -------
     Tensor
-        Float labels ``(E,)`` in ``{0, 1}``.
+        One value per candidate: 1 if it exists and 0 if not.
+
+    Raises
+    ------
+    ValueError
+        If ``candidate_index`` or ``true_next_index`` does not have shape ``(2, E)``.
     """
     if candidate_index.ndim != 2 or int(candidate_index.shape[0]) != 2:
         msg = (
@@ -694,19 +728,19 @@ def candidate_edge_labels(
 
 
 def dense_offdiag_index(num_nodes: int, *, device: torch.device) -> Tensor:
-    """Return COO of all off-diagonal ordered pairs.
+    """Return all ordered pairs of different nodes.
 
     Parameters
     ----------
     num_nodes : int
-        Node count :math:`N` (at least 2).
+        Number of nodes, at least 2.
     device : torch.device
-        Output device.
+        Device of the result.
 
     Returns
     -------
     Tensor
-        COO ``(2, N(N-1))``.
+        Pairs with shape ``(2, N(N-1))``.
     """
     n_nodes = int(num_nodes)
     mask = ~torch.eye(n_nodes, dtype=torch.bool, device=device)
@@ -719,27 +753,32 @@ def decode_weighted_topology(
     z: Tensor,
     current_edge_index: Tensor | None,
 ) -> tuple[Tensor, Tensor]:
-    """Score :math:`g_\\phi(z)` and return sigmoid weights on a COO index.
+    """Predict edges and their weights from the latent state.
 
-    Sparse heads use :func:`build_candidate_index` from ``current_edge_index``.
-    Dense heads emit all off-diagonal pairs. Weights are ``sigmoid(logits)``
-    so the operator step cannot collapse to an empty graph.
+    The weight of an edge is its predicted probability. No edge is dropped, so the graph
+    cannot become empty.
 
     Parameters
     ----------
     head : PredictedTopologyHead or SparseCandidateTopologyHead
-        Attached topology head.
+        The edge-prediction network.
     z : Tensor
-        Node latents ``(N, d)``.
+        Latent coordinates ``(N, d)``.
     current_edge_index : Tensor or None
-        Current COO used to seed sparse candidates.
+        Current edges, used to choose candidates.
 
     Returns
     -------
     edge_index : Tensor
-        COO ``(2, E)``.
+        Edges ``(2, E)``.
     edge_weight : Tensor
-        Sigmoid scores ``(E,)``.
+        Weights ``(E,)``, between 0 and 1.
+
+    Raises
+    ------
+    TypeError
+        If ``head`` is neither a ``PredictedTopologyHead`` nor a
+        ``SparseCandidateTopologyHead``.
     """
     if isinstance(head, SparseCandidateTopologyHead):
         candidates = build_candidate_index(
@@ -766,17 +805,16 @@ def make_recursive_topology_at(
     head: PredictedTopologyHead | SparseCandidateTopologyHead,
     origin_index: Tensor,
 ) -> Callable[[int, Tensor], tuple[Tensor, Tensor | None]]:
-    """Build ``topology_at(step, latent)`` from :math:`g_\\phi(z_t)`.
+    """Return a function that predicts the edges of each forecast step.
 
-    Each call scores the current latent on candidates seeded by the
-    previously emitted COO (origin edges at step 0).
+    Candidates are chosen from the edges of the previous step.
 
     Parameters
     ----------
     head : PredictedTopologyHead or SparseCandidateTopologyHead
-        Topology head.
+        The edge-prediction network.
     origin_index : Tensor
-        COO of the rollout origin, used as the first candidate seed.
+        Edges ``(2, E)`` at the start of the forecast.
 
     Returns
     -------
@@ -786,19 +824,19 @@ def make_recursive_topology_at(
     current_index = origin_index
 
     def topology_at(step: int, latent: Tensor) -> tuple[Tensor, Tensor | None]:
-        """Return predicted weighted topology for one rollout step.
+        """Predict the edges of one forecast step.
 
         Parameters
         ----------
         step : int
-            Zero-based rollout step (unused; the latent carries state).
+            Step, counted from zero. Not used.
         latent : Tensor
-            Current node latents.
+            Current latent coordinates.
 
         Returns
         -------
-        tuple[Tensor, Tensor or None]
-            Predicted COO and sigmoid weights.
+        tuple of Tensor
+            Edges and weights.
         """
         nonlocal current_index
         del step
@@ -814,18 +852,17 @@ def make_recursive_topology_at(
 
 
 def recursive_training_enabled(model: object) -> bool:
-    """Return whether predicted topology should enter the operator step.
+    """Return whether predicted edges are used in the linear step.
 
     Parameters
     ----------
     model : object
-        Model exposing ``graph_dynamics`` and ``predicted_topology``.
+        Model with ``graph_dynamics`` and ``predicted_topology``.
 
     Returns
     -------
     bool
-        ``True`` when a head is attached and ``recursive_training`` is
-        ``True``.
+        ``True`` if the model predicts edges and has ``recursive_training=True``.
     """
     config = getattr(model, "graph_dynamics", None)
     head = getattr(model, "predicted_topology", None)
@@ -836,26 +873,26 @@ def resolve_topology_policy(
     model: object,
     topology_policy: TopologyPolicy | str = "auto",
 ) -> Literal["recursive", "hold_last"]:
-    """Resolve ``auto`` / ``recursive`` / ``hold_last`` to a concrete policy.
+    """Decide where the edges of future steps come from.
 
     Parameters
     ----------
     model : object
-        Model exposing ``graph_dynamics`` and ``predicted_topology``.
+        Model with ``graph_dynamics`` and ``predicted_topology``.
     topology_policy : {"auto", "recursive", "hold_last"}, optional
-        Requested policy. ``auto`` is recursive when
-        :func:`recursive_training_enabled` is true, else hold-last.
+        Requested source. ``"auto"`` (default) means predicted edges if
+        :func:`recursive_training_enabled`, and otherwise the last known ones.
 
     Returns
     -------
     {"recursive", "hold_last"}
-        Concrete rollout policy.
+        Source to use.
 
     Raises
     ------
     ValueError
-        If ``topology_policy`` is unknown, or ``recursive`` is requested
-        without a topology head.
+        If the value is unknown, or if ``"recursive"`` is requested from a model that
+        does not predict edges.
     """
     if topology_policy not in TOPOLOGY_POLICIES:
         allowed = ", ".join(sorted(TOPOLOGY_POLICIES))
@@ -881,30 +918,34 @@ def resolve_rollout_topology_at(
     future_topologies: Sequence[Data] | None = None,
     topology_policy: TopologyPolicy | str = "auto",
 ) -> Callable[..., tuple[Tensor, Tensor | None]]:
-    """Select hold-last, oracle-future, or recursive predicted topology.
+    """Return a function that gives the edges of each forecast step.
 
-    Oracle ``future_topologies`` always wins. Otherwise the resolved
-    policy chooses :func:`~koopman_graph.graph_utils.hold_last_topology_at`
-    or :func:`make_recursive_topology_at`.
+    Known future edges are used if given. Otherwise ``topology_policy`` decides.
 
     Parameters
     ----------
     model : object
-        Model exposing ``predicted_topology`` / ``graph_dynamics``.
+        Model with ``graph_dynamics`` and ``predicted_topology``.
     origin_index : Tensor
-        Origin COO.
+        Edges at the start of the forecast.
     origin_weight : Tensor or None
-        Origin edge weights (hold-last / oracle only).
+        Their weights. Not used with predicted edges.
     future_topologies : sequence of Data or None, optional
-        Oracle future graphs. When set, hold-last-with-futures is used.
+        Known future edges, one graph per step. The last one is held.
     topology_policy : {"auto", "recursive", "hold_last"}, optional
-        Requested policy. Default ``"auto"``.
+        Requested source. Default is ``"auto"``.
 
     Returns
     -------
     callable
-        ``topology_at`` accepted by
-        :func:`~koopman_graph.graph_utils.autoregressive_latent_rollout`.
+        ``topology_at(step, latent) -> (edge_index, edge_weight)``.
+
+    Raises
+    ------
+    ValueError
+        If predicted edges are requested and the model has no ``predicted_topology``.
+    TypeError
+        If ``predicted_topology`` of the model is not a supported type.
     """
     if future_topologies is not None:
         return hold_last_topology_at(origin_index, origin_weight, future_topologies)

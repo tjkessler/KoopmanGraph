@@ -1,12 +1,9 @@
-"""DCRNN-style diffusion-convolutional recurrent forecaster baseline."""
+"""DCRNN: recurrent forecaster with diffusion convolution."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 import torch
 from torch import Tensor, nn
-from torch_geometric.data import Data
 
 from koopman_graph.baselines.gnn.base import (
     GNNForecasterBaseline,
@@ -14,8 +11,6 @@ from koopman_graph.baselines.gnn.base import (
     random_walk_normalize,
 )
 from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
-from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
-from koopman_graph.graph_utils import snapshot_edge_weight
 
 
 class _DiffusionConv(nn.Module):
@@ -67,6 +62,11 @@ class _DiffusionConv(nn.Module):
         Tensor
             Diffused features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)``.
+
+        Raises
+        ------
+        ValueError
+            If ``x`` is not three-dimensional.
         """
         if x.dim() == 2:
             out = x.new_zeros(x.shape[0], self.weights.shape[-1])
@@ -190,11 +190,10 @@ def _build_diffusion_supports(
 
 
 class DCRNNBaseline(GNNForecasterBaseline):
-    """Lightweight DCRNN-style forecaster (Li et al., ICLR 2018).
+    """DCRNN forecaster: GRU with diffusion convolution (Li et al., ICLR 2018).
 
-    Uses a diffusion-convolutional GRU core over dense random-walk supports.
-    Sized for in-repo benchmarks; not a drop-in replacement for the original
-    DCRNN traffic codebase.
+    A compact version. Random walks along and against the edges replace the matrix
+    products of an ordinary GRU, so edge direction matters. Supports are dense matrices.
 
     :meth:`spectrum` raises :class:`RuntimeError` (no linear Koopman operator).
 
@@ -229,6 +228,11 @@ class DCRNNBaseline(GNNForecasterBaseline):
             Encoder lookback. Default is ``1``.
         time_step : float, optional
             Snapshot interval metadata. Default is ``1.0``.
+
+        Raises
+        ------
+        ValueError
+            If ``diffusion_steps`` is below 1.
         """
         super().__init__(
             in_channels,
@@ -247,81 +251,57 @@ class DCRNNBaseline(GNNForecasterBaseline):
         self._cached_supports: list[Tensor] | None = None
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the DCRNN teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Lookback, claimed evaluation horizon, split ratios, and deviations
-            versus Li et al. / LibCity-style DCRNN scripts.
+            Lookback, horizon, split, metric, and differences from Li et al.
         """
         return self._teaching_protocol(
             name="dcrnn",
             deviations=(
                 "architecture: single DCGRU encoder–decoder cell pair without "
-                "scheduled sampling or multi-step teacher forcing at paper "
-                "horizons (Li et al.)",
+                "scheduled sampling at paper horizons (Li et al.); "
+                "rollout_horizon > 1 unrolls the model on its own forecasts",
                 "architecture: diffusion supports are dense random-walk powers "
                 "on the fitted static graph, not the METR-LA / PEMS-BAY "
                 "precomputed adjacency pipeline",
             ),
         )
 
-    def fit(
+    def _bind_topology(
         self,
-        sequence: GraphSnapshotSequence | Sequence[Data],
-        *,
-        epochs: int = 40,
-        lr: float = 1e-3,
-        batch_size: int | None = None,
-        device: torch.device | str | None = None,
-    ) -> DCRNNBaseline:
-        """Fit with diffusion supports cached for the static training topology.
+        edge_index: Tensor,
+        edge_weight: Tensor | None,
+        num_nodes: int,
+    ) -> None:
+        """Cache the diffusion supports of a static graph.
 
         Parameters
         ----------
-        sequence : GraphSnapshotSequence or sequence of Data
-            Training snapshots with fixed topology.
-        epochs : int, optional
-            Number of Adam epochs. Default is ``40``.
-        lr : float, optional
-            Adam learning rate. Default is ``1e-3``.
-        batch_size : int or None, optional
-            Mini-batch size over sliding windows.
-        device : torch.device, str, or None, optional
-            Training device.
-
-        Returns
-        -------
-        DCRNNBaseline
-            ``self`` for sklearn-style chaining.
+        edge_index : Tensor
+            Graph connectivity.
+        edge_weight : Tensor or None
+            Optional edge weights.
+        num_nodes : int
+            Node count.
         """
-        resolved = resolve_sequence(sequence)
-        train_device = (
-            torch.device(device)
-            if device is not None
-            else next(self.parameters()).device
-        )
-        edge_index = resolved.edge_index.to(train_device)
-        edge_weight = snapshot_edge_weight(resolved[0])
-        if edge_weight is not None:
-            edge_weight = edge_weight.to(train_device)
         self._cached_supports = _build_diffusion_supports(
             edge_index,
             edge_weight,
-            resolved.num_nodes,
+            num_nodes,
             self.diffusion_steps,
         )
-        try:
-            return super().fit(
-                resolved,
-                epochs=epochs,
-                lr=lr,
-                batch_size=batch_size,
-                device=device,
-            )
-        finally:
-            self._cached_supports = None
+
+    def _release_topology(self) -> None:
+        """Drop the cached diffusion supports.
+
+        Notes
+        -----
+        Called after every fit and forecast, so a stale graph is never reused.
+        """
+        self._cached_supports = None
 
     def predict_next(
         self,
@@ -346,6 +326,11 @@ class DCRNNBaseline(GNNForecasterBaseline):
         Tensor
             Next-step features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)`` when ``history`` is batched.
+
+        Raises
+        ------
+        ValueError
+            If ``history`` is not three- or four-dimensional.
         """
         squeeze = history.dim() == 3
         if squeeze:
@@ -370,7 +355,7 @@ class DCRNNBaseline(GNNForecasterBaseline):
         hidden = history.new_zeros(batch, num_nodes, self.hidden_channels)
         for step in range(history.shape[1]):
             hidden = self.encoder(history[:, step], hidden, supports)
-        # One-step decoder from the last observed frame as teacher input.
+        # One decoder step, starting from the last observed frame.
         decoder_input = history[:, -1]
         if self.out_channels != self.in_channels:
             decoder_input = self.readout(

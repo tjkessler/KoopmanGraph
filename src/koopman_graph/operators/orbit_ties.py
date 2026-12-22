@@ -1,15 +1,15 @@
-"""Shared orbit-tied ``K_self`` bank helpers for networked operators.
+"""Separate matrices for groups of equivalent nodes in graph and hypergraph operators.
 
-Also hosts the MVP ``isotypic`` symmetry path: exact-automorphism orbits for
-``K_self`` and (on graph / hypergraph hosts) ``K_nbr`` / ``K_hedge`` ties
-(representation-theoretic ``Aut(G)``, not WL), with the isotypic
-decomposition retained for diagnostics.
+Nodes that a symmetry of the graph maps onto each other form an orbit. With orbit ties,
+nodes in the same orbit share ``K_self`` and ``K_nbr``, and different orbits have their
+own.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
+import torch
 from torch import Tensor, nn
 
 from koopman_graph.graph_utils.representation import (
@@ -43,35 +43,36 @@ def build_orbit_self_bank(
     control_mode: ControlMode,
     bilinear_rank: int | None,
 ) -> nn.ModuleList:
-    """Allocate one self-factor per orbit (control only on orbit 0).
+    """Create one matrix per orbit.
+
+    Only the first one holds the control matrices.
 
     Parameters
     ----------
-
     num_orbits : int
-        See the function signature / summary for ``num_orbits``.
+        Number of orbits.
     latent_dim : int
-        See the function signature / summary for ``latent_dim``.
+        Width of the latent state.
     init_mode : InitMode
-        See the function signature / summary for ``init_mode``.
+        How each matrix starts.
     init_scale : float
-        See the function signature / summary for ``init_scale``.
+        Noise scale for ``"identity_noise"``.
     parameterization : Parameterization
-        See the function signature / summary for ``parameterization``.
+        Parameterization of each matrix.
     max_spectral_radius : float
-        See the function signature / summary for ``max_spectral_radius``.
+        Limit on the spectral radius of each matrix.
     control_dim : int
-        See the function signature / summary for ``control_dim``.
+        Number of control inputs.
     control_mode : ControlMode
-        See the function signature / summary for ``control_mode``.
-    bilinear_rank : int | None
-        See the function signature / summary for ``bilinear_rank``.
+        How controls enter the step.
+    bilinear_rank : int or None
+        Rank of the bilinear matrices, or ``None`` for full matrices.
 
     Returns
     -------
-
     nn.ModuleList
-        See summary line."""
+        One :class:`~koopman_graph.KoopmanOperator` per orbit.
+    """
     modules: list[KoopmanOperator] = []
     for orbit_id in range(num_orbits):
         modules.append(
@@ -90,13 +91,10 @@ def build_orbit_self_bank(
 
 
 class OrbitTiedSelfMixin:
-    """Mixin adding orbit-tied self factors to networked operators.
+    """Adds one self matrix and one neighbor matrix per orbit to a network operator.
 
-    Notes
-    -----
-    Host must define latent/control construction fields used by
-    :meth:`set_orbit_partition`. Graph / hypergraph hosts expose ``_nbr``
-    or ``_hedge`` so neighbor banks can alias the representative module."""
+    Operators with several relations get separate self matrices only.
+    """
 
     latent_dim: int
     init_mode: InitMode
@@ -124,27 +122,26 @@ class OrbitTiedSelfMixin:
         orbit_method: OrbitMethod,
         isotypic_symmetry: bool = False,
     ) -> None:
-        """Store symmetry config; allocate immediately when partition is given.
+        """Store the symmetry options, and create the matrices if a partition is given.
 
         Parameters
         ----------
-        orbit_partition : Sequence[Sequence[int]] | None
-            Explicit orbit partition (wins over auto / isotypic binding).
+        orbit_partition : sequence of sequence of int or None
+            Groups of nodes. Takes precedence over ``auto_orbits``.
         auto_orbits : bool
-            Bind orbits from topology on first use.
-        orbit_method : OrbitMethod
-            Orbit backend for ``auto_orbits``.
+            Find the orbits of the first graph.
+        orbit_method : {"auto", "exact"}
+            How ``auto_orbits`` finds the orbits.
         isotypic_symmetry : bool, optional
-            When ``True``, pending bind uses exact ``Aut(G)`` orbits for
-            ``K_self`` ties and stores
-            :func:`~koopman_graph.graph_utils.compute_isotypic_decomposition`
-            (mutually exclusive with an explicit partition or plain
-            ``auto_orbits``).
+            Use the exact orbits and store the
+            :func:`~koopman_graph.graph_utils.compute_isotypic_decomposition` of the
+            first graph.
 
         Raises
         ------
         ValueError
-            If symmetry flags conflict or ``orbit_method`` is invalid.
+            If the options cannot be combined, ``orbit_method`` is unknown, or the
+            operator has bilinear control.
         """
         if orbit_method not in {"auto", "exact"}:
             msg = f"orbit_method must be 'auto' or 'exact', got {orbit_method!r}"
@@ -161,8 +158,12 @@ class OrbitTiedSelfMixin:
                 "use koopman_symmetry='isotypic' alone"
             )
             raise ValueError(msg)
-        # Explicit partition always wins for binding; auto_orbits may remain
-        # True in checkpoints that recorded a resolved partition from auto.
+        if self.control_mode == "bilinear" and (
+            orbit_partition is not None or auto_orbits or isotypic_symmetry
+        ):
+            msg = "node groups do not support control_mode='bilinear'"
+            raise ValueError(msg)
+        # auto_orbits stays True in checkpoints whose partition was found automatically.
         self.isotypic_symmetry = bool(isotypic_symmetry)
         self.isotypic_decomposition = None
         self.auto_orbits = bool(auto_orbits) or self.isotypic_symmetry
@@ -171,33 +172,51 @@ class OrbitTiedSelfMixin:
         self._orbit_selves = None
         self._orbit_nbrs = None
         self._node_orbit = None
+        self._bound_edges: Tensor | None = None
         if orbit_partition is not None:
             num_nodes = max(max(orbit) for orbit in orbit_partition) + 1
             self.set_orbit_partition(orbit_partition, num_nodes=num_nodes)
 
+    def _bound_over_orbits(self, metric: Tensor) -> Tensor:
+        """Return the largest of a bound and those of the matrices of all orbits.
+
+        Parameters
+        ----------
+        metric : Tensor
+            Largest bound of the other matrices.
+
+        Returns
+        -------
+        Tensor
+            Scalar.
+        """
+        for bank in (self._orbit_selves, self._orbit_nbrs):
+            for module in () if bank is None else bank:
+                metric = torch.maximum(metric, module.bound_metric())
+        return metric
+
     @property
     def uses_orbit_selves(self) -> bool:
-        """Return whether per-orbit ``K_self`` factors are active.
+        """Whether each orbit has its own matrices.
 
         Returns
         -------
         bool
-            See summary line."""
+            ``True`` once a partition is set.
+        """
         return self._orbit_selves is not None
 
     def _bind_representative_neighbor_bank(self, num_orbits: int) -> None:
-        """Allocate per-orbit neighbor factors when the host has ``_nbr`` / ``_hedge``.
+        """Create one neighbor matrix per orbit, starting from the shared one.
 
-        Discrete graph / hypergraph / Hodge operators copy the current
-        shared neighbor state into each orbit slot, then replace
-        ``_nbr`` / ``_hedge`` with the orbit-0 representative so
-        ``parameters()`` does not count a leftover unused module. Hetero
-        relation factors stay globally shared (no ``_nbr`` / ``_hedge``).
+        The first one replaces the shared matrix, so no unused parameter remains.
+        Operators with several relations keep their relation matrices common to all
+        nodes.
 
         Parameters
         ----------
         num_orbits : int
-            Number of orbits in the bound partition.
+            Number of orbits.
         """
         neighbor = getattr(self, "_nbr", None)
         if neighbor is None:
@@ -230,22 +249,26 @@ class OrbitTiedSelfMixin:
         *,
         num_nodes: int,
     ) -> None:
-        """Bind an explicit orbit partition and allocate orbit factor banks.
+        """Give each orbit of a partition its own matrices.
+
+        This creates new parameters, so call it before you build an optimizer. The self
+        and control matrices start from their initial values. The neighbor matrices
+        start as copies of the shared one.
 
         Parameters
         ----------
-
-        partition : Sequence[Sequence[int]]
-            See the function signature / summary for ``partition``.
+        partition : sequence of sequence of int
+            Groups of nodes. Every node must be in exactly one.
         num_nodes : int
-            See the function signature / summary for ``num_nodes``.
+            Number of nodes.
 
-        Returns
-        -------
-
-        None
-            See summary line."""
+        Raises
+        ------
+        ValueError
+            If a group is empty, or a node is missing, repeated, or out of range.
+        """
         validated = validate_orbit_partition(partition, num_nodes)
+        like = next(self.parameters())
         self.orbit_partition = validated
         self._node_orbit = node_orbit_index(validated, num_nodes)
         self._orbit_selves = build_orbit_self_bank(
@@ -259,9 +282,12 @@ class OrbitTiedSelfMixin:
             control_mode=self.control_mode,
             bilinear_rank=self.bilinear_rank,
         )
-        # Representative self factor for control / certificates.
+        # The first orbit also holds the control matrices.
         self._self = self._orbit_selves[0]
         self._bind_representative_neighbor_bank(len(validated))
+        for bank in (self._orbit_selves, self._orbit_nbrs):
+            if bank is not None:
+                bank.to(device=like.device, dtype=like.dtype)
 
     def bind_auto_orbits(
         self,
@@ -270,31 +296,27 @@ class OrbitTiedSelfMixin:
         edge_index: Tensor | None = None,
         hyperedge_index: Tensor | None = None,
     ) -> None:
-        """Compute orbits from topology when ``auto_orbits`` is enabled.
+        """Find the orbits of a graph and give each its own matrices.
+
+        Does nothing if a partition is already set.
 
         Parameters
         ----------
-
         num_nodes : int
-            See the function signature / summary for ``num_nodes``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        hyperedge_index : Tensor | None
-            See the function signature / summary for ``hyperedge_index``.
-
-        Returns
-        -------
-
-        None
-            See summary line.
+            Number of nodes.
+        edge_index : Tensor or None, optional
+            Edge index with shape ``(2, num_edges)``.
+        hyperedge_index : Tensor or None, optional
+            Pairs of node and hyperedge with shape ``(2, nnz)``, used when
+            ``edge_index`` is missing. Nodes in a common hyperedge count as neighbors.
 
         Raises
         ------
-
         RuntimeError
-            Raised when inputs are invalid.
+            If the operator was not built to find orbits.
         ValueError
-            Raised when inputs are invalid."""
+            If no graph is given.
+        """
         if not self.auto_orbits and not self.isotypic_symmetry:
             msg = "bind_auto_orbits requires auto_orbits=True or isotypic_symmetry"
             raise RuntimeError(msg)
@@ -307,8 +329,7 @@ class OrbitTiedSelfMixin:
             assert hyperedge_index is not None
             edge_index = hyperedge_two_section(hyperedge_index, num_nodes)
         if self.isotypic_symmetry:
-            # Exact Aut(G) path: store isotypic projectors, then tie K_self on
-            # the exact automorphism orbits (equivariant diagonal self maps).
+            # Store the isotypic decomposition and tie matrices on the exact orbits.
             self.isotypic_decomposition = compute_isotypic_decomposition(
                 edge_index,
                 num_nodes,
@@ -326,6 +347,7 @@ class OrbitTiedSelfMixin:
                 method=self.orbit_method,
             )
         self.set_orbit_partition(partition, num_nodes=num_nodes)
+        self._bound_edges = edge_index.detach().clone()
 
     def ensure_orbit_binding(
         self,
@@ -334,29 +356,24 @@ class OrbitTiedSelfMixin:
         edge_index: Tensor | None = None,
         hyperedge_index: Tensor | None = None,
     ) -> None:
-        """Bind auto orbits on first use; validate node count when already bound.
+        """Find the orbits on first use, and check later graphs against them.
 
         Parameters
         ----------
-
         num_nodes : int
-            See the function signature / summary for ``num_nodes``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        hyperedge_index : Tensor | None
-            See the function signature / summary for ``hyperedge_index``.
-
-        Returns
-        -------
-
-        None
-            See summary line.
+            Number of nodes of the current graph.
+        edge_index : Tensor or None, optional
+            Edge index with shape ``(2, num_edges)``.
+        hyperedge_index : Tensor or None, optional
+            Pairs of node and hyperedge with shape ``(2, nnz)``, used when
+            ``edge_index`` is missing.
 
         Raises
         ------
-
         ValueError
-            Raised when inputs are invalid."""
+            If the number of nodes changed, or orbits found automatically do not fit the
+            new graph.
+        """
         pending = (self.auto_orbits or self.isotypic_symmetry) and (
             self.orbit_partition is None
         )
@@ -373,85 +390,78 @@ class OrbitTiedSelfMixin:
                 f"{self._node_orbit.numel()} nodes, got num_nodes={num_nodes}"
             )
             raise ValueError(msg)
-        # Same-N topology change must not silently reuse Aut(G) / isotypic state.
+        # Orbits found automatically belong to one graph, so check them when it changes.
+        # A partition given by the caller is kept.
+        if self._bound_edges is None and not self.isotypic_symmetry:
+            return
+        if edge_index is None:
+            if hyperedge_index is None:
+                return
+            edge_index = hyperedge_two_section(hyperedge_index, num_nodes)
+        bound = self._bound_edges
         if (
-            self.isotypic_symmetry
-            and self.orbit_partition is not None
-            and edge_index is not None
+            bound is not None
+            and bound.device == edge_index.device
+            and torch.equal(bound, edge_index)
         ):
-            fresh = node_orbit_partition(
-                edge_index,
-                num_nodes,
-                method="exact",
+            return
+        fresh = node_orbit_partition(edge_index, num_nodes, method=self.orbit_method)
+        if fresh != self.orbit_partition:
+            msg = (
+                "the orbit partition found on another graph does not match the "
+                "current topology; use a fresh model for a graph with other symmetries"
             )
-            if fresh != self.orbit_partition:
-                msg = (
-                    "isotypic orbit partition does not match the current "
-                    "topology; rebind with a fresh model or clear the bound "
-                    "partition before reuse"
-                )
-                raise ValueError(msg)
-        # Same-N topology change must not silently reuse Aut(G) / isotypic state.
-        if (
-            self.isotypic_symmetry
-            and self.orbit_partition is not None
-            and edge_index is not None
-        ):
-            fresh = node_orbit_partition(
-                edge_index,
-                num_nodes,
-                method="exact",
-            )
-            if fresh != self.orbit_partition:
-                msg = (
-                    "isotypic orbit partition does not match the current "
-                    "topology; rebind with a fresh model or clear the bound "
-                    "partition before reuse"
-                )
-                raise ValueError(msg)
+            raise ValueError(msg)
+        self._bound_edges = edge_index.detach().clone()
 
     def orbit_self_matrices(self) -> list[Tensor]:
-        """Return assembled ``K_self`` matrices for each orbit.
+        """Return the self matrix of each orbit.
 
         Returns
         -------
-        list[Tensor]
-            See summary line.
+        list of Tensor
+            Matrices with shape ``(latent_dim, latent_dim)``, in orbit order.
 
         Raises
         ------
         RuntimeError
-            Raised when inputs are invalid."""
+            If no partition is set.
+        """
         if self._orbit_selves is None:
             msg = "orbit self bank is not allocated"
             raise RuntimeError(msg)
         return [module.K for module in self._orbit_selves]
 
     def apply_tied_self(self, z: Tensor) -> Tensor:
-        """Apply shared or orbit-tied self map to latents.
+        """Multiply each node state by the self matrix of its orbit.
 
         Parameters
         ----------
-
         z : Tensor
-            See the function signature / summary for ``z``.
+            Latent states with shape ``(num_nodes, latent_dim)``. Leading batch
+            dimensions are allowed when no partition is set.
 
         Returns
         -------
-
         Tensor
-            See summary line."""
+            ``z @ K_self.T`` for each node, with the shape of ``z``.
+        """
         if self._orbit_selves is None or self._node_orbit is None:
             return z @ self._self.K.T
         return apply_orbit_self(z, self.orbit_self_matrices(), self._node_orbit)
 
     def orbit_nbr_matrices(self) -> list[Tensor]:
-        """Return assembled neighbor-factor matrices for each orbit.
+        """Return the neighbor matrix of each orbit.
 
         Returns
         -------
         list of Tensor
-            Per-orbit ``K_nbr`` (or hyperedge) factors.
+            ``K_nbr``, or the hyperedge matrix, of each orbit.
+
+        Raises
+        ------
+        RuntimeError
+            If the operator has no separate neighbor matrix per orbit.
         """
         if self._orbit_nbrs is None:
             msg = "orbit neighbor bank is not allocated"
@@ -459,17 +469,22 @@ class OrbitTiedSelfMixin:
         return [module.K for module in self._orbit_nbrs]
 
     def apply_tied_neighbor(self, neighbor: Tensor) -> Tensor:
-        """Apply shared or orbit-tied neighbor map after an adjacency matvec.
+        """Multiply each node's neighbor average by the neighbor matrix of its orbit.
 
         Parameters
         ----------
         neighbor : Tensor
-            Mixed neighbor states ``(N, d)``.
+            Neighbor averages ``Â Z`` with shape ``(N, d)``.
 
         Returns
         -------
         Tensor
-            Neighbor contribution after the shared or orbit-tied ``K_nbr``.
+            Coupling term with shape ``(N, d)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the operator has no neighbor matrix.
         """
         if self._orbit_nbrs is None or self._node_orbit is None:
             hedge = getattr(self, "_hedge", None)
@@ -480,20 +495,52 @@ class OrbitTiedSelfMixin:
             return neighbor @ factor.K.T
         return apply_orbit_self(neighbor, self.orbit_nbr_matrices(), self._node_orbit)
 
-    def tied_self_blocks(self, num_nodes: int) -> Tensor | None:
-        """Return ``(N, d, d)`` self blocks when orbit-tied, else ``None``.
-
-        Parameters
-        ----------
-
-        num_nodes : int
-            See the function signature / summary for ``num_nodes``.
+    def neighbor_factor(self) -> Tensor:
+        """Return the neighbor matrix of every node.
 
         Returns
         -------
+        Tensor
+            One matrix with shape ``(d, d)``, or one per node with shape ``(N, d, d)``.
+        """
+        if self._orbit_nbrs is None or self._node_orbit is None:
+            return (getattr(self, "_nbr", None) or self._hedge).K
+        return torch.stack(self.orbit_nbr_matrices())[self._node_orbit]
 
-        Tensor | None
-            See summary line."""
+    def dense_tied_neighbor(self, adjacency: Tensor) -> Tensor:
+        """Assemble the coupling term of the whole network.
+
+        Parameters
+        ----------
+        adjacency : Tensor
+            Normalized adjacency with shape ``(N, N)``. Row ``i`` holds the inputs of
+            node ``i``.
+
+        Returns
+        -------
+        Tensor
+            Matrix with shape ``(N·d, N·d)``.
+        """
+        factor = self.neighbor_factor()
+        if factor.ndim == 2:
+            return torch.kron(adjacency, factor.contiguous())
+        size = adjacency.shape[0] * self.latent_dim
+        blocks = torch.einsum("ij,iab->iajb", adjacency, factor)
+        return blocks.reshape(size, size)
+
+    def tied_self_blocks(self, num_nodes: int) -> Tensor | None:
+        """Return the self matrix of every node, or ``None`` without orbits.
+
+        Parameters
+        ----------
+        num_nodes : int
+            Number of nodes.
+
+        Returns
+        -------
+        Tensor or None
+            Matrices with shape ``(num_nodes, latent_dim, latent_dim)``.
+        """
         if self._orbit_selves is None or self._node_orbit is None:
             return None
         return assemble_orbit_self_blocks(
@@ -503,12 +550,12 @@ class OrbitTiedSelfMixin:
         )
 
     def reset_orbit_selves(self) -> None:
-        """Reset orbit self factors (and control on orbit 0 when present).
+        """Reinitialize the matrices of all orbits.
 
-        Returns
-        -------
-        None
-            See summary line."""
+        Control matrices become zero, and neighbor matrices get the ``"identity"``
+        start. The method ``reset_parameters`` of the operator calls this and then sets
+        the neighbor matrices near zero.
+        """
         if self._orbit_selves is None:
             self._self.reset_parameters()
             if self.control_dim > 0:
@@ -523,12 +570,13 @@ class OrbitTiedSelfMixin:
                 module.reset_parameters()
 
     def symmetry_config(self) -> dict[str, object] | None:
-        """Return a JSON-friendly symmetry config block for checkpoints.
+        """Return the symmetry settings that a checkpoint stores.
 
         Returns
         -------
-        dict[str, object] | None
-            See summary line."""
+        dict or None
+            Options and the partition, or ``None`` without symmetry.
+        """
         if (
             not self.auto_orbits
             and not self.isotypic_symmetry
@@ -553,6 +601,6 @@ class OrbitTiedSelfMixin:
                 )
                 config["group_order"] = self.isotypic_decomposition.group_order
         else:
-            # Additive format-1 label for orbit ties (absent on older saves).
+            # Checkpoints written before this label existed do not have it.
             config["symmetry"] = "orbit"
         return config

@@ -1,23 +1,10 @@
-"""Package-owned latent-rank selection on frozen encodings.
+"""Choose the dimension of a latent space from encoded data.
 
-For each candidate rank :math:`r`, encodings are projected onto the
-leading :math:`r` right singular vectors of the train cloud and scored
-by VAMP-2, a finite-dictionary ResDMD residual, or a
-stability-penalized held-out one-step mean squared error (MSE). This
-selects a numerical dictionary rank. It is **not** Ray Tune / AutoML
-for encoder ``latent_dim``, and it does not train a model per
-candidate.
-
-``criterion="vamp2"`` uses the in-tree topology-blind
-:func:`~koopman_graph.baselines.vamp2.vamp2_score` (Wu and Noé, 2020).
-deeptime (``[msm]``) is an optional cross-check, not a runtime
-requirement. ``criterion="resdmd_elbow"`` is not a certified
-infinite-dimensional residual bound.
-
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`. ``analysis.resdmd`` and ``baselines.vamp2``
-are imported lazily inside the matching criterion branch so loading
-this package does not import :mod:`koopman_graph.model`.
+Encodings are projected onto their leading :math:`r` singular directions, and each
+candidate :math:`r` is scored by VAMP-2 (Wu and Noé, 2020), by its ResDMD residuals, or
+by its held-out one-step error with a penalty for instability. No model is trained. To
+search the ``latent_dim`` of an encoder by training a model for each value, use Ray Tune
+through :mod:`koopman_graph.tuning`.
 
 References
 ----------
@@ -50,12 +37,14 @@ from typing import Literal
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.identification.config import IdentificationConfig
 from koopman_graph.identification.invariance import SINGULAR_VALUE_REL_CUTOFF
 from koopman_graph.identification.protocol import LatentPairs
 from koopman_graph.identification.solvers import identify_operator
 
 __all__ = [
+    "DEFAULT_ELBOW_TOLERANCE",
     "DEFAULT_RANK_RIDGE",
     "DEFAULT_STABILITY_PENALTY",
     "LatentRankCriterion",
@@ -66,6 +55,7 @@ __all__ = [
 
 LatentRankCriterion = Literal["vamp2", "resdmd_elbow", "stability_penalized"]
 
+DEFAULT_ELBOW_TOLERANCE = 1e-2
 DEFAULT_RANK_RIDGE = 1e-4
 DEFAULT_STABILITY_PENALTY = 1.0
 VAMP2_PLATEAU_RELATIVE = 1e-3
@@ -75,30 +65,26 @@ _CRITERIA = frozenset({"vamp2", "resdmd_elbow", "stability_penalized"})
 
 @dataclass(frozen=True)
 class LatentRankReport:
-    """Outcome of :func:`select_latent_rank`.
-
-    ``scores`` align with ``candidates`` (ranks that were scored).
-    ``rejected_alternatives`` lists candidate ranks dropped above the
-    numerical SVD rank. This is not a certificate that encoder
-    ``latent_dim`` should equal ``selected_rank``.
+    """Rank chosen by :func:`~koopman_graph.identification.select_latent_rank`.
 
     Attributes
     ----------
     selected_rank : int
-        Winning candidate.
+        The chosen rank.
     criterion : {"vamp2", "resdmd_elbow", "stability_penalized"}
-        Scoring rule.
+        Rule used to choose it.
     candidates : tuple of int
-        Sorted ranks that were scored.
+        Ranks that were scored, in increasing order.
     scores : tuple of float
-        Criterion values for ``candidates`` (VAMP-2 score, max ResDMD
-        residual, or penalized held-out MSE).
+        Score of each rank in ``candidates``: the VAMP-2 score (higher is better), the
+        largest ResDMD residual, or the penalized held-out error (lower is better).
     rejected_alternatives : tuple of str
-        Candidate ranks discarded as above numerical rank.
+        Ranks that were not scored, because they exceed the numerical rank or leave too
+        few samples to assess a ResDMD residual.
     numerical_rank : int
-        Truncated-SVD rank of the train cloud.
+        Rank of the encodings up to rounding.
     n_samples : int
-        Number of train lag pairs used to form the basis / fit.
+        Number of transitions used to fit, counting nodes separately.
     """
 
     selected_rank: int
@@ -110,12 +96,12 @@ class LatentRankReport:
     n_samples: int
 
     def __post_init__(self) -> None:
-        """Validate ranks, scores, and counts.
+        """Check ranks, scores, and counts.
 
         Raises
         ------
         ValueError
-            If ranks, lengths, or scores are invalid.
+            If a rank, count, or score is invalid.
         """
         if self.criterion not in _CRITERIA:
             msg = (
@@ -160,40 +146,40 @@ class LatentRankReport:
 
 
 def _finite_float(value: float) -> bool:
-    """Return whether ``value`` is a finite Python float.
+    """Return whether a number is finite.
 
     Parameters
     ----------
     value : float
-        Scalar to test.
+        Number to test.
 
     Returns
     -------
     bool
-        ``True`` when ``value`` is finite.
+        ``False`` for infinite values and NaN.
     """
     return value == value and value not in (float("inf"), float("-inf"))
 
 
 def _as_time_major(encodings: Tensor, *, name: str) -> Tensor:
-    """Require time-major encodings with trailing width.
+    """Check that encodings have time first and latent width last.
 
     Parameters
     ----------
     encodings : Tensor
-        ``(T, d)`` or ``(T, N, d)``.
+        Encodings with shape ``(T, d)`` or ``(T, N, d)``.
     name : str
-        Field name for errors.
+        Argument name used in the error message.
 
     Returns
     -------
     Tensor
-        The input tensor if the layout is valid.
+        The same tensor.
 
     Raises
     ------
     ValueError
-        If the layout is not 2-D / 3-D or ``T < 2``.
+        If the shape is different or ``T < 2``.
     """
     if encodings.ndim not in {2, 3}:
         msg = (
@@ -215,24 +201,24 @@ def _as_time_major(encodings: Tensor, *, name: str) -> Tensor:
 
 
 def _lag_pairs(encodings: Tensor) -> tuple[Tensor, Tensor]:
-    """Flatten consecutive snapshots to ``(M, d)`` lag pairs.
+    """Stack all transitions as rows.
 
     Parameters
     ----------
     encodings : Tensor
-        Time-major ``(T, d)`` or ``(T, N, d)``.
+        Encodings with shape ``(T, d)`` or ``(T, N, d)``.
 
     Returns
     -------
     tuple of Tensor
-        Source and target with shape ``((T-1) N, d)``.
+        Rows before and after each step, both with shape ``((T-1) N, d)``.
     """
     width = encodings.shape[-1]
     return encodings[:-1].reshape(-1, width), encodings[1:].reshape(-1, width)
 
 
 def _right_singular_basis(rows: Tensor) -> Tensor:
-    """Leading right singular vectors of the encoding cloud.
+    """Return the leading right singular vectors of a set of encodings.
 
     Parameters
     ----------
@@ -242,12 +228,12 @@ def _right_singular_basis(rows: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        ``Vh`` with shape ``(rank, d)``.
+        Vectors in rows, shape ``(rank, d)``.
 
     Raises
     ------
     ValueError
-        If every singular value is below the relative cutoff.
+        If all singular values are below the cutoff.
     """
     _, singular_values, vh = torch.linalg.svd(rows, full_matrices=False)
     peak = float(singular_values[0].item()) if singular_values.numel() else 0.0
@@ -266,40 +252,40 @@ def _right_singular_basis(rows: Tensor) -> Tensor:
 
 
 def _project(encodings: Tensor, basis: Tensor) -> Tensor:
-    """Project trailing features onto ``basis`` rows.
+    """Project encodings onto a set of directions.
 
     Parameters
     ----------
     encodings : Tensor
-        Time-major encodings with trailing width ``d``.
+        Encodings with last axis ``d``.
     basis : Tensor
-        Right singular vectors with shape ``(r, d)``.
+        Directions in rows, shape ``(r, d)``.
 
     Returns
     -------
     Tensor
-        Encodings with trailing width ``r``.
+        Encodings with last axis ``r``.
     """
     return encodings @ basis.to(dtype=encodings.dtype, device=encodings.device).T
 
 
 def _parse_candidates(candidates: Sequence[int]) -> tuple[int, ...]:
-    """Return unique sorted positive ranks.
+    """Return the distinct candidate ranks in increasing order.
 
     Parameters
     ----------
     candidates : sequence of int
-        Proposed ranks.
+        Ranks to consider.
 
     Returns
     -------
     tuple of int
-        Unique ranks in increasing order.
+        Distinct ranks in increasing order.
 
     Raises
     ------
     ValueError
-        If ``candidates`` is empty or contains a non-positive int.
+        If ``candidates`` is empty or contains anything but positive integers.
     """
     if isinstance(candidates, (str, bytes)) or not isinstance(candidates, Sequence):
         msg = "candidates must be a sequence of positive ints"
@@ -317,24 +303,24 @@ def _parse_candidates(candidates: Sequence[int]) -> tuple[int, ...]:
 
 
 def _spectral_radius(matrix: Tensor) -> float:
-    """Return :math:`\\rho(K)` as a finite float.
+    """Compute the spectral radius of a matrix.
 
     Parameters
     ----------
     matrix : Tensor
-        Square operator.
+        Square matrix.
 
     Returns
     -------
     float
-        Spectral radius.
+        Largest eigenvalue magnitude.
 
     Raises
     ------
     ValueError
-        If the radius is non-finite.
+        If it is not finite.
     """
-    radius = float(torch.linalg.eigvals(matrix).abs().max().real.item())
+    radius = float(_linalg.eigvals(matrix).abs().max().real.item())
     if not math.isfinite(radius):
         msg = f"spectral radius is non-finite, got {radius!r}"
         raise ValueError(msg)
@@ -342,39 +328,48 @@ def _spectral_radius(matrix: Tensor) -> float:
 
 
 def _vamp2_score(left: Tensor, right: Tensor) -> float:
-    """Lazy in-tree VAMP-2 score on lag pairs.
+    """Compute the VAMP-2 score of a set of transitions.
 
     Parameters
     ----------
     left, right : Tensor
-        Flattened lag pair.
+        Rows before and after each step.
 
     Returns
     -------
     float
-        Topology-blind VAMP-2 score.
+        VAMP-2 score.
     """
     from koopman_graph.baselines.vamp2 import vamp2_score
 
     return float(vamp2_score(left, right).item())
 
 
-def _resdmd_max_residual(left: Tensor, right: Tensor) -> float:
-    """Lazy max finite-dictionary ResDMD residual on a projected dictionary.
+def _resdmd_max_residual(
+    train: tuple[Tensor, Tensor],
+    heldout: tuple[Tensor, Tensor] | None,
+) -> float:
+    """Compute the largest ResDMD residual of a set of transitions.
 
     Parameters
     ----------
-    left, right : Tensor
-        Flattened lag pair (the dictionary).
+    train : tuple of Tensor
+        Rows before and after each step, used to fit the modes.
+    heldout : tuple of Tensor or None
+        Rows used to evaluate the residuals. ``None`` uses ``train``.
 
     Returns
     -------
     float
-        Maximum Colbrook–Townsend residual.
+        Largest residual over the modes.
     """
     from koopman_graph.analysis.resdmd import resdmd
 
-    report = resdmd(left, right)
+    report = resdmd(
+        *train,
+        heldout_psi0=None if heldout is None else heldout[0],
+        heldout_psi1=None if heldout is None else heldout[1],
+    )
     return float(report.residuals.max().item())
 
 
@@ -388,27 +383,32 @@ def _stability_score(
     ridge: float,
     penalty: float,
 ) -> float:
-    """Held-out ambient reconstruction MSE plus a spectral-radius excess penalty.
+    """Compute the held-out one-step error plus a penalty for instability.
 
     Parameters
     ----------
     train_left, train_right : Tensor
-        Projected pairs used to fit ``K``.
+        Projected rows used to fit the operator.
     score_left : Tensor
-        Held-out projected source encodings.
+        Projected held-out rows before each step.
     score_right_ambient : Tensor
-        Held-out target encodings in the original trailing width.
+        Held-out rows after each step, before projection.
     basis_r : Tensor
-        Top-``r`` right singular vectors with shape ``(r, d)``.
+        Leading ``r`` directions in rows, shape ``(r, d)``.
     ridge : float
-        Tikhonov weight.
+        Ridge weight.
     penalty : float
         Weight on ``max(0, ρ(K) - 1)``.
 
     Returns
     -------
     float
-        Penalized held-out ambient MSE.
+        Error in the full latent space plus penalty.
+
+    Raises
+    ------
+    ValueError
+        If the least-squares fit does not return a dense matrix.
     """
     snapshot = identify_operator(
         LatentPairs(z_t=train_left, z_next=train_right),
@@ -432,20 +432,23 @@ def _pick_rank(
     scores: tuple[float, ...],
     *,
     criterion: LatentRankCriterion,
+    elbow_tolerance: float = DEFAULT_ELBOW_TOLERANCE,
 ) -> int:
-    """Apply the documented selection rule.
+    """Apply the selection rule of a criterion.
 
     Parameters
     ----------
     candidates, scores : tuple
-        Aligned scored ranks.
+        Ranks and their scores.
     criterion : str
         Scoring rule.
+    elbow_tolerance : float, optional
+        Largest residual accepted by ``"resdmd_elbow"``.
 
     Returns
     -------
     int
-        Selected rank.
+        The chosen rank.
     """
     if criterion == "vamp2":
         peak = max(scores)
@@ -456,6 +459,14 @@ def _pick_rank(
             if score >= floor
         ]
         return min(eligible)
+    if criterion == "resdmd_elbow":
+        resolved = [
+            rank
+            for rank, score in zip(candidates, scores, strict=True)
+            if score <= elbow_tolerance
+        ]
+        if resolved:
+            return max(resolved)
     best = scores[0]
     chosen = candidates[0]
     for rank, score in zip(candidates[1:], scores[1:], strict=True):
@@ -473,50 +484,55 @@ def select_latent_rank(
     validation_z: Tensor | None = None,
     ridge: float = DEFAULT_RANK_RIDGE,
     stability_penalty: float = DEFAULT_STABILITY_PENALTY,
+    elbow_tolerance: float = DEFAULT_ELBOW_TOLERANCE,
 ) -> LatentRankReport:
-    """Select a numerical rank of frozen encodings over a candidate grid.
-
-    Distinct from :mod:`koopman_graph.tuning` Ray Tune scaffolds and from
-    choosing encoder ``latent_dim`` by held-out forecast HPO. Existing
-    VAMP-2 training weights and ResDMD helpers still ship.
+    """Choose the dimension of a latent space among several candidates.
 
     Parameters
     ----------
     z_pairs : Tensor
-        Train encodings with shape ``(T, d)`` or ``(T, N, d)``, ``T >= 2``.
+        Encodings with shape ``(T, d)`` or ``(T, N, d)`` and ``T >= 2``.
     candidates : sequence of int
-        Positive ranks to score. Values above the numerical SVD rank are
-        rejected rather than scored.
+        Ranks to compare. Those above the numerical rank of the encodings are left out.
     criterion : {"vamp2", "resdmd_elbow", "stability_penalized"}
-        ``"vamp2"`` maximizes in-tree VAMP-2 and then takes the smallest
-        rank within relative gap :data:`VAMP2_PLATEAU_RELATIVE` of the
-        peak. ``"resdmd_elbow"`` minimizes the max finite-dictionary
-        ResDMD residual (ties → smallest rank). ``"stability_penalized"``
-        minimizes held-out one-step MSE plus
-        ``stability_penalty * max(0, ρ(K) - 1)`` (ties → smallest rank).
-        The MSE is ambient reconstruction of the held-out encodings, not
-        the error in the truncated coordinates.
+        Rule for choosing the rank.
+
+        * ``"vamp2"``: the smallest rank with a VAMP-2 score within a relative distance
+          :data:`VAMP2_PLATEAU_RELATIVE` of the best. The score never uses the graph.
+          It does not penalize noise dimensions: with noisy channels it tends to pick
+          the largest candidate, so look for the bend in the scores instead.
+        * ``"resdmd_elbow"``: the largest rank whose modes all have a ResDMD residual of
+          at most ``elbow_tolerance``. Genuine modes keep the residuals small, and a
+          noise direction raises the largest one to order one. If no rank qualifies, as
+          with strong process noise, the rank with the smallest residual is chosen.
+        * ``"stability_penalized"``, the best choice for noisy data: the rank with the
+          lowest held-out one-step error
+          plus ``stability_penalty * max(0, ρ(K) - 1)``. The error is measured in the
+          full latent space, so ranks can be compared.
     validation_z : Tensor or None, optional
-        Optional hold-out encodings with the same trailing width (and
-        node axis when 3-D). Default is ``None``. For
-        ``stability_penalized`` without ``validation_z``, the last half
-        of ``z_pairs`` is the hold-out (requires ``T >= 4``).
+        Held-out encodings with the same nodes and latent width. ``"vamp2"`` and
+        ``"resdmd_elbow"`` are evaluated on them when given, and on ``z_pairs``
+        otherwise. ``"stability_penalized"`` holds out the last half of ``z_pairs`` when
+        they are missing, which needs ``T >= 4``. Default is ``None``.
     ridge : float, optional
-        Tikhonov weight for the ridge map used by
-        ``stability_penalized``. Default ``1e-4``.
+        Ridge weight of the operator fitted for ``"stability_penalized"``. Default is
+        ``1e-4``.
     stability_penalty : float, optional
-        Weight on spectral-radius excess. Default ``1.0``.
+        Weight of the penalty for a spectral radius above 1. Default is ``1.0``.
+    elbow_tolerance : float, optional
+        Largest residual accepted by ``"resdmd_elbow"``. Default is ``1e-2``.
 
     Returns
     -------
     LatentRankReport
-        Selected rank, scores, and rejected candidates.
+        Chosen rank, scores of all candidates, and those left out.
 
     Raises
     ------
     ValueError
-        If layouts, ``criterion``, ``candidates``, or scalars are
-        invalid, or no candidate is at most the numerical rank.
+        If a shape or argument is invalid, or no candidate can be scored.
+        ``"resdmd_elbow"`` without ``validation_z`` also needs ranks below the number of
+        transitions.
     """
     if criterion not in _CRITERIA:
         msg = f"criterion must be one of {sorted(_CRITERIA)}, got {criterion!r}"
@@ -528,6 +544,13 @@ def select_latent_rank(
         msg = (
             "stability_penalty must be a finite non-negative float, "
             f"got {stability_penalty}"
+        )
+        raise ValueError(msg)
+
+    if not _finite_float(float(elbow_tolerance)) or float(elbow_tolerance) < 0.0:
+        msg = (
+            "elbow_tolerance must be a finite non-negative float, "
+            f"got {elbow_tolerance}"
         )
         raise ValueError(msg)
 
@@ -558,20 +581,24 @@ def select_latent_rank(
 
     basis = _right_singular_basis(fit_encodings.reshape(-1, fit_encodings.shape[-1]))
     numerical_rank = int(basis.shape[0])
-    scored_ranks = tuple(rank for rank in ranks if rank <= numerical_rank)
-    rejected = tuple(str(rank) for rank in ranks if rank > numerical_rank)
+    train_left_full, train_right_full = _lag_pairs(_project(fit_encodings, basis))
+    n_samples = int(train_left_full.shape[0])
+    ceiling = numerical_rank
+    if criterion == "resdmd_elbow" and validation_z is None:
+        # With rank >= n_samples the in-sample residual is zero for any data.
+        ceiling = min(ceiling, n_samples - 1)
+    scored_ranks = tuple(rank for rank in ranks if rank <= ceiling)
+    rejected = tuple(str(rank) for rank in ranks if rank > ceiling)
     if not scored_ranks:
         msg = (
             "no candidate rank is at most the numerical encoding rank "
-            f"{numerical_rank}; candidates={ranks}"
+            f"{numerical_rank} (usable rank {ceiling}); candidates={ranks}"
         )
         raise ValueError(msg)
 
     scores: list[float] = []
-    train_left_full, train_right_full = _lag_pairs(_project(fit_encodings, basis))
     score_left_full, score_right_full = _lag_pairs(_project(score_encodings, basis))
     _, score_right_ambient = _lag_pairs(score_encodings)
-    n_samples = int(train_left_full.shape[0])
     for rank in scored_ranks:
         train_left = train_left_full[:, :rank]
         train_right = train_right_full[:, :rank]
@@ -580,7 +607,8 @@ def select_latent_rank(
         if criterion == "vamp2":
             scores.append(_vamp2_score(score_left, score_right))
         elif criterion == "resdmd_elbow":
-            scores.append(_resdmd_max_residual(score_left, score_right))
+            heldout = None if validation_z is None else (score_left, score_right)
+            scores.append(_resdmd_max_residual((train_left, train_right), heldout))
         else:
             scores.append(
                 _stability_score(
@@ -595,7 +623,12 @@ def select_latent_rank(
             )
 
     score_tuple = tuple(scores)
-    selected = _pick_rank(scored_ranks, score_tuple, criterion=criterion)
+    selected = _pick_rank(
+        scored_ranks,
+        score_tuple,
+        criterion=criterion,
+        elbow_tolerance=float(elbow_tolerance),
+    )
     return LatentRankReport(
         selected_rank=selected,
         criterion=criterion,

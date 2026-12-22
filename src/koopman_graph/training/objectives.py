@@ -1,17 +1,10 @@
-"""Training-side objective orchestration over pair and extra peers.
-
-Owns eigenvalue / rollout composition and
-:func:`compute_training_loss`. Pair reconstruction/consistency helpers live in
-:mod:`~koopman_graph.training.pair_objectives`; Lie / PDE / sparsity /
-worst-case helpers live in :mod:`~koopman_graph.training.extra_objectives`.
-Public pair helpers are re-exported here so existing deep-import monkeypatches
-against this module remain stable.
-"""
+"""The training loss: every active term and their weighted sum."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from dataclasses import replace
+from typing import Literal
 
 import torch
 from torch import Tensor
@@ -21,6 +14,8 @@ from koopman_graph.data import (
     HeteroGraphSnapshotSequence,
     SnapshotSequence,
 )
+from koopman_graph.data.construction import use_learned_graph
+from koopman_graph.data.rollout import sequence_rollout_plan
 from koopman_graph.graph_utils import snapshot_edge_weight
 from koopman_graph.losses import (
     EigenvalueRegularizationLoss,
@@ -41,6 +36,7 @@ from koopman_graph.operators import (
     HeteroGraphKoopmanOperator,
     HypergraphKoopmanOperator,
 )
+from koopman_graph.operators.stochastic import suspend_process_noise
 from koopman_graph.protocols import TrainableKoopmanModel
 from koopman_graph.training.extra_objectives import (
     compute_lie_consistency_loss,
@@ -54,17 +50,21 @@ from koopman_graph.training.history import (
     LossWeights,
     TrainingLossBreakdown,
 )
-from koopman_graph.training.latent_cache import encode_sequence_latents
+from koopman_graph.training.latent_cache import (
+    SequenceLatentCache,
+    encode_sequence_latents,
+)
 from koopman_graph.training.pair_objectives import (
+    compute_autoencoding_sequence_loss,
     compute_backward_consistency_sequence_loss,
     compute_forward_consistency_sequence_loss,
+    compute_process_noise_nll,
     compute_sequence_loss,
+    forward_normalization_scale,
     one_step_loss,
     one_step_predictions,
 )
-
-if TYPE_CHECKING:
-    from koopman_graph.training.latent_cache import SequenceLatentCache
+from koopman_graph.training.time_batching import StaticTopologyBatch
 
 _EIGENVALUE_REGULARIZATION_LOSS = EigenvalueRegularizationLoss()
 
@@ -75,23 +75,23 @@ def _topologies_equal(
     edge_index_b: Tensor,
     edge_weight_b: Tensor | None,
 ) -> bool:
-    """Return whether two topology payloads are numerically identical.
+    """Return whether two graphs have the same edges and weights.
 
     Parameters
     ----------
     edge_index_a : Tensor
-        First edge index.
+        Edges of the first graph.
     edge_weight_a : Tensor or None
-        First optional edge weights.
+        Its weights.
     edge_index_b : Tensor
-        Second edge index.
+        Edges of the second graph.
     edge_weight_b : Tensor or None
-        Second optional edge weights.
+        Its weights.
 
     Returns
     -------
     bool
-        ``True`` when indices match and weights match (including both absent).
+        ``True`` if both are equal. Two missing weights count as equal.
     """
     if not torch.equal(edge_index_a, edge_index_b):
         return False
@@ -107,23 +107,22 @@ def _graph_eigenvalue_regularization_over_sequence(
     model: TrainableKoopmanModel,
     sequence: GraphSnapshotSequence,
 ) -> Tensor:
-    """Average graph dense/ODO eigenvalue hinges over pair-target topologies.
+    """Average the eigenvalue penalty of a graph operator over the graphs of a sequence.
 
-    Static sequences evaluate the effective operator once. Dynamic sequences
-    average the hinge over each forward-consistency pair target
-    (``sequence[t + 1]``), reusing cached penalties for identical topologies.
+    If the graph is fixed, the penalty is computed once. Otherwise it is averaged over
+    the graphs of all target snapshots, and equal graphs are computed once.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose ``koopman`` is a :class:`GraphKoopmanOperator`.
+        Model with a :class:`~koopman_graph.operators.GraphKoopmanOperator`.
     sequence : GraphSnapshotSequence
-        Training window or trajectory supplying topology.
+        Trajectory or window that supplies the graphs.
 
     Returns
     -------
     Tensor
-        Scalar mean eigenvalue hinge.
+        Mean penalty.
 
     Raises
     ------
@@ -183,25 +182,25 @@ def _graph_eigenvalue_regularization_over_sequence(
 def _hetero_relation_banks(
     sequence: HeteroGraphSnapshotSequence,
 ) -> tuple[list[Tensor], list[Tensor | None]]:
-    """Return ordered relation edge banks matching RelGraph / hetero advance.
+    """Return the edges and weights of each relation of a sequence.
 
-    Banks are ordered by sorted edge-type ``repr`` (same convention as
-    :class:`~koopman_graph.nn.heterogeneous.RelGraphEncoder`).
+    Relations are sorted by the name of the edge type, as in
+    :class:`~koopman_graph.nn.RelGraphEncoder`.
 
     Parameters
     ----------
     sequence : HeteroGraphSnapshotSequence
-        Static-topology multiplex sequence.
+        Sequence with a fixed graph and one node type.
 
     Returns
     -------
-    tuple of (list of Tensor, list of Tensor or None)
-        Ordered ``edge_indices`` and optional ``edge_weights``.
+    tuple
+        List of edge tensors, and list of weights or ``None``.
 
     Raises
     ------
     ValueError
-        If the sequence uses dynamic topology.
+        If the graph changes over time.
     """
     if sequence.is_dynamic_topology:
         msg = (
@@ -223,26 +222,25 @@ def _hetero_eigenvalue_regularization_over_sequence(
     model: TrainableKoopmanModel,
     sequence: HeteroGraphSnapshotSequence,
 ) -> Tensor:
-    """Evaluate hetero dense/ODO eigenvalue hinge on static relation banks.
+    """Return the eigenvalue penalty of an operator with several edge types.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose ``koopman`` is a :class:`HeteroGraphKoopmanOperator` or a
-        :class:`ContinuousHeteroGraphKoopmanOperator`.
+        Model with such an operator, in discrete or continuous time.
     sequence : HeteroGraphSnapshotSequence
-        Training window or trajectory supplying relation topology.
+        Trajectory or window that supplies the edges.
 
     Returns
     -------
     Tensor
-        Scalar eigenvalue hinge (may be zero above the assembled-size ceiling).
+        The penalty. For large graphs it is skipped with a warning and is zero.
 
     Raises
     ------
     ValueError
-        If ``sequence`` has fewer than two snapshots, dynamic topology, or
-        relation count mismatches the operator.
+        If the sequence has fewer than two snapshots, its graph changes over time, or
+        the number of relations does not match.
     """
     if sequence.num_timesteps < 2:
         msg = (
@@ -276,39 +274,32 @@ def compute_eigenvalue_regularization_loss(
     model: TrainableKoopmanModel,
     sequence: GraphSnapshotSequence | HeteroGraphSnapshotSequence | None = None,
 ) -> Tensor:
-    """Compute the eigenvalue hinge penalty for the model Koopman operator.
+    """Return the penalty on growing eigenvalues of the operator.
 
-    Ordinary / custom operators use the per-node contract matrix (or structural
-    ``bound_metric``). For networked dense/ODO modes
-    (:class:`~koopman_graph.operators.GraphKoopmanOperator`,
-    :class:`~koopman_graph.operators.HypergraphKoopmanOperator`,
-    :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`), regularizes
-    the topology-coupled effective operator: pass ``sequence`` so training can
-    resolve topology. Structural modes still use factor-level
-    ``bound_metric`` and do not require topology (they are **not**
-    whole-network / joint ``ρ(K_eff)`` certificates).
+    For ``"dense"`` and ``"odo"`` operators that couple nodes, the eigenvalues are those
+    of the whole network, so ``sequence`` must supply the graph. The other
+    parameterizations use their own bound on the individual matrices.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence or None, optional
-        Trajectory or window providing topology for networked dense/ODO
-        regularization. Required when ``model.koopman`` is a dense/ODO
-        networked operator.
+        Trajectory or window that supplies the graph. Required for ``"dense"`` and
+        ``"odo"`` operators that couple nodes.
 
     Returns
     -------
     Tensor
-        Scalar eigenvalue regularization loss.
+        The penalty.
 
     Raises
     ------
     ValueError
-        If a networked dense/ODO operator is regularized without ``sequence``,
-        or a hetero operator is paired with a homogeneous sequence (or vice
-        versa).
+        If the sequence is needed and missing, or is of the wrong type for the operator.
     """
+    if sequence is not None:
+        sequence = use_learned_graph(model, sequence)  # type: ignore[arg-type]
     koopman = model.koopman
     if isinstance(koopman, GraphKoopmanOperator) and koopman.parameterization in {
         "dense",
@@ -346,13 +337,7 @@ def compute_eigenvalue_regularization_loss(
                 "requires a homogeneous GraphSnapshotSequence"
             )
             raise ValueError(msg)
-        return _EIGENVALUE_REGULARIZATION_LOSS(
-            koopman,
-            dynamics_mode=model.dynamics_mode,
-            edge_index=sequence.edge_index,
-            num_nodes=sequence.num_nodes,
-            edge_weight=sequence.edge_weight,
-        )
+        return _graph_eigenvalue_regularization_over_sequence(model, sequence)
 
     if isinstance(koopman, HypergraphKoopmanOperator) and koopman.parameterization in {
         "dense",
@@ -435,21 +420,21 @@ def _validate_hetero_fit_surface(
     *,
     extra_losses: ExtraLosses | None,
 ) -> None:
-    """Reject hetero fit features that would silently use wrong topology.
+    """Raise an error for loss terms that do not support several edge types.
 
     Parameters
     ----------
     sequence : HeteroGraphSnapshotSequence
-        Multiplex or typed training trajectory.
+        Training trajectory.
     loss_weights : LossWeights
-        Active loss weights for this step.
+        Weights of the loss terms.
     extra_losses : ExtraLosses or None
-        Optional Lie / PDE callables.
+        Known equations for the ``lie`` and ``pde`` terms.
 
     Raises
     ------
     ValueError
-        If unsupported hetero fit options are requested.
+        If an unsupported option is used.
     """
     if sequence.is_dynamic_topology:
         msg = (
@@ -504,31 +489,33 @@ def compute_graph_dynamics_losses(
     cache: SequenceLatentCache | None,
     device: torch.device,
 ) -> tuple[Tensor, Tensor]:
-    """Return unweighted topology and presence BCE terms.
+    """Return the losses of predicted edges and predicted node presence.
 
-    Weights come from :class:`~koopman_graph.data.GraphDynamicsConfig`, not
-    :class:`~koopman_graph.training.LossWeights`. Presence is skipped when
-    the sequence has no presence masks.
+    Their weights are in :class:`~koopman_graph.data.GraphDynamicsConfig`. The presence
+    loss is zero if the sequence has no presence masks.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model exposing ``graph_dynamics``, ``predicted_topology``, and
-        optional ``presence_head``.
+        Model with ``graph_dynamics``.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Training snapshots.
+        Training trajectory.
     cache : SequenceLatentCache or None
-        Teacher-forced latents. Required when a topology or presence
-        head is active on a homogeneous sequence.
+        Encoded trajectory. Required if edges or presence are predicted.
     device : torch.device
-        Device for zero scalars when the terms are inactive.
+        Device of the result when a term is not active.
 
     Returns
     -------
     topology : Tensor
-        Mean structural BCE (unweighted).
+        Mean cross-entropy of the predicted edges.
     presence : Tensor
-        Mean presence BCE (unweighted).
+        Mean cross-entropy of the predicted presence.
+
+    Raises
+    ------
+    ValueError
+        If the model predicts edges or presence and ``cache`` is ``None``.
     """
     zero = torch.zeros((), device=device)
     config = getattr(model, "graph_dynamics", None)
@@ -609,25 +596,27 @@ def compute_rollout_loss(
     start_indices: Sequence[int],
     cache: SequenceLatentCache | None = None,
 ) -> Tensor:
-    """Compute rollout reconstruction loss averaged over start origins.
+    """Average the error of multi-step forecasts over several starting points.
+
+    Models with ``learn_topology`` use their learned graph.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
+        The model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Training snapshots.
+        Training trajectory.
     horizon : int
-        Number of rollout steps.
+        Number of steps per forecast.
     start_indices : sequence of int
-        Rollout origin indices.
+        Positions of the starting snapshots.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents for rollout origins.
+        Encoded trajectory, to avoid encoding the starting snapshots again.
 
     Returns
     -------
     Tensor
-        Scalar mean rollout loss across origins.
+        Mean loss.
     """
     if len(start_indices) == 1:
         return rollout_sequence_loss(
@@ -646,6 +635,24 @@ def compute_rollout_loss(
     )
 
 
+def clear_operator_caches(koopman: object) -> None:
+    """Forget matrices that the operator computed before this loss evaluation.
+
+    Parameters
+    ----------
+    koopman : object
+        Operator of the model.
+    """
+    if isinstance(
+        koopman, (ContinuousGraphKoopmanOperator, ContinuousHeteroGraphKoopmanOperator)
+    ):
+        koopman.clear_transition_cache()
+    for module in koopman.modules() if isinstance(koopman, torch.nn.Module) else ():
+        clear = getattr(module, "clear_assembled_cache", None)
+        if callable(clear):
+            clear()
+
+
 def compute_training_loss(
     model: TrainableKoopmanModel,
     sequence: SnapshotSequence,
@@ -653,44 +660,102 @@ def compute_training_loss(
     *,
     extra_losses: ExtraLosses | None = None,
     rollout_horizon: int | None = None,
-    rollout_start_indices: Sequence[int] | None = None,
+    rollout_start_indices: Sequence[int] | Literal["tiled"] | None = None,
 ) -> TrainingLossBreakdown:
-    """Compute reconstruction, consistency, and rollout losses.
-
-    When reconstruction, forward, backward, rollout, PDE, or worst-case
-    weights are non-zero, encodes the sequence once into a shared
-    :class:`~koopman_graph.training.latent_cache.SequenceLatentCache` and
-    reuses those latents across those terms. Reconstruction, PDE, and
-    worst-case additionally share one decoded one-step prediction per pair.
+    """Compute every active term of the training loss for one trajectory.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
-    sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Time-ordered snapshots with at least two timesteps.
-    loss_weights : :class:`~koopman_graph.training.LossWeights`
-        Weights for reconstruction, forward, backward, and rollout terms.
-    extra_losses : :class:`~koopman_graph.training.ExtraLosses` or None, optional
-        Fit-time vector-field and PDE-residual callables. Required when the
-        corresponding ``lie`` or ``pde`` weight is non-zero.
+        Model being trained.
+    sequence : SnapshotSequence
+        Trajectory or window.
+    loss_weights : LossWeights
+        Weights of the terms. Terms with weight zero are not computed.
+    extra_losses : ExtraLosses or None, optional
+        Known equations for the ``lie`` and ``pde`` terms.
     rollout_horizon : int or None, optional
-        Number of rollout steps when ``loss_weights.rollout`` is non-zero.
-        Defaults to ``sequence.num_timesteps - 1``.
-    rollout_start_indices : sequence of int or None, optional
-        Rollout origin indices. Defaults to ``[0]`` when ``None``.
+        Steps per forecast in the rollout term. ``None`` uses the whole sequence.
+    rollout_start_indices : sequence of int, "tiled", or None, optional
+        Where these forecasts start. ``None`` uses the first snapshot. ``"tiled"``
+        places them one after another.
 
     Returns
     -------
     TrainingLossBreakdown
-        Unweighted per-term losses and the weighted total.
+        The unweighted terms and the weighted sum.
+
+    Notes
+    -----
+    With ``dynamics_mode="stochastic"``, the errors are those of the mean forecast,
+    because random forecasts would favor zero noise. The noise scale is trained by its
+    own likelihood, which is not included in the reported total. Early stopping
+    therefore watches the errors.
     """
-    # Evaluation-scoped continuous L_eff / Φ caches must not span optimizer steps.
     koopman = model.koopman
-    if isinstance(
-        koopman, (ContinuousGraphKoopmanOperator, ContinuousHeteroGraphKoopmanOperator)
-    ):
-        koopman.clear_transition_cache()
+    # Encoders with physics features and known equations keep the edges of the data.
+    data = sequence
+    sequence = use_learned_graph(model, sequence)
+    with suspend_process_noise(koopman):
+        breakdown = _compute_training_loss(
+            model,
+            sequence,
+            loss_weights,
+            extra_losses=extra_losses,
+            rollout_horizon=rollout_horizon,
+            rollout_start_indices=rollout_start_indices,
+            data=data,
+        )
+    if not getattr(koopman, "stochastic", False):
+        return breakdown
+    likelihood = compute_process_noise_nll(model, data)
+    return replace(breakdown, total=breakdown.total + likelihood - likelihood.detach())
+
+
+def _compute_training_loss(
+    model: TrainableKoopmanModel,
+    sequence: SnapshotSequence,
+    loss_weights: LossWeights,
+    *,
+    extra_losses: ExtraLosses | None = None,
+    rollout_horizon: int | None = None,
+    rollout_start_indices: Sequence[int] | Literal["tiled"] | None = None,
+    data: SnapshotSequence | None = None,
+) -> TrainingLossBreakdown:
+    """Compute the loss terms, sharing encodings and forecasts between them.
+
+    Parameters
+    ----------
+    model : TrainableKoopmanModel
+        The model.
+    sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
+        Trajectory or window with at least two snapshots.
+    loss_weights : LossWeights
+        Weights of the terms.
+    extra_losses : ExtraLosses or None, optional
+        Known equations. Required if the ``lie`` or ``pde`` weight is not zero.
+    rollout_horizon : int or None, optional
+        Steps per forecast in the rollout term. Defaults to ``num_timesteps - 1``.
+    rollout_start_indices : sequence of int, "tiled", or None, optional
+        Where these forecasts start. ``None`` means ``[0]``.
+    data : SnapshotSequence or None, optional
+        The trajectory with the edges of the data, for encoders and known equations, if
+        ``sequence`` has the learned graph. Defaults to ``sequence``.
+
+    Returns
+    -------
+    TrainingLossBreakdown
+        The unweighted terms and the weighted sum.
+
+    Raises
+    ------
+    ValueError
+        If a loss term compares two snapshots and ``sequence`` has fewer than two.
+    """
+    data = sequence if data is None else data
+    # Continuous operators keep matrices for one evaluation only.
+    koopman = model.koopman
+    clear_operator_caches(koopman)
 
     if isinstance(sequence, HeteroGraphSnapshotSequence):
         _validate_hetero_fit_surface(
@@ -711,14 +776,28 @@ def compute_training_loss(
         or loss_weights.backward != 0.0
         or loss_weights.rollout != 0.0
         or loss_weights.vamp2 != 0.0
+        or loss_weights.autoencoding != 0.0
         or getattr(model, "graph_dynamics", None) is not None
     )
-    cache = encode_sequence_latents(model, sequence) if needs_latent_cache else None
-    predictions = (
-        one_step_predictions(model, sequence, cache=cache)
-        if needs_shared_predictions and cache is not None
-        else None
-    )
+    batch = StaticTopologyBatch.build(model, sequence) if needs_latent_cache else None
+    latents: Tensor | None = None
+    advanced: Tensor | None = None
+    predictions: list[Tensor | dict[str, Tensor]] | None = None
+    if batch is None:
+        cache = encode_sequence_latents(model, data) if needs_latent_cache else None
+        if needs_shared_predictions and cache is not None:
+            predictions = one_step_predictions(model, sequence, cache=cache)
+    else:
+        latents = batch.encode()
+        cache = SequenceLatentCache(z=list(latents.unbind(0)))
+        if needs_shared_predictions or loss_weights.forward != 0.0:
+            if sequence.num_timesteps < 2:
+                msg = "snapshot sequence must contain at least 2 snapshots for training"
+                raise ValueError(msg)
+            advanced = batch.advance(latents[:-1])
+        if needs_shared_predictions:
+            assert advanced is not None
+            predictions = list(batch.decode(advanced).unbind(0))
 
     if loss_weights.reconstruction != 0.0:
         reconstruction = compute_sequence_loss(
@@ -731,11 +810,29 @@ def compute_training_loss(
         reconstruction = torch.zeros((), device=device)
 
     if loss_weights.forward != 0.0:
-        forward = compute_forward_consistency_sequence_loss(
-            model, sequence, cache=cache
-        )
+        if advanced is not None and latents is not None:
+            forward = torch.nn.functional.mse_loss(advanced, latents[1:])
+        else:
+            forward = compute_forward_consistency_sequence_loss(
+                model, sequence, cache=cache
+            )
+        if loss_weights.normalize_forward:
+            assert cache is not None
+            forward = forward * forward_normalization_scale(sequence, cache)
     else:
         forward = torch.zeros((), device=device)
+
+    if loss_weights.autoencoding != 0.0:
+        if batch is not None and latents is not None:
+            autoencoding = torch.nn.functional.mse_loss(
+                batch.decode(latents), batch.features
+            )
+        else:
+            autoencoding = compute_autoencoding_sequence_loss(
+                model, sequence, cache=cache
+            )
+    else:
+        autoencoding = torch.zeros((), device=device)
 
     if loss_weights.backward != 0.0:
         backward = compute_backward_consistency_sequence_loss(
@@ -751,13 +848,13 @@ def compute_training_loss(
 
     lie = compute_lie_consistency_loss(
         model,
-        sequence,
+        data,
         weight=loss_weights.lie,
         extra_losses=extra_losses,
     )
     pde = compute_pde_residual_loss(
         model,
-        sequence,
+        data,
         weight=loss_weights.pde,
         extra_losses=extra_losses,
         predictions=predictions,
@@ -780,17 +877,19 @@ def compute_training_loss(
         vamp2 = torch.zeros((), device=device)
 
     if loss_weights.rollout != 0.0:
-        horizon = (
-            sequence.num_timesteps - 1 if rollout_horizon is None else rollout_horizon
+        horizon, starts = sequence_rollout_plan(
+            sequence.num_timesteps, rollout_horizon, rollout_start_indices
         )
-        starts = [0] if rollout_start_indices is None else list(rollout_start_indices)
-        rollout = compute_rollout_loss(
-            model,
-            sequence,
-            horizon=horizon,
-            start_indices=starts,
-            cache=cache,
-        )
+        if batch is not None and latents is not None:
+            rollout = batch.rollout_loss(latents, horizon=horizon, start_indices=starts)
+        else:
+            rollout = compute_rollout_loss(
+                model,
+                sequence,
+                horizon=horizon,
+                start_indices=starts,
+                cache=cache,
+            )
     else:
         rollout = torch.zeros((), device=device)
 
@@ -815,6 +914,7 @@ def compute_training_loss(
         + loss_weights.sparsity * sparsity
         + loss_weights.worst_case * worst_case
         + loss_weights.vamp2 * vamp2
+        + loss_weights.autoencoding * autoencoding
         + topology_weight * topology
         + presence_weight * presence
     )
@@ -831,11 +931,13 @@ def compute_training_loss(
         vamp2=vamp2,
         topology=topology,
         presence=presence,
+        autoencoding=autoencoding,
         total=total,
     )
 
 
 __all__ = [
+    "compute_autoencoding_sequence_loss",
     "compute_backward_consistency_sequence_loss",
     "compute_eigenvalue_regularization_loss",
     "compute_forward_consistency_sequence_loss",

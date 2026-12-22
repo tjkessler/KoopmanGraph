@@ -1,8 +1,6 @@
-"""Graph-state snapshots and frozen dynamics config.
+"""Settings and targets for models that also predict the graph.
 
-This module must not import :mod:`koopman_graph.nn`. Topology heads live
-in :mod:`koopman_graph.nn.predicted_topology`; this file only records
-targets and the config that selects a head kind.
+The heads that predict edges are in :mod:`koopman_graph.nn`.
 """
 
 from __future__ import annotations
@@ -47,7 +45,7 @@ __all__ = [
 
 @dataclass(frozen=True, eq=False)
 class GraphStateSnapshot:
-    """One homogeneous graph-state target at a single timestep.
+    """Node features, edges, and present nodes at one time step.
 
     Attributes
     ----------
@@ -114,14 +112,13 @@ class GraphStateSnapshot:
 
 @dataclass(frozen=True)
 class GraphDynamicsConfig:
-    """Opt-in graph-state closure options.
+    """Settings of a model that predicts which edges and nodes exist next.
 
-    Default ``topology_head="sparse_candidate"`` scores at most
-    ``candidate_k`` destinations per node. ``dense_mlp`` keeps
-    :class:`~koopman_graph.nn.PredictedTopologyHead` as a power-user
-    dense :math:`N\\times N` path with an :math:`N` ceiling.
-    ``learn_topology="self_adaptive"`` / :class:`~koopman_graph.nn.AdaptiveAdjacency`
-    is a separate static Graph WaveNet formula and is unchanged.
+    Pass it as ``graph_dynamics`` to :class:`~koopman_graph.GraphKoopmanModel`. The
+    default head scores at most ``candidate_k`` destinations per node. ``"dense_mlp"``
+    scores every pair and is limited to
+    :data:`~koopman_graph.nn.DENSE_TOPOLOGY_MAX_NODES` nodes. To learn one fixed extra
+    graph instead, use ``learn_topology="self_adaptive"`` on the model.
 
     Attributes
     ----------
@@ -203,13 +200,12 @@ class GraphDynamicsConfig:
 def graph_dynamics_from_mapping(
     payload: Mapping[str, Any] | None,
 ) -> GraphDynamicsConfig | None:
-    """Build a config from a checkpoint mapping.
+    """Build the settings from a checkpoint entry.
 
     Parameters
     ----------
     payload : mapping or None
-        Stored ``graph_dynamics`` block. ``None`` means the 0.14 default
-        (no graph-state head).
+        Stored ``graph_dynamics`` entry. ``None`` means the model has no topology head.
 
     Returns
     -------
@@ -243,7 +239,7 @@ def graph_dynamics_from_mapping(
 
 
 def graph_state_at(sequence: GraphSnapshotSequence, index: int) -> GraphStateSnapshot:
-    """Return the graph-state target at ``index``.
+    """Return the node features, edges, and present nodes at one time step.
 
     Parameters
     ----------

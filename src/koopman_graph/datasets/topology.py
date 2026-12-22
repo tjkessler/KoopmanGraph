@@ -1,9 +1,6 @@
-"""Dataset topology helpers: shared edge builders and typed load payloads.
+"""Edges of paths and rings, and the graph of a loaded dataset.
 
-Provides bidirectional path/ring ``edge_index`` constructors used by synthetic
-and nonlinear benchmarks, plus :class:`TopologyPayload` for cached
-``load_topology`` APIs. Import builders from this module rather than
-duplicating private copies in peer dataset modules.
+:class:`TopologyPayload` is what every ``load_topology`` method returns.
 """
 
 from __future__ import annotations
@@ -55,6 +52,8 @@ def ring_edge_index(num_nodes: int) -> Tensor:
     """
     if num_nodes < 2:
         return torch.zeros((2, 0), dtype=torch.long)
+    if num_nodes == 2:
+        return torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
 
     src: list[int] = []
     dst: list[int] = []
@@ -67,10 +66,10 @@ def ring_edge_index(num_nodes: int) -> Tensor:
 
 @dataclass(frozen=True)
 class TopologyPayload(Mapping[str, Any]):
-    """Frozen topology tables returned by ``load_topology`` APIs.
+    """Graph of a dataset, as returned by ``load_topology``.
 
     Shared required fields are ``edge_index`` and ``num_nodes``. Dataset-specific
-    metadata (IEEE bus tables, METR-LA sensor ids / edge weights, source URLs)
+    metadata (IEEE bus tables, sensor ids / edge weights, source URLs)
     is optional. Mapping access (``payload["edge_index"]``) exposes only fields
     that are not ``None``, so notebook and test dict-style access keeps working.
 
@@ -90,15 +89,18 @@ class TopologyPayload(Mapping[str, Any]):
         Optional MATPOWER ``BUS_TYPE`` codes per bus (IEEE 118; ``1`` PQ,
         ``2`` PV, ``3`` reference / slack).
     sensor_ids : list of str, optional
-        Optional sensor identifiers (METR-LA).
+        Optional sensor identifiers (traffic and contact datasets).
     base_mva : float, optional
         System base MVA (IEEE 118).
     source_url : str, optional
-        Topology source URL (IEEE 118).
+        Source URL or path of the data (IEEE 118, contact epidemic, and PEMS0X).
     source_h5_url : str, optional
-        Speed-history source URL (METR-LA).
+        Speed-history source URL (METR-LA and PEMS-BAY).
     normalized_k : float, optional
-        Gaussian-kernel threshold used for METR-LA adjacency.
+        Gaussian-kernel threshold used for the METR-LA and PEMS-BAY adjacency.
+    feature_units : str, optional
+        Unit of the series on this graph. Files without physical units report a z-score
+        label.
     """
 
     edge_index: Tensor
@@ -112,6 +114,7 @@ class TopologyPayload(Mapping[str, Any]):
     source_url: str | None = None
     source_h5_url: str | None = None
     normalized_k: float | None = None
+    feature_units: str | None = None
 
     def _present(self) -> dict[str, Any]:
         """Return non-``None`` fields as a plain dict.
@@ -135,6 +138,7 @@ class TopologyPayload(Mapping[str, Any]):
             "source_url",
             "source_h5_url",
             "normalized_k",
+            "feature_units",
         ):
             value = getattr(self, name)
             if value is not None:
@@ -224,4 +228,5 @@ class TopologyPayload(Mapping[str, Any]):
             source_url=data.get("source_url"),
             source_h5_url=data.get("source_h5_url"),
             normalized_k=data.get("normalized_k"),
+            feature_units=data.get("feature_units"),
         )

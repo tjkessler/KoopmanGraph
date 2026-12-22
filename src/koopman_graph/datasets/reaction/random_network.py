@@ -20,8 +20,6 @@ All randomness comes from one ``torch.Generator`` seeded with ``seed``, and
 candidates are enumerated in a fixed order, so a seed reproduces the
 network exactly. The seed and every sampler argument are returned with the
 network.
-
-Pure PyTorch; importing this module does not import scipy or cantera.
 """
 
 from __future__ import annotations
@@ -43,7 +41,7 @@ _MAX_COMPOSITION_TRIES = 1000
 
 @dataclass(frozen=True)
 class SampledReactionNetwork:
-    """A sampled network plus the seed and parameters that reproduce it.
+    """A random reaction network with the seed and settings that reproduce it.
 
     Attributes
     ----------
@@ -90,7 +88,7 @@ def sample_random_network(
     rate_log10_range: tuple[float, float] = (-1.0, 1.0),
     seed: int = 0,
 ) -> SampledReactionNetwork:
-    """Sample a random element-balanced mass-action network.
+    """Generate a random reaction network that conserves elements.
 
     Parameters
     ----------
@@ -211,18 +209,25 @@ def _sample_compositions(
 
     Parameters
     ----------
-    num_species
-        See signature.
-    num_elements
-        See signature.
-    max_atoms
-        See signature.
-    generator
-        See signature.
+    num_species : int
+        Number of species.
+    num_elements : int
+        Number of elements.
+    max_atoms : int
+        Most atoms in one species.
+    generator : torch.Generator
+        Source of randomness.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Integer-valued compositions without duplicates.
+
+    Raises
+    ------
+    ValueError
+        If ``max_atoms`` is too small to find ``num_species`` different species.
+    """
     rows: list[tuple[int, ...]] = [
         tuple(int(i == e) for i in range(num_elements)) for e in range(num_elements)
     ]
@@ -254,14 +259,16 @@ def _balanced_candidates(
 
     Parameters
     ----------
-    compositions
-        See signature.
-    max_order
-        See signature.
+    compositions : Tensor
+        Element content of every species.
+    max_order : int
+        Most molecules on one side.
 
     Returns
     -------
-        See signature."""
+    list of tuple
+        Pairs of reactant and product species indices.
+    """
     num_species = int(compositions.shape[0])
     comp = [tuple(int(v) for v in row) for row in compositions.tolist()]
     sides: list[tuple[int, ...]] = []
@@ -285,14 +292,16 @@ def _side(side: tuple[int, ...], species: tuple[str, ...]) -> str:
 
     Parameters
     ----------
-    side
-        See signature.
-    species
-        See signature.
+    side : tuple of int
+        Species indices, repeated for stoichiometry.
+    species : tuple of str
+        Species names.
 
     Returns
     -------
-        See signature."""
+    str
+        One side of a reaction equation.
+    """
     parts = []
     for s in sorted(set(side)):
         count = side.count(s)
@@ -305,14 +314,20 @@ def _check_int(name: str, value: Any, *, low: int, high: int | None) -> None:
 
     Parameters
     ----------
-    name
-        See signature.
-    value
-        See signature.
-    low
-        See signature.
-    high
-        See signature."""
+    name : str
+        Argument name for the error message.
+    value : int
+        Value to check.
+    low : int
+        Smallest accepted value.
+    high : int or None
+        Largest accepted value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not an integer, is below ``low``, or is above ``high``.
+    """
     bad = isinstance(value, bool) or not isinstance(value, int) or value < low
     if not bad and high is not None and value > high:
         bad = True

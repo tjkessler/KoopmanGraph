@@ -834,11 +834,12 @@ def test_observation_masks_validation(
             snapshots,
             observation_masks=torch.ones(3, 3, dtype=torch.bool),
         )
-    with pytest.raises(ValueError, match="at least one observed node"):
-        GraphSnapshotSequence(
-            snapshots,
-            observation_masks=torch.zeros(3, 4, dtype=torch.bool),
-        )
+    # A timestep without any reading is a network outage, not an input error.
+    outage = valid.clone()
+    outage[1] = False
+    masked = GraphSnapshotSequence(snapshots, observation_masks=outage)
+    assert not bool(masked.observation_mask_at(1).any())
+    assert not bool(masked.pair_loss_mask(0).any())
 
 
 def test_sequence_slice_preserves_observation_masks(
@@ -1144,12 +1145,12 @@ def test_validate_observation_masks_direct() -> None:
             num_timesteps=2,
             num_nodes=2,
         )
-    with pytest.raises(ValueError, match="at least one observed node"):
-        validate_observation_masks(
-            torch.zeros(2, 2, dtype=torch.bool),
-            num_timesteps=2,
-            num_nodes=2,
-        )
+    outage = validate_observation_masks(
+        torch.zeros(2, 2, dtype=torch.bool),
+        num_timesteps=2,
+        num_nodes=2,
+    )
+    assert not bool(outage.any())
 
 
 def test_neighbor_window_sampler_rejects_dynamic_topology(

@@ -288,7 +288,7 @@ def test_explain_representation_rejects_hetero_data() -> None:
     hetero = HeteroData()
     hetero["n"].x = torch.randn(3, 3)
     hetero["n", "to", "n"].edge_index = torch.tensor([[0, 1], [1, 2]], dtype=torch.long)
-    with pytest.raises(TypeError, match="homogeneous"):
+    with pytest.raises(TypeError, match="HeteroData is not supported"):
         explain_representation(model, hetero, epochs=2)
 
 

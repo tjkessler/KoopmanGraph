@@ -1,9 +1,6 @@
-"""Structural typing for snapshot sequences without importing containers.
+"""Type of a snapshot sequence, for annotations inside this package.
 
-Leaf module: construction / delay_windows annotate against these Protocols so
-the data package import graph stays ``containers → construction/delay_windows``
-(no reverse edges). Inventory still counts ``TYPE_CHECKING`` imports, so this
-module must not import :mod:`koopman_graph.data.containers`.
+Kept apart from ``containers`` so that the modules it imports can use the type.
 """
 
 from __future__ import annotations
@@ -16,12 +13,11 @@ from torch_geometric.data import Data
 
 @runtime_checkable
 class SnapshotSequenceLike(Protocol):
-    """Minimal sequence surface used by delay-window / Hankel builders.
+    """The attributes that delay-window functions need from a sequence.
 
     Notes
     -----
-    Satisfied by :class:`~koopman_graph.data.GraphSnapshotSequence`. Kept free
-    of ``containers`` imports so construction / delay peers stay acyclic.
+    Satisfied by :class:`~koopman_graph.GraphSnapshotSequence`.
     """
 
     @property
@@ -128,7 +124,11 @@ class SnapshotSequenceLike(Protocol):
         ...
 
     def observation_mask_at(self, index: int) -> Tensor | None:
-        """Return the observation mask at ``index``, if any.
+        """Return the observation mask at ``index``.
+
+        Check :attr:`has_observation_masks` first.
+        :class:`~koopman_graph.GraphSnapshotSequence` raises ``ValueError`` when it has
+        no masks.
 
         Parameters
         ----------
@@ -138,6 +138,6 @@ class SnapshotSequenceLike(Protocol):
         Returns
         -------
         Tensor or None
-            Boolean mask for that timestep, or ``None``.
+            Boolean mask for that timestep.
         """
         ...

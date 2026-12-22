@@ -37,6 +37,7 @@ def test_package_import_and_all() -> None:
         "DistributedWindowSampler",
         "KoopmanLightningModule",
         "all_reduce_mean",
+        "average_gradients",
         "barrier",
         "fit_ensemble_with_ray",
         "fit_with_fabric",

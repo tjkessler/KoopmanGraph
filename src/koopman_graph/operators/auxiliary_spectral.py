@@ -1,27 +1,19 @@
-"""Auxiliary-network spectral parameterization for continuous generators.
+"""A generator whose eigenvalues depend on the state (``"auxiliary_spectral"``).
 
-Implements a Lusch-style parametric / locally linear spectrum: an MLP maps
-latent state ``z`` to instantaneous eigenvalues that assemble a block-diagonal
-rotation–scaling generator ``L(z)``. This is **not** a fixed global Koopman
-matrix and does **not** certify global spectral-radius / Hurwitz bounds.
-
-Also hosts state-dependent advance / inverse / reset helpers used by
-:class:`~koopman_graph.operators.continuous.ContinuousKoopmanOperator` when
-``parameterization="auxiliary_spectral"``. Van Loan factor construction lives
-in :mod:`koopman_graph.operators.continuous_van_loan`; structural / dense
-assembly in :mod:`koopman_graph.operators.continuous_parameterizations`;
-fixed-generator advance / inverse execution in
-:mod:`koopman_graph.operators.continuous_propagation`; continuous remains the
-thin orchestrator.
+A network maps the latent state ``z`` to eigenvalues, which fill a block-diagonal
+generator ``L(z)`` as in Lusch et al. (2018). ``L(z)`` is held constant during each
+step.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
 from koopman_graph.operators.continuous_van_loan import van_loan_factors
 from koopman_graph.operators.contract import InitMode
 from koopman_graph.operators.control import (
@@ -32,30 +24,29 @@ from koopman_graph.operators.control import (
 
 DEFAULT_AUXILIARY_HIDDEN_DIMS: tuple[int, ...] = (64, 64)
 
-# Frozen-generator Van Loan step: ``(z, delta_t, control, *, generator) -> z'``.
+# Step with a fixed generator: ``(z, delta_t, control, *, generator) -> z'``.
 VanLoanAdvanceFn = Callable[..., Tensor]
 
 
 def normalize_auxiliary_hidden_dims(
     hidden_dims: Sequence[int] | None,
 ) -> tuple[int, ...]:
-    """Validate and normalize auxiliary MLP hidden widths.
+    """Check the hidden widths of the network and return them as a tuple.
 
     Parameters
     ----------
     hidden_dims : sequence of int or None
-        Per-layer widths. ``None`` selects
-        :data:`DEFAULT_AUXILIARY_HIDDEN_DIMS`.
+        Width of each hidden layer. ``None`` selects ``(64, 64)``.
 
     Returns
     -------
     tuple of int
-        Non-empty tuple of positive hidden widths.
+        Positive widths, at least one.
 
     Raises
     ------
     ValueError
-        If empty or any width is not a positive integer.
+        If there are no widths or one is not positive.
     """
     dims = (
         DEFAULT_AUXILIARY_HIDDEN_DIMS
@@ -72,20 +63,20 @@ def normalize_auxiliary_hidden_dims(
 
 
 def spectral_output_dim(latent_dim: int) -> int:
-    """Return the auxiliary network output size for ``latent_dim``.
+    """Return the number of network outputs for a latent width.
 
-    Each complex conjugate pair contributes ``(μ, ω)`` (two scalars). An odd
-    leftover dimension contributes one real eigenvalue.
+    Each pair of latent dimensions needs a decay rate and a frequency. An odd remaining
+    dimension needs one real eigenvalue.
 
     Parameters
     ----------
     latent_dim : int
-        Generator dimension.
+        Width of the latent state.
 
     Returns
     -------
     int
-        Output feature count ``2 * (latent_dim // 2) + (latent_dim % 2)``.
+        ``2 * (latent_dim // 2) + latent_dim % 2``.
     """
     n_pairs = latent_dim // 2
     n_real = latent_dim % 2
@@ -97,25 +88,24 @@ def assemble_block_diagonal_generator(
     omega: Tensor,
     real_eig: Tensor | None,
 ) -> Tensor:
-    """Assemble a real block-diagonal rotation–scaling generator.
+    """Assemble a block-diagonal generator from eigenvalues.
 
-    Complex pairs use blocks::
+    Each pair of eigenvalues ``μ ± iω`` becomes a block::
 
         [[μ, -ω],
          [ω,  μ]]
 
-    with eigenvalues ``μ ± iω``. An optional trailing real eigenvalue fills an
-    odd leftover dimension.
+    A real eigenvalue fills the remaining dimension when the latent width is odd.
 
     Parameters
     ----------
     mu : Tensor
-        Real parts with shape ``(..., n_pairs)``.
+        Real parts ``μ`` with shape ``(..., n_pairs)``.
     omega : Tensor
-        Imaginary / angular frequencies with shape ``(..., n_pairs)``.
+        Angular frequencies ``ω`` with shape ``(..., n_pairs)``.
     real_eig : Tensor or None
-        Optional real eigenvalues with shape ``(..., 1)`` when ``latent_dim``
-        is odd; ``None`` when even.
+        Real eigenvalue with shape ``(..., 1)`` for an odd latent width, otherwise
+        ``None``.
 
     Returns
     -------
@@ -125,7 +115,7 @@ def assemble_block_diagonal_generator(
     Raises
     ------
     ValueError
-        If pair / real shapes are inconsistent.
+        If the shapes do not match.
     """
     if mu.shape != omega.shape:
         msg = (
@@ -136,9 +126,9 @@ def assemble_block_diagonal_generator(
     n_pairs = mu.shape[-1]
     leading = mu.shape[:-1]
     latent_dim = 2 * n_pairs + (0 if real_eig is None else 1)
-    flat_mu = mu.reshape(-1, n_pairs)
-    flat_omega = omega.reshape(-1, n_pairs)
-    batch = flat_mu.shape[0]
+    batch = math.prod(leading)
+    flat_mu = mu.reshape(batch, n_pairs)
+    flat_omega = omega.reshape(batch, n_pairs)
     generator = mu.new_zeros(batch, latent_dim, latent_dim)
 
     for pair in range(n_pairs):
@@ -172,24 +162,24 @@ def split_auxiliary_spectrum(
     *,
     latent_dim: int,
 ) -> tuple[Tensor, Tensor, Tensor | None]:
-    """Split auxiliary network outputs into ``(μ, ω, real_eig)``.
+    """Split the network output into real parts, frequencies, and the real eigenvalue.
 
     Parameters
     ----------
     raw : Tensor
-        Network outputs with shape ``(..., spectral_output_dim)``.
+        Network output with last dimension ``spectral_output_dim(latent_dim)``.
     latent_dim : int
-        Target generator dimension.
+        Width of the latent state.
 
     Returns
     -------
     tuple[Tensor, Tensor, Tensor or None]
-        Real parts, frequencies, and optional real eigenvalue tensor.
+        ``μ``, ``ω`` before the positivity map, and the real eigenvalue or ``None``.
 
     Raises
     ------
     ValueError
-        If the trailing dimension does not match ``latent_dim``.
+        If the last dimension does not match ``latent_dim``.
     """
     expected = spectral_output_dim(latent_dim)
     if raw.shape[-1] != expected:
@@ -208,14 +198,18 @@ def split_auxiliary_spectrum(
 
 
 class AuxiliarySpectralNetwork(nn.Module):
-    """MLP mapping latent state to instantaneous spectral parameters.
+    """Network that maps a latent state to the eigenvalues of ``L(z)``.
+
+    Used by :class:`~koopman_graph.ContinuousKoopmanOperator` with
+    ``parameterization="auxiliary_spectral"``. Real parts may have either sign, so
+    nothing prevents growing modes.
 
     Parameters
     ----------
     latent_dim : int
-        Latent / generator dimension.
+        Width of the latent state.
     hidden_dims : sequence of int or None, optional
-        Hidden layer widths. Default is ``(64, 64)``.
+        Hidden widths. Default is ``(64, 64)``.
     """
 
     def __init__(
@@ -223,14 +217,19 @@ class AuxiliarySpectralNetwork(nn.Module):
         latent_dim: int,
         hidden_dims: Sequence[int] | None = None,
     ) -> None:
-        """Build the MLP for instantaneous spectral parameters.
+        """Build the network.
 
         Parameters
         ----------
         latent_dim : int
-            Latent / generator dimension.
+            Width of the latent state.
         hidden_dims : sequence of int or None, optional
-            Hidden layer widths. Default is ``(64, 64)``.
+            Hidden widths. Default is ``(64, 64)``.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim`` or a hidden width is below 1, or ``hidden_dims`` is empty.
         """
         super().__init__()
         if latent_dim < 1:
@@ -250,18 +249,12 @@ class AuxiliarySpectralNetwork(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
-        """Initialize layers toward a near-zero (mildly damped) spectrum.
-
-        Returns
-        -------
-        None
-        """
+        """Start with slightly damped oscillations that do not depend on the state."""
         for module in self.net.modules():
             if isinstance(module, nn.Linear):
                 nn.init.xavier_uniform_(module.weight)
                 nn.init.zeros_(module.bias)
-        # Near-constant initial spectrum: zero final weights, mild biases.
-        # Gradients can then differentiate ω(z) / μ(z) from the advance loss.
+        # Zero final weights give a constant spectrum. The biases below set its value.
         final = self.net[-1]
         assert isinstance(final, nn.Linear)
         with torch.no_grad():
@@ -269,16 +262,15 @@ class AuxiliarySpectralNetwork(nn.Module):
             n_pairs = self.latent_dim // 2
             if n_pairs > 0:
                 final.bias[:n_pairs].fill_(-0.05)
-                # softplus(0) ≈ 0.693 → ω ≈ 0.694 after the +1e-3 floor
+                # softplus(0) + 1e-3 gives ω ≈ 0.694
                 final.bias[n_pairs : 2 * n_pairs].zero_()
             if self.latent_dim % 2 == 1:
                 final.bias[-1].fill_(-0.05)
 
     def forward(self, z: Tensor) -> tuple[Tensor, Tensor, Tensor | None]:
-        """Map latent states to ``(μ, ω, real_eig)``.
+        """Return the eigenvalue parameters ``(μ, ω, real_eig)`` at given latent states.
 
-        Frequencies ``ω`` are passed through ``softplus`` so instantaneous
-        oscillatory rates stay positive (Lusch-style continuous spectra).
+        Frequencies pass through ``softplus`` and are always positive.
 
         Parameters
         ----------
@@ -288,7 +280,13 @@ class AuxiliarySpectralNetwork(nn.Module):
         Returns
         -------
         tuple[Tensor, Tensor, Tensor or None]
-            Spectral parameters for :func:`assemble_block_diagonal_generator`.
+            Real parts, angular frequencies, and the real eigenvalue or ``None``, as
+            :func:`assemble_block_diagonal_generator` expects them.
+
+        Raises
+        ------
+        ValueError
+            If the last dimension of ``z`` is not ``latent_dim``.
         """
         if z.shape[-1] != self.latent_dim:
             msg = (
@@ -304,7 +302,7 @@ class AuxiliarySpectralNetwork(nn.Module):
         return mu, omega, real_eig
 
     def generator_at(self, z: Tensor) -> Tensor:
-        """Return the state-dependent generator ``L(z)``.
+        """Return the generator ``L(z)`` at given latent states.
 
         Parameters
         ----------
@@ -314,27 +312,26 @@ class AuxiliarySpectralNetwork(nn.Module):
         Returns
         -------
         Tensor
-            ``L(z)`` with shape ``(..., latent_dim, latent_dim)`` (or
-            ``(latent_dim, latent_dim)`` when ``z`` is 1-D).
+            Matrices with shape ``(..., latent_dim, latent_dim)``.
         """
         mu, omega, real_eig = self.forward(z)
         return assemble_block_diagonal_generator(mu, omega, real_eig)
 
 
 def apply_batched_transition(z: Tensor, transition: Tensor) -> Tensor:
-    """Apply ``z @ K.T`` for a possibly batched transition ``K``.
+    """Return ``z @ K.T`` for one matrix or one matrix per state.
 
     Parameters
     ----------
     z : Tensor
-        Latents ``(..., d)``.
+        Latent states with shape ``(..., d)``.
     transition : Tensor
         ``K`` with shape ``(d, d)`` or ``(..., d, d)``.
 
     Returns
     -------
     Tensor
-        Advanced latents with the same shape as ``z``.
+        Next latent states with the shape of ``z``.
     """
     if transition.ndim == 2:
         return z @ transition.T
@@ -346,23 +343,23 @@ def advance_uncontrolled(
     generator: Tensor,
     delta_t: Tensor,
 ) -> Tensor:
-    """Uncontrolled advance with a frozen state-dependent generator ``L(z)``.
+    """Advance latent states without control, holding ``L(z)`` constant.
 
     Parameters
     ----------
     z : Tensor
-        Latent states.
+        Latent states with shape ``(..., d)``.
     generator : Tensor
-        Frozen ``L(z)`` matching ``z``'s batch axes.
+        ``L(z)`` with shape ``(..., d, d)``.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
 
     Returns
     -------
     Tensor
-        Advanced latents.
+        Latent states after ``delta_t``.
     """
-    transition = torch.linalg.matrix_exp(generator * delta_t)
+    transition = _linalg.matrix_exp(generator * delta_t)
     return apply_batched_transition(z, transition)
 
 
@@ -377,33 +374,55 @@ def advance_controlled(
     coupling: Tensor | None,
     advance_van_loan: VanLoanAdvanceFn,
 ) -> Tensor:
-    """Controlled advance with ``L(z)`` frozen at the step start (locally linear).
+    """Advance latent states with control, holding ``L(z)`` constant.
 
     Parameters
     ----------
     z : Tensor
-        Latent states.
+        Latent states with shape ``(..., d)``.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
     control : Tensor
-        Control with shape ``(control_dim,)`` or ``(num_nodes, control_dim)``.
+        Control with shape ``(control_dim,)`` for all nodes, or
+        ``(num_nodes, control_dim)`` per node.
     generator : Tensor
-        Frozen ``L(z)`` matching ``z``'s batch axes.
+        ``L(z)`` with shape ``(..., d, d)``.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the dynamics.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
     coupling : Tensor or None
-        Bilinear coupling stack when ``control_mode="bilinear"``.
+        Bilinear matrices ``N``, required when ``control_mode="bilinear"``.
     advance_van_loan : callable
-        Frozen-generator Van Loan step
-        ``(z, delta_t, control, *, generator) -> Tensor``.
+        Step with a fixed generator, called as ``(z, delta_t, control, *, generator)``.
 
     Returns
     -------
     Tensor
-        Advanced latents.
+        Latent states after ``delta_t``.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is not one- or two-dimensional, if inputs per node do not match
+        the nodes of ``z``, or if ``coupling`` is missing for bilinear control.
     """
+    if control.ndim == 2 and z.ndim > 2:
+        return torch.stack(
+            [
+                advance_controlled(
+                    states,
+                    delta_t,
+                    control,
+                    generator=generators,
+                    control_mode=control_mode,
+                    latent_dim=latent_dim,
+                    coupling=coupling,
+                    advance_van_loan=advance_van_loan,
+                )
+                for states, generators in zip(z, generator, strict=True)
+            ]
+        )
     if control_mode == "additive":
         if control.ndim == 1:
             if z.ndim == 1:
@@ -500,27 +519,27 @@ def _invert_van_loan_step(
     delta_t: Tensor,
     latent_dim: int,
 ) -> Tensor:
-    """Invert one Van Loan step for a frozen generator.
+    """Undo a step with control under a fixed generator.
 
     Parameters
     ----------
     state : Tensor
-        Latents after the forward interval.
+        Latent states at the end of the interval.
     control : Tensor
         Control applied during the interval.
     generator : Tensor
-        Frozen generator ``L(z)`` or ``L_eff``.
+        Generator of the step.
     control_matrix : Tensor
-        Continuous control matrix ``B``.
+        Control matrix ``B``.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Approximate pre-step latents.
+        Latent states at the start of the interval.
     """
     phi11, phi12 = van_loan_factors(generator, control_matrix, delta_t)
     if control.ndim == 1:
@@ -547,30 +566,51 @@ def inverse_advance_bilinear(
     coupling: Tensor,
     latent_dim: int,
 ) -> Tensor:
-    """Inverse bilinear step under auxiliary ``L(z)`` linearization.
+    """Recover the state before a bilinear step, using ``L`` at the later state.
 
     Parameters
     ----------
     z : Tensor
-        Latents after advancing over ``Δt``.
+        Latent states at the end of the interval.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
     control : Tensor
-        Control applied during the forward interval.
+        Control applied during the interval.
     generator : Tensor
-        Frozen ``L(z)`` at the post-step state.
+        ``L(z)`` at the end of the interval.
     control_matrix : Tensor
-        Continuous control matrix ``B``.
+        Control matrix ``B``.
     coupling : Tensor
-        Bilinear coupling stack.
+        Bilinear matrices ``N``.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Approximate recovered latents.
+        Approximate latent states at the start of the interval.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is not one- or two-dimensional, or if inputs per node do not
+        match the nodes of ``z``.
     """
+    if control.ndim == 2 and z.ndim > 2:
+        return torch.stack(
+            [
+                inverse_advance_bilinear(
+                    states,
+                    delta_t,
+                    control,
+                    generator=generators,
+                    control_matrix=control_matrix,
+                    coupling=coupling,
+                    latent_dim=latent_dim,
+                )
+                for states, generators in zip(z, generator, strict=True)
+            ]
+        )
     if control.ndim == 1:
         if z.ndim == 1:
             l_eff = effective_bilinear_matrix(generator, control, coupling)
@@ -640,44 +680,66 @@ def inverse_advance(
     control_matrix: Tensor | None,
     coupling: Tensor | None,
 ) -> Tensor:
-    """Approximate inverse step using ``L(z)`` at the post-step state.
+    """Recover the state before a step approximately.
 
-    Exact inversion would require the pre-step state that parameterized
-    ``L(z_t)``. This uses the local linearization at the available post-step
-    ``z`` (suitable for soft backward-consistency losses).
+    The exact inverse needs ``L`` at the start of the interval, which is unknown. This
+    uses ``L`` at the end instead, which is accurate when the state changes little.
 
     Parameters
     ----------
     z : Tensor
-        Latents after advancing over ``Δt``.
+        Latent states at the end of the interval.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
     control : Tensor or None
-        Control applied during the forward interval.
+        Control applied during the interval, or ``None``.
     generator : Tensor
-        Frozen ``L(z)`` at the post-step state.
+        ``L(z)`` at the end of the interval.
     control_dim : int
-        Operator control dimension (``0`` for uncontrolled).
+        Number of control inputs. ``0`` means no control.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the dynamics.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
     control_matrix : Tensor or None
-        Continuous control matrix ``B`` when ``control_dim > 0``.
+        Control matrix ``B``, required when ``control_dim > 0``.
     coupling : Tensor or None
-        Bilinear coupling stack when ``control_mode="bilinear"``.
+        Bilinear matrices ``N``, required when ``control_mode="bilinear"``.
 
     Returns
     -------
     Tensor
-        Approximate pre-step latents.
+        Approximate latent states at the start of the interval.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is not one- or two-dimensional, if inputs per node do not match
+        the nodes of ``z``, or if ``coupling`` is missing for bilinear control.
     """
     if control_dim == 0:
-        transition = torch.linalg.matrix_exp(generator * (-delta_t))
+        transition = _linalg.matrix_exp(generator * (-delta_t))
         return apply_batched_transition(z, transition)
 
     assert control is not None
     assert control_matrix is not None
+    if control.ndim == 2 and z.ndim > 2:
+        return torch.stack(
+            [
+                inverse_advance(
+                    states,
+                    delta_t,
+                    control,
+                    generator=generators,
+                    control_dim=control_dim,
+                    control_mode=control_mode,
+                    latent_dim=latent_dim,
+                    control_matrix=control_matrix,
+                    coupling=coupling,
+                )
+                for states, generators in zip(z, generator, strict=True)
+            ]
+        )
     if control_mode == "bilinear":
         if coupling is None:
             msg = "bilinear coupling tensor is required for bilinear inverse"
@@ -748,21 +810,18 @@ def reset_auxiliary_network(
     init_mode: InitMode,
     init_scale: float,
 ) -> None:
-    """Reinitialize an auxiliary spectral network for continuous init modes.
+    """Reinitialize the network of an ``"auxiliary_spectral"`` operator.
 
     Parameters
     ----------
     network : AuxiliarySpectralNetwork
-        Auxiliary MLP to reset.
+        Network to reset in place.
     init_mode : InitMode
-        Continuous operator init mode (``identity``, ``identity_noise``,
-        ``xavier``).
+        ``"identity"`` starts at a constant, slightly damped spectrum.
+        ``"identity_noise"`` adds noise to the weights. ``"xavier"`` draws all weights
+        and sets the biases to zero.
     init_scale : float
-        Noise scale for ``identity_noise``.
-
-    Returns
-    -------
-    None
+        Noise scale for ``"identity_noise"``.
 
     Raises
     ------

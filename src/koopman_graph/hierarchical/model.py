@@ -1,14 +1,8 @@
-"""Hierarchical GraphKoopman wrapper: pool → coarse Koopman → unpool.
-
-Composes :class:`~koopman_graph.model.GraphKoopmanModel` without subclassing
-or forking the shared latent rollout loop. Forecasting at the coarsest level
-is faster on large graphs but can lose fine-scale accuracy — this is
-**coarse-level forecasting with learned unpooling**, not P-K-GCN-style
-physics-augmented spatiotemporal super-resolution.
-"""
+"""A model that forecasts a large graph on a smaller one."""
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Sequence
 from pathlib import Path
@@ -18,7 +12,12 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.data import Data, HeteroData
 
-from koopman_graph.data import GraphSnapshotSequence, HeteroGraphSnapshotSequence
+from koopman_graph.data import (
+    GraphSnapshotSequence,
+    HeteroGraphSnapshotSequence,
+    MultiTrajectory,
+)
+from koopman_graph.data.sampling import as_trajectory_list
 from koopman_graph.hierarchical.pooling import (
     PoolingKind,
     PoolSchedule,
@@ -54,22 +53,22 @@ _WRAPPER_NAME = "wrapper.pt"
 
 
 def _encoder_in_channels(model: GraphKoopmanModel) -> int:
-    """Infer scoring feature width from a homogeneous / multiplex encoder.
+    """Return the number of input features of the encoder.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Composed model with integer ``encoder.in_channels``.
+        Model with one node type.
 
     Returns
     -------
     int
-        Positive encoder input width.
+        Number of features per node.
 
     Raises
     ------
     ValueError
-        If ``encoder.in_channels`` is missing or not a positive int.
+        If the encoder does not state one positive number.
     """
     encoder = model.encoder
     in_channels = getattr(encoder, "in_channels", None)
@@ -83,22 +82,22 @@ def _encoder_in_channels(model: GraphKoopmanModel) -> int:
 
 
 def _encoder_out_channels(model: GraphKoopmanModel) -> int:
-    """Return decoded feature width for homogeneous / multiplex unpooling.
+    """Return the number of output features of the decoder.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Composed model with integer ``decoder.out_channels``.
+        Model with one node type.
 
     Returns
     -------
     int
-        Positive decoder output width.
+        Number of features per node.
 
     Raises
     ------
     ValueError
-        If ``decoder.out_channels`` is missing or not a positive int.
+        If the decoder does not state one positive number.
     """
     decoder = model.decoder
     out_channels = getattr(decoder, "out_channels", None)
@@ -109,24 +108,24 @@ def _encoder_out_channels(model: GraphKoopmanModel) -> int:
 
 
 def _channels_by_type(mapping: object, *, role: str) -> dict[str, int]:
-    """Normalize a typed channel mapping to ``{type: positive int}``.
+    """Check a mapping from node type to number of features.
 
     Parameters
     ----------
     mapping : object
-        Encoder / decoder channel mapping.
+        Mapping to check.
     role : str
-        Label for error messages (``"encoder.in_channels"`` / …).
+        Name used in the error message.
 
     Returns
     -------
-    dict[str, int]
-        Per-type positive widths.
+    dict of str to int
+        The checked mapping.
 
     Raises
     ------
     ValueError
-        If ``mapping`` is not a non-empty dict of positive ints.
+        If the mapping is empty or has a number that is not positive.
     """
     if not isinstance(mapping, dict) or not mapping:
         msg = f"could not infer typed {role} for hierarchical pooling"
@@ -141,48 +140,81 @@ def _channels_by_type(mapping: object, *, role: str) -> dict[str, int]:
     return out
 
 
-class HierarchicalGraphKoopmanModel(nn.Module):
-    """Pool a fine graph, advance with a composed GraphKoopman model, unpool.
+def _with_features_of(topology: SnapshotLike, template: SnapshotLike) -> SnapshotLike:
+    """Return a graph with node features, taken from another snapshot if it has none.
 
-    Power-user type under :mod:`koopman_graph.hierarchical` (not on the root
-    façade). Spectrum and graph-operator regularization use the **pooled**
-    topology. Global controls pass through; per-node controls are indexed by
-    the pooling ``perm`` chain so additive and bilinear semantics on the
-    coarse latent match the composed operator.
+    Only the edges of a future graph are used, but pooling needs features.
+
+    Parameters
+    ----------
+    topology : Data or HeteroData
+        Graph that may lack ``x``.
+    template : Data or HeteroData
+        Snapshot with the same nodes and with features.
+
+    Returns
+    -------
+    Data or HeteroData
+        ``topology`` itself, or a shallow copy with features.
+    """
+    if isinstance(topology, HeteroData):
+        missing = [
+            name
+            for name in template.node_types
+            if name not in topology.node_types or topology[name].get("x") is None
+        ]
+        if missing:
+            topology = copy.copy(topology)
+            for name in missing:
+                topology[name].x = template[name].x
+        return topology
+    if topology.x is None:
+        topology = copy.copy(topology)
+        topology.x = template.x
+    return topology
+
+
+class HierarchicalGraphKoopmanModel(nn.Module):
+    """Forecast a large graph from a fraction of its nodes.
+
+    A fraction of the nodes is kept, together with the edges among them. The given model
+    is trained on this coarse graph and forecasts it. Dropped nodes are then
+    interpolated from kept neighbors, which can be much less accurate. The nodes are
+    chosen by random weights that training does not change, so the choice does not adapt
+    to your system.
+
+    Before you use it, check that a :class:`~koopman_graph.model.GraphKoopmanModel` with
+    sampled windows is really too slow, and compare the two on held-out data.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Composed fine→latent→decode model used on the coarsest graph.
+        Model for the coarse graph.
     pool_ratios : sequence of float, optional
-        Per-level retention ratios in ``(0, 1]``. Default ``(0.5,)``.
-        ``(1.0,)`` keeps all nodes (no-op size; may reorder).
+        Fraction of nodes to keep per level, each in ``(0, 1]``. Several values reduce
+        the graph several times. Default is ``(0.5,)``.
     pooling : {"topk", "sag"}, optional
-        PyG pooling operator. Default ``"topk"``.
+        How nodes are ranked: by their features (``"topk"``, default) or by a graph
+        convolution (``"sag"``).
     in_channels : int or None, optional
-        Scoring feature width. Defaults to ``model.encoder.in_channels``.
+        Number of features used for the ranking. Defaults to the input features of the
+        encoder.
     refine_unpool : bool, optional
-        Identity-initialized linear refine after scatter-unpool. Default
-        ``True``.
-    pool_schedule : {"per_snapshot", "hold_perm"}, optional
-        How :meth:`fit` pools the training sequence. ``"per_snapshot"``
-        (default) re-runs TopK/SAG on every timestep so feature-dependent
-        scores stay patch-compatible with 0.7.0. ``"hold_perm"`` pools
-        ``sequence[0]`` once and reuses that perm / coarse topology for all
-        timesteps (faster on static graphs; scores are not recomputed).
+        Learn a linear correction of the interpolated values. It can fit an offset that
+        holds only in the training data, so compare both settings on held-out data.
+        Default is ``False``.
+    pool_schedule : {"hold_perm", "per_snapshot"}, optional
+        When nodes are chosen. ``"hold_perm"`` (default) chooses them once, from the
+        first training snapshot, and uses them for every graph with the same number of
+        nodes. ``"per_snapshot"`` chooses them for each forecast. :meth:`fit` then
+        raises an error if the choice changes within a sequence, because a coarse node
+        would stand for different nodes over time. Models with several edge types need
+        ``"hold_perm"``.
 
     Notes
     -----
-    Multiplex hetero models (``koopman="hetero_graph"``, single node type)
-    score TopK/SAG on the union of relation banks and induce each coarse
-    relation with the same ``perm``. Typed multi-node models pool **per
-    node type** on within-type banks and induce all relation banks
-    (including cross-type) with paired source/destination perms.
-
-    Hetero ``fit`` (multiplex or typed) requires ``pool_schedule="hold_perm"``
-    because feature-dependent ``per_snapshot`` coarse banks are dynamic
-    topology, which hetero ``GraphKoopmanModel.fit`` does not support yet.
-    ``pool_down`` / ``predict`` accept either schedule.
+    ``pool_down(graph)[1]`` lists the kept nodes. :meth:`spectrum` refers to the coarse
+    graph. A control input per node is reduced to the kept nodes.
     """
 
     def __init__(
@@ -192,31 +224,34 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         pool_ratios: Sequence[float] = (0.5,),
         pooling: PoolingKind = "topk",
         in_channels: int | None = None,
-        refine_unpool: bool = True,
-        pool_schedule: PoolSchedule = "per_snapshot",
+        refine_unpool: bool = False,
+        pool_schedule: PoolSchedule = "hold_perm",
     ) -> None:
-        """Store the composed model and build pool / unpool modules.
+        """Create the coarse selection around a model.
 
         Parameters
         ----------
-
         model : GraphKoopmanModel
-            See the function signature / summary for ``model``.
-        pool_ratios : Sequence[float]
-            See the function signature / summary for ``pool_ratios``.
-        pooling : PoolingKind
-            See the function signature / summary for ``pooling``.
-        in_channels : int | None
-            See the function signature / summary for ``in_channels``.
-        refine_unpool : bool
-            See the function signature / summary for ``refine_unpool``.
-        pool_schedule : PoolSchedule
-            See the function signature / summary for ``pool_schedule``.
+            Model for the coarse graph.
+        pool_ratios : sequence of float, optional
+            Fraction of nodes to keep per level. Default is ``(0.5,)``.
+        pooling : {"topk", "sag"}, optional
+            How nodes are ranked. Default is ``"topk"``.
+        in_channels : int or None, optional
+            Number of features used for the ranking. ``None`` reads it from the encoder.
+            Must be ``None`` with several node types.
+        refine_unpool : bool, optional
+            Learn a linear correction of the interpolated values. Default is ``False``.
+        pool_schedule : {"hold_perm", "per_snapshot"}, optional
+            When nodes are chosen. Default is ``"hold_perm"``.
 
-        Notes
-        -----
-
-        Constructor parameters are documented on the class."""
+        Raises
+        ------
+        ValueError
+            If an option is invalid.
+        TypeError
+            If the node types of the model do not fit together.
+        """
         super().__init__()
         uses_hetero = bool(getattr(model, "uses_hetero_koopman", False))
         uses_typed = uses_hetero and bool(getattr(model, "uses_typed_hetero", False))
@@ -263,6 +298,11 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         self.pool_ratios = tuple(float(r) for r in pool_ratios)
         self.pooling: PoolingKind = pooling
         self.pool_schedule: PoolSchedule = pool_schedule
+        self.refine_unpool = bool(refine_unpool)
+        # Selection made by fit: node counts per type, and one tuple of kept indices
+        # (per type) for each level.
+        self._held_num_nodes: tuple[int, ...] | None = None
+        self._held_perms: tuple[tuple[Tensor, ...], ...] | None = None
 
         if uses_typed:
             if in_channels is not None:
@@ -293,7 +333,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             self.out_channels_by_type = {
                 node_type: out_by_type[node_type] for node_type in self._node_types
             }
-            # Scalar fields unused for typed; kept for wrapper payload shape.
+            # Not used with several node types, but saved with the model.
             self.in_channels = -1
             self.out_channels = -1
             self.pool_layers = nn.ModuleDict(
@@ -349,23 +389,23 @@ class HierarchicalGraphKoopmanModel(nn.Module):
 
     @property
     def n_levels(self) -> int:
-        """Return the number of pooling levels.
+        """Return how many times the graph is reduced.
 
         Returns
         -------
         int
-            Number of configured pooling ratios.
+            Length of ``pool_ratios``.
         """
         return len(self.pool_ratios)
 
     @property
     def control_dim(self) -> int:
-        """Return the exogenous control dimension of the composed model.
+        """Return the number of control inputs of the model.
 
         Returns
         -------
         int
-            Control feature width.
+            Number of control inputs.
         """
         return self.model.control_dim
 
@@ -374,22 +414,40 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         graph: Tensor | SnapshotLike,
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
+        *,
+        selection: Sequence[PoolStep] | None = None,
     ) -> tuple[SnapshotLike, list[PoolStep]]:
-        """Apply all pooling levels fine → coarse.
+        """Reduce a graph to the kept nodes.
+
+        The kept nodes have their original features and order.
 
         Parameters
         ----------
         graph : Tensor, Data, or HeteroData
-            Fine snapshot or node features. ``HeteroData`` is required when
-            the composed model is hetero (multiplex or typed).
-        edge_index, edge_weight
-            Required when ``graph`` is a tensor (homogeneous only).
+            Snapshot or node features. Models with several edge types need
+            ``HeteroData``.
+        edge_index, edge_weight : Tensor or None, optional
+            Edges and weights, for tensor input.
+        selection : sequence of PoolStep or None, optional
+            Nodes to keep, from an earlier call. ``None`` uses those chosen in
+            :meth:`fit` if the number of nodes is the same, and otherwise ranks the
+            nodes of ``graph``.
 
         Returns
         -------
         tuple
-            Coarse ``Data`` or multiplex ``HeteroData`` and per-level
-            :class:`PoolStep` metadata (fine→coarse order).
+            The coarse snapshot, and one :class:`PoolStep` per level, from fine to
+            coarse.
+
+        Raises
+        ------
+        TypeError
+            If ``graph`` is ``HeteroData`` and the model has a single node and edge
+            type, or the reverse.
+        ValueError
+            If ``selection`` was made for another number of nodes or levels, the graph
+            lacks node features or a node or edge type of the model, or tensor input
+            comes without ``edge_index``.
         """
         if self._uses_hetero:
             if not isinstance(graph, HeteroData):
@@ -399,8 +457,8 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 )
                 raise TypeError(msg)
             if self._uses_typed:
-                return self._pool_down_typed(graph)
-            return self._pool_down_multiplex(graph)
+                return self._pool_down_typed(graph, selection)
+            return self._pool_down_multiplex(graph, selection)
         if isinstance(graph, HeteroData):
             msg = (
                 "homogeneous HierarchicalGraphKoopmanModel cannot pool "
@@ -411,11 +469,12 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         x, edge_index, edge_weight = resolve_snapshot_inputs(
             graph, edge_index, edge_weight
         )
+        perms = self._perms_to_keep((x.size(0),), selection)
         steps: list[PoolStep] = []
-        for layer in self.pool_layers:
-            num_fine = x.size(0)
+        for layer, (held,) in zip(self.pool_layers, perms, strict=True):
+            num_fine, fine_index, fine_weight = x.size(0), edge_index, edge_weight
             x, edge_index, edge_weight, perm = apply_pool_layer(
-                layer, x, edge_index, edge_weight
+                layer, x, edge_index, edge_weight, perm=held
             )
             steps.append(
                 PoolStep(
@@ -423,25 +482,82 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                     num_fine=num_fine,
                     edge_index=edge_index,
                     edge_weight=edge_weight,
+                    fine_edge_index=fine_index,
+                    fine_edge_weight=fine_weight,
                 )
             )
         return snapshot_from_features(x, edge_index, edge_weight), steps
 
+    def _perms_to_keep(
+        self,
+        num_nodes: tuple[int, ...],
+        selection: Sequence[PoolStep] | None,
+    ) -> Sequence[tuple[Tensor | None, ...]]:
+        """Return the nodes to keep, if they are already decided.
+
+        Parameters
+        ----------
+        num_nodes : tuple of int
+            Number of nodes per type.
+        selection : sequence of PoolStep or None
+            Requested selection. ``None`` uses the stored one.
+
+        Returns
+        -------
+        sequence of tuple
+            For each level, the kept indices per type. ``None`` leaves the choice to the
+            pooling layer.
+
+        Raises
+        ------
+        ValueError
+            If ``selection`` does not match the number of nodes or levels.
+        """
+        if selection is not None:
+            if len(selection) != self.n_levels:
+                msg = f"expected {self.n_levels} pool steps, got {len(selection)}"
+                raise ValueError(msg)
+            first = selection[0]
+            selected_from = first.typed_num_fine or (first.num_fine,)
+            if selected_from != num_nodes:
+                msg = (
+                    f"pool selection covers {selected_from} nodes but the graph "
+                    f"has {num_nodes}"
+                )
+                raise ValueError(msg)
+            return [step.typed_perms or (step.perm,) for step in selection]
+        if (
+            self.pool_schedule == "hold_perm"
+            and self._held_perms is not None
+            and self._held_num_nodes == num_nodes
+        ):
+            return self._held_perms
+        return [(None,) * len(num_nodes)] * self.n_levels
+
     def _pool_down_multiplex(
         self,
         graph: HeteroData,
+        selection: Sequence[PoolStep] | None = None,
     ) -> tuple[HeteroData, list[PoolStep]]:
-        """Pool a multiplex hetero snapshot on the union of relation banks.
+        """Reduce a snapshot with several edge types.
 
         Parameters
         ----------
         graph : HeteroData
-            Multiplex fine snapshot.
+            Snapshot with one node type.
+        selection : sequence of PoolStep or None, optional
+            Nodes to keep; see :meth:`pool_down`.
 
         Returns
         -------
         tuple
-            Coarse multiplex ``HeteroData`` and :class:`PoolStep` metadata.
+            The coarse snapshot, and one :class:`PoolStep` per level.
+
+        Raises
+        ------
+        ValueError
+            If ``graph`` has several node types, lacks an edge type of the model, or has
+            no node features.
         """
         if len(tuple(graph.node_types)) != 1:
             msg = (
@@ -467,13 +583,11 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             msg = f"HeteroData node type {self._node_type!r} is missing features x"
             raise ValueError(msg)
         union_index = union_relation_edge_index(edge_indices)
-        union_weight: Tensor | None = None
+        perms = self._perms_to_keep((x.size(0),), selection)
         steps: list[PoolStep] = []
-        for layer in self.pool_layers:
-            num_fine = x.size(0)
-            x, union_index, union_weight, perm = apply_pool_layer(
-                layer, x, union_index, union_weight
-            )
+        for layer, (held,) in zip(self.pool_layers, perms, strict=True):
+            num_fine, fine_index = x.size(0), union_index
+            x, union_index, _, perm = apply_pool_layer(layer, x, union_index, perm=held)
             rel_indices, rel_weights = induce_relation_banks(
                 perm,
                 num_fine,
@@ -487,9 +601,10 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                     perm=perm,
                     num_fine=num_fine,
                     edge_index=union_index,
-                    edge_weight=union_weight,
+                    edge_weight=None,
                     relation_edge_indices=rel_indices,
                     relation_edge_weights=rel_weights,
+                    fine_edge_index=fine_index,
                 )
             )
         coarse = multiplex_snapshot_from_features(
@@ -504,18 +619,27 @@ class HierarchicalGraphKoopmanModel(nn.Module):
     def _pool_down_typed(
         self,
         graph: HeteroData,
+        selection: Sequence[PoolStep] | None = None,
     ) -> tuple[HeteroData, list[PoolStep]]:
-        """Pool a typed hetero snapshot with per-type TopK/SAG permutations.
+        """Reduce a snapshot with several node types.
 
         Parameters
         ----------
         graph : HeteroData
-            Typed fine snapshot.
+            Snapshot with several node types.
+        selection : sequence of PoolStep or None, optional
+            Nodes to keep; see :meth:`pool_down`.
 
         Returns
         -------
         tuple
-            Coarse typed ``HeteroData`` and :class:`PoolStep` metadata.
+            The coarse snapshot, and one :class:`PoolStep` per level.
+
+        Raises
+        ------
+        ValueError
+            If ``graph`` has other node types than the model, lacks one of its edge
+            types, or has a node type without features.
         """
         present_nodes = {str(t) for t in graph.node_types}
         expected_nodes = set(self._node_types)
@@ -547,6 +671,9 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             features[node_type] = x
 
         assert isinstance(self.pool_layers, nn.ModuleDict)
+        perms = self._perms_to_keep(
+            tuple(int(features[name].size(0)) for name in self._node_types), selection
+        )
         steps: list[PoolStep] = []
         for level in range(self.n_levels):
             num_fine_by_type = {
@@ -554,21 +681,17 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 for node_type in self._node_types
             }
             perms_by_type: dict[str, Tensor] = {}
-            scoring_edges_first: Tensor | None = None
-            for node_type in self._node_types:
+            fine_edges: list[Tensor] = []
+            for node_type, held in zip(self._node_types, perms[level], strict=True):
                 layer = self.pool_layers[node_type][level]
                 scoring = within_type_scoring_edge_index(
                     self._edge_types,
                     edge_indices,
                     node_type=node_type,
                 )
-                if scoring_edges_first is None:
-                    scoring_edges_first = scoring
+                fine_edges.append(scoring)
                 x_c, _edge_c, _w_c, perm = apply_pool_layer(
-                    layer,
-                    features[node_type],
-                    scoring,
-                    None,
+                    layer, features[node_type], scoring, perm=held
                 )
                 features[node_type] = x_c
                 perms_by_type[node_type] = perm
@@ -586,11 +709,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 PoolStep(
                     perm=perms_by_type[first_type],
                     num_fine=num_fine_by_type[first_type],
-                    edge_index=(
-                        scoring_edges_first
-                        if scoring_edges_first is not None
-                        else features[first_type].new_zeros(2, 0, dtype=torch.long)
-                    ),
+                    edge_index=fine_edges[0],
                     edge_weight=None,
                     relation_edge_indices=rel_indices,
                     relation_edge_weights=rel_weights,
@@ -601,6 +720,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                     typed_num_fine=tuple(
                         num_fine_by_type[node_type] for node_type in self._node_types
                     ),
+                    typed_fine_edge_indices=tuple(fine_edges),
                 )
             )
         coarse = typed_snapshot_from_features(
@@ -619,23 +739,30 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         *,
         levels: int | None = None,
     ) -> Tensor | dict[str, Tensor]:
-        """Unpool coarse features toward fine resolution.
+        """Return from the coarse graph toward the full graph.
 
         Parameters
         ----------
-        coarse_x : Tensor or dict[str, Tensor]
-            Features at the coarsest level (or an intermediate start).
-            Typed hetero models require a ``{node_type: features}`` mapping.
+        coarse_x : Tensor or dict of str to Tensor
+            Features on the coarse graph, per type if there are several.
         steps : sequence of PoolStep
-            Pool metadata in fine→coarse order (same as :meth:`pool_down`).
+            Result of :meth:`pool_down`, from fine to coarse.
         levels : int or None, optional
-            Number of unpool steps from the coarse end. ``None`` fully restores
-            the finest node count.
+            Number of levels to undo. ``None`` returns to the full graph.
 
         Returns
         -------
-        Tensor or dict[str, Tensor]
-            Features after the requested unpool steps (dict when typed).
+        Tensor or dict of str to Tensor
+            Features on the finer graph.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` does not have one entry per level, or ``levels`` is negative or
+            above the number of levels.
+        TypeError
+            If ``coarse_x`` is not a dictionary for a model with several node types, or
+            is a dictionary for another model.
         """
         if len(steps) != self.n_levels:
             msg = f"expected {self.n_levels} pool steps, got {len(steps)}"
@@ -660,11 +787,17 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             raise TypeError(msg)
         assert isinstance(self.unpool_layers, nn.ModuleList)
         x = coarse_x
-        # Unpool reverse: last pool step first.
+        # Undo the last pooling step first.
         for offset in range(n_unpool):
             step = steps[-(offset + 1)]
             unpool = self.unpool_layers[-(offset + 1)]
-            x = unpool(x, step.perm, step.num_fine)
+            x = unpool(
+                x,
+                step.perm,
+                step.num_fine,
+                step.fine_edge_index,
+                step.fine_edge_weight,
+            )
         return x
 
     def _unpool_up_typed(
@@ -674,21 +807,26 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         *,
         levels: int,
     ) -> dict[str, Tensor]:
-        """Unpool typed coarse features with per-type ScatterUnpool modules.
+        """Return toward the full graph with several node types.
 
         Parameters
         ----------
-        coarse_by_type : dict[str, Tensor]
-            Coarse features keyed by node type.
+        coarse_by_type : dict of str to Tensor
+            Coarse features per type.
         steps : sequence of PoolStep
-            Fine→coarse metadata with typed perm fields.
+            Result of :meth:`pool_down`, from fine to coarse.
         levels : int
-            Number of unpool steps from the coarse end.
+            Number of levels to undo.
 
         Returns
         -------
-        dict[str, Tensor]
-            Features after ``levels`` unpool steps.
+        dict of str to Tensor
+            Features on the finer graph, per type.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` was made for a graph with one node type.
         """
         assert isinstance(self.unpool_layers, nn.ModuleDict)
         features = {
@@ -703,30 +841,31 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             ):
                 msg = "typed unpool requires typed perm fields on PoolStep"
                 raise ValueError(msg)
-            for node_type, perm, num_fine in zip(
+            fine_edges = step.typed_fine_edge_indices or (None,) * len(step.typed_perms)
+            for node_type, perm, num_fine, edges in zip(
                 step.typed_node_types,
                 step.typed_perms,
                 step.typed_num_fine,
+                fine_edges,
                 strict=True,
             ):
                 unpool = self.unpool_layers[node_type][-(offset + 1)]
-                features[node_type] = unpool(features[node_type], perm, num_fine)
+                features[node_type] = unpool(features[node_type], perm, num_fine, edges)
         return features
 
     def _perms(self, steps: Sequence[PoolStep]) -> list[Tensor]:
-        """Extract fine-to-coarse node permutations.
+        """Return the kept nodes of every level.
 
         Parameters
         ----------
-
-        steps : Sequence[PoolStep]
-            See the function signature / summary for ``steps``.
+        steps : sequence of PoolStep
+            Result of :meth:`pool_down`.
 
         Returns
         -------
-
         list of Tensor
-            One permutation per pooling level."""
+            Kept indices per level.
+        """
         return [step.perm for step in steps]
 
     def _pool_controls(
@@ -734,40 +873,44 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         controls: Sequence[Tensor] | None,
         steps: Sequence[PoolStep],
     ) -> list[Tensor] | None:
-        """Pool global or per-node controls through the permutation chain.
+        """Reduce control inputs to the kept nodes.
 
         Parameters
         ----------
-
-        controls : Sequence[Tensor] | None
-            See the function signature / summary for ``controls``.
-        steps : Sequence[PoolStep]
-            See the function signature / summary for ``steps``.
+        controls : sequence of Tensor or None
+            One control input per step, for the whole graph or per node.
+        steps : sequence of PoolStep
+            Result of :meth:`pool_down`.
 
         Returns
         -------
-
         list of Tensor or None
-            Coarse controls, or ``None`` when controls are absent."""
+            Reduced inputs, or ``None`` without control.
+        """
         if controls is None:
             return None
         perms = self._perms(steps)
         return [pool_control(control, perms) for control in controls]
 
     def _resolve_resolution(self, resolution: ResolutionArg) -> int:
-        """Return how many unpool steps to apply from the coarse end.
+        """Return how many levels to undo for a requested resolution.
 
         Parameters
         ----------
-
-        resolution : ResolutionArg
-            See the function signature / summary for ``resolution``.
+        resolution : {"fine", "coarse"} or int
+            Requested resolution; see :meth:`predict`.
 
         Returns
         -------
-
         int
-            Number of unpooling levels."""
+            Number of levels to undo.
+
+        Raises
+        ------
+        ValueError
+            If ``resolution`` is an unknown name or a number outside 0 to the number of
+            levels.
+        """
         if resolution == "coarse":
             return 0
         if resolution == "fine":
@@ -791,32 +934,38 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         edge_weight: Tensor | None = None,
         delta_t: float | None = None,
     ) -> Any:
-        """Spectrum of the composed operator on the **pooled** topology.
-
-        For ``koopman="graph"``, requires pooling a reference graph so the
-        effective matrix uses the coarse ``edge_index`` / node count — never
-        report ``K_self`` alone as the networked spectrum.
+        """Return the spectrum of the model on the coarse graph.
 
         Parameters
         ----------
-
-        reference_graph : Tensor | Data
-            See the function signature / summary for ``reference_graph``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
-        delta_t : float | None
-            See the function signature / summary for ``delta_t``.
+        reference_graph : Tensor, Data, or HeteroData
+            Full graph, or node features ``(num_nodes, channels)``. It is reduced first.
+        edge_index : Tensor or None, optional
+            Edges ``(2, E)``. Required for tensor input.
+        edge_weight : Tensor or None, optional
+            Edge weights ``(E,)``.
+        delta_t : float or None, optional
+            For continuous models, the interval of the step map to analyze. ``None``
+            analyzes the generator.
 
         Returns
         -------
-
-        Any
-            Spectrum result returned by the composed model."""
+        KoopmanSpectrum
+            See :meth:`~koopman_graph.model.GraphKoopmanModel.spectrum`.
+        """
         coarse, _steps = self.pool_down(
             reference_graph, edge_index=edge_index, edge_weight=edge_weight
         )
+        if isinstance(coarse, HeteroData):
+            counts = {name: int(coarse[name].x.size(0)) for name in self._node_types}
+            banks = [coarse[triple] for triple in self._edge_types]
+            return self.model.spectrum(
+                delta_t=delta_t,
+                num_nodes=sum(counts.values()),
+                edge_indices=[bank.edge_index for bank in banks],
+                edge_weights=[bank.get("edge_weight", None) for bank in banks],
+                num_nodes_dict=counts if self._uses_typed else None,
+            )
         return self.model.spectrum(
             delta_t=delta_t,
             edge_index=coarse.edge_index,
@@ -837,45 +986,42 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         *,
         resolution: ResolutionArg = "fine",
     ) -> list[SnapshotLike]:
-        """Pool once, forecast on the coarse graph, optionally unpool.
+        """Forecast on the coarse graph and return to the full graph.
 
         Parameters
         ----------
         initial_graph : Tensor, Data, or HeteroData
-            Fine initial snapshot.
+            Last observed snapshot of the full graph.
         steps : int
-            Forecast horizon.
-        edge_index, edge_weight
-            Topology when ``initial_graph`` is a tensor (homogeneous only).
+            Number of snapshots to forecast.
+        edge_index, edge_weight : Tensor or None, optional
+            Edges and weights, for tensor input.
         controls : sequence of Tensor or None, optional
-            Fine-level controls (global or per-node). Per-node rows are pooled
-            with the initial pooling ``perm`` chain.
+            One control input per step, for the whole graph or per node of the full
+            graph.
         future_topologies : sequence of Data or HeteroData or None, optional
-            Fine future topologies; each is pooled with the **same** pool
-            layers (scores recomputed) before being forwarded to the composed
-            model.
+            Known future edges of the full graph.
         future_presence : Tensor or None, optional
-            Accepted for call-site parity with
-            :class:`~koopman_graph.model.GraphKoopmanModel` /
-            :func:`~koopman_graph.metrics.evaluate_forecast`. Hierarchical
-            pooling does not implement presence-mask hold; the argument must
-            be ``None``.
+            Must be ``None``. Nodes that appear or disappear are not supported.
         history : sequence of Data or HeteroData or None, optional
-            Delay history; each snapshot is pooled independently.
+            Snapshots before ``initial_graph``, for models with delays.
         resolution : {"fine", "coarse"} or int, optional
-            ``"fine"`` / ``n_levels`` fully unpools; ``"coarse"`` / ``0`` returns
-            coarse forecasts; intermediate ints unpool that many levels.
+            ``"fine"`` (default) returns all nodes and ``"coarse"`` only the kept ones.
+            A number undoes that many levels.
 
         Returns
         -------
         list of Data or HeteroData
-            Forecasts at the requested resolution. Fine outputs carry the
-            initial fine topology (hold-last at the fine level).
+            The forecasts. At ``"fine"`` resolution they have the edges of
+            ``initial_graph``.
 
         Raises
         ------
         ValueError
-            If ``future_presence`` is not ``None``.
+            If ``future_presence`` is given, ``steps < 1``, ``resolution`` is unknown,
+            or the graph does not fit the model; see :meth:`pool_down`.
+        TypeError
+            If the model has several edge types and the graph is not ``HeteroData``.
         """
         if future_presence is not None:
             msg = (
@@ -918,7 +1064,10 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 if future_topologies is not None:
                     coarse_future = []
                     for topo in future_topologies:
-                        pooled_topo, _ = self.pool_down(topo)
+                        pooled_topo, _ = self.pool_down(
+                            _with_features_of(topo, fine_template),
+                            selection=pool_steps,
+                        )
                         assert isinstance(pooled_topo, Data)
                         coarse_future.append(
                             snapshot_from_features(
@@ -932,7 +1081,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 if history is not None:
                     coarse_history = []
                     for snap in history:
-                        pooled, _ = self.pool_down(snap)
+                        pooled, _ = self.pool_down(snap, selection=pool_steps)
                         assert isinstance(pooled, Data)
                         coarse_history.append(pooled)
 
@@ -957,8 +1106,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                             snapshot_from_features(fine_feat, fine_edge, fine_weight)
                         )
                     else:
-                        # Intermediate resolution: use topology after
-                        # (n_levels - n_unpool) pool steps.
+                        # The graph after ``n_levels - n_unpool`` pooling steps.
                         stop = self.n_levels - n_unpool
                         mid = pool_steps[stop - 1]
                         output.append(
@@ -980,27 +1128,35 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         history: Sequence[SnapshotLike] | None,
         resolution: ResolutionArg,
     ) -> list[SnapshotLike]:
-        """Pool / forecast / unpool path for multiplex hetero models.
+        """Forecast with several edge types.
 
         Parameters
         ----------
-        initial_graph
-            Value for ``initial_graph``.
-        steps
-            Value for ``steps``.
-        controls
-            Value for ``controls``.
-        future_topologies
-            Value for ``future_topologies``.
-        history
-            Value for ``history``.
-        resolution
-            Value for ``resolution``.
+        initial_graph : HeteroData
+            Last observed snapshot.
+        steps : int
+            Number of snapshots to forecast.
+        controls : sequence of Tensor or None
+            One control input per step.
+        future_topologies : sequence of HeteroData or None
+            Known future edges.
+        history : sequence of HeteroData or None
+            Earlier snapshots.
+        resolution : {"fine", "coarse"} or int
+            Requested resolution.
 
         Returns
         -------
-        object
-            Function result.
+        list of HeteroData
+            The forecasts.
+
+        Raises
+        ------
+        TypeError
+            If ``initial_graph``, or an entry of ``future_topologies`` or ``history``,
+            is not ``HeteroData``.
+        RuntimeError
+            If the edges of an intermediate level were not stored.
         """
         if not isinstance(initial_graph, HeteroData):
             msg = (
@@ -1019,7 +1175,9 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 if not isinstance(topo, HeteroData):
                     msg = "future_topologies must be HeteroData for multiplex hetero"
                     raise TypeError(msg)
-                pooled_topo, _ = self.pool_down(topo)
+                pooled_topo, _ = self.pool_down(
+                    _with_features_of(topo, fine_template), selection=pool_steps
+                )
                 assert isinstance(pooled_topo, HeteroData)
                 zero = pooled_topo.clone()
                 zero[self._node_type].x = pooled_topo[self._node_type].x.new_zeros(
@@ -1034,7 +1192,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 if not isinstance(snap, HeteroData):
                     msg = "history must be HeteroData for multiplex hetero"
                     raise TypeError(msg)
-                pooled, _ = self.pool_down(snap)
+                pooled, _ = self.pool_down(snap, selection=pool_steps)
                 assert isinstance(pooled, HeteroData)
                 coarse_history.append(pooled)
 
@@ -1090,27 +1248,35 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         history: Sequence[SnapshotLike] | None,
         resolution: ResolutionArg,
     ) -> list[SnapshotLike]:
-        """Pool / forecast / unpool path for typed hetero models.
+        """Forecast with several node types.
 
         Parameters
         ----------
-        initial_graph
-            Value for ``initial_graph``.
-        steps
-            Value for ``steps``.
-        controls
-            Value for ``controls``.
-        future_topologies
-            Value for ``future_topologies``.
-        history
-            Value for ``history``.
-        resolution
-            Value for ``resolution``.
+        initial_graph : HeteroData
+            Last observed snapshot.
+        steps : int
+            Number of snapshots to forecast.
+        controls : sequence of Tensor or None
+            One control input per step.
+        future_topologies : sequence of HeteroData or None
+            Known future edges.
+        history : sequence of HeteroData or None
+            Earlier snapshots.
+        resolution : {"fine", "coarse"} or int
+            Requested resolution.
 
         Returns
         -------
         list of HeteroData
-            Forecasts at the requested resolution.
+            The forecasts.
+
+        Raises
+        ------
+        TypeError
+            If ``initial_graph``, or an entry of ``future_topologies`` or ``history``,
+            is not ``HeteroData``.
+        RuntimeError
+            If the edges of an intermediate level were not stored.
         """
         if not isinstance(initial_graph, HeteroData):
             msg = (
@@ -1129,7 +1295,9 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 if not isinstance(topo, HeteroData):
                     msg = "future_topologies must be HeteroData for typed hetero"
                     raise TypeError(msg)
-                pooled_topo, _ = self.pool_down(topo)
+                pooled_topo, _ = self.pool_down(
+                    _with_features_of(topo, fine_template), selection=pool_steps
+                )
                 assert isinstance(pooled_topo, HeteroData)
                 zero = pooled_topo.clone()
                 for node_type in self._node_types:
@@ -1145,7 +1313,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 if not isinstance(snap, HeteroData):
                     msg = "history must be HeteroData for typed hetero"
                     raise TypeError(msg)
-                pooled, _ = self.pool_down(snap)
+                pooled, _ = self.pool_down(snap, selection=pool_steps)
                 assert isinstance(pooled, HeteroData)
                 coarse_history.append(pooled)
 
@@ -1193,17 +1361,22 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         return output
 
     def _snapshot_features(self, snap: SnapshotLike) -> Tensor:
-        """Return homogeneous ``x`` or multiplex node features.
+        """Return the node features of a snapshot with one node type.
 
         Parameters
         ----------
-        snap
-            Value for ``snap``.
+        snap : Data or HeteroData
+            The snapshot.
 
         Returns
         -------
         Tensor
-            Node feature matrix.
+            Node features.
+
+        Raises
+        ------
+        ValueError
+            If ``snap`` has no node features.
         """
         if isinstance(snap, HeteroData):
             features = snap[self._node_type].x
@@ -1220,17 +1393,24 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         return snap.x
 
     def _typed_snapshot_features(self, snap: SnapshotLike) -> dict[str, Tensor]:
-        """Return per-type feature matrices from a typed hetero snapshot.
+        """Return the node features per type.
 
         Parameters
         ----------
         snap : Data or HeteroData
-            Fine typed snapshot.
+            Snapshot with several node types.
 
         Returns
         -------
-        dict[str, Tensor]
-            Features keyed by node type.
+        dict of str to Tensor
+            Features per node type.
+
+        Raises
+        ------
+        TypeError
+            If ``snap`` is not ``HeteroData``.
+        ValueError
+            If a node type has no features.
         """
         if not isinstance(snap, HeteroData):
             msg = "typed hierarchical fit requires HeteroData snapshots"
@@ -1248,23 +1428,28 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         self,
         sequence: ReferenceSequence,
     ) -> tuple[ReferenceSequence, list[list[PoolStep]]]:
-        """Pool every snapshot and retain per-step metadata.
+        """Reduce every snapshot of a sequence.
 
-        Under ``pool_schedule="per_snapshot"``, runs :meth:`pool_down` once per
-        timestep (feature-dependent TopK/SAG scores). Under ``"hold_perm"``,
-        pools ``sequence[0]`` once and applies those perms / coarse edges to
-        every timestep via :func:`pool_features_with_steps` (or the multiplex /
-        typed peer).
+        With ``"hold_perm"`` the nodes chosen in the first snapshot are used throughout.
+        Masks are reduced as well.
 
         Parameters
         ----------
         sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-            Fine-resolution training sequence.
+            Sequence on the full graph.
 
         Returns
         -------
         tuple
-            Coarse sequence and pooling metadata for every snapshot.
+            The coarse sequence, and the pooling steps of every snapshot.
+
+        Raises
+        ------
+        TypeError
+            If ``sequence`` holds ``HeteroData`` and the model has a single node and
+            edge type, or the reverse.
+        ValueError
+            If ``sequence`` is empty.
         """
         if self._uses_hetero and not isinstance(sequence, HeteroGraphSnapshotSequence):
             msg = "hetero hierarchical fit requires HeteroGraphSnapshotSequence"
@@ -1280,7 +1465,13 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         all_steps: list[list[PoolStep]] = []
         if self.pool_schedule == "hold_perm":
             _, held_steps = self.pool_down(sequence[0])
+            allow_dynamic_topology = sequence.allow_dynamic_topology
             for snap in sequence:
+                if allow_dynamic_topology:
+                    coarse, steps = self.pool_down(snap, selection=held_steps)
+                    coarse_snaps.append(coarse)
+                    all_steps.append(steps)
+                    continue
                 if self._uses_typed:
                     coarse_snaps.append(
                         pool_typed_features_with_steps(
@@ -1306,13 +1497,12 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                         )
                     )
                 all_steps.append(held_steps)
-            allow_dynamic_topology = False
         else:
             for snap in sequence:
                 coarse, steps = self.pool_down(snap)
                 coarse_snaps.append(coarse)
                 all_steps.append(steps)
-            # Feature-dependent TopK/SAG perms can change coarse edges over time.
+            # The chosen nodes, and with them the edges, can change over time.
             allow_dynamic_topology = True
 
         control_inputs = None
@@ -1328,7 +1518,11 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             kwargs["timestamps"] = sequence.timestamps
         if getattr(sequence, "parameter_trajectory", None) is not None:
             kwargs["parameter_trajectory"] = sequence.parameter_trajectory
-        # Observation masks are fine-node specific; drop on coarse (documented).
+        for name in ("observation_masks", "presence_masks"):
+            masks = getattr(sequence, name)
+            if masks is not None:
+                kwargs[name] = self._pool_masks(masks, all_steps)
+        kwargs["allow_node_churn"] = sequence.allow_node_churn
         if self._uses_hetero:
             return (
                 HeteroGraphSnapshotSequence(
@@ -1347,6 +1541,55 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             all_steps,
         )
 
+    def _pool_masks(
+        self,
+        masks: Tensor | dict[str, Tensor],
+        all_steps: Sequence[Sequence[PoolStep]],
+    ) -> Tensor | dict[str, Tensor]:
+        """Reduce masks to the kept nodes.
+
+        Parameters
+        ----------
+        masks : Tensor or dict of str to Tensor
+            Masks ``(T, N)``, per node type if there are several.
+        all_steps : sequence of sequence of PoolStep
+            Pooling steps of every snapshot.
+
+        Returns
+        -------
+        Tensor or dict of str to Tensor
+            Reduced masks in the same format.
+        """
+
+        def reduce(mask: Tensor, position: int) -> Tensor:
+            """Reduce the mask of one node type.
+
+            Parameters
+            ----------
+            mask : Tensor
+                Mask ``(T, N)``.
+            position : int
+                Position of the node type.
+
+            Returns
+            -------
+            Tensor
+                Reduced mask.
+            """
+            rows = []
+            for row, steps in zip(mask, all_steps, strict=True):
+                for step in steps:
+                    row = row[(step.typed_perms or (step.perm,))[position]]
+                rows.append(row)
+            return torch.stack(rows)
+
+        if isinstance(masks, Tensor):
+            return reduce(masks, 0)
+        return {
+            node_type: reduce(masks[node_type], position)
+            for position, node_type in enumerate(self._node_types)
+        }
+
     def _fit_unpool(
         self,
         sequence: ReferenceSequence,
@@ -1355,25 +1598,31 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         epochs: int,
         lr: float,
     ) -> None:
-        """Train scatter-unpool refine layers to reconstruct fine features.
+        """Train the linear correction of dropped nodes.
 
         Parameters
         ----------
-
         sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-            See the function signature / summary for ``sequence``.
-        all_steps : Sequence[Sequence[PoolStep]]
-            See the function signature / summary for ``all_steps``.
+            Training sequence on the full graph.
+        all_steps : sequence of sequence of PoolStep
+            Pooling steps of every snapshot.
         epochs : int
-            See the function signature / summary for ``epochs``.
+            Number of epochs.
         lr : float
-            See the function signature / summary for ``lr``.
+            Learning rate.
+
+        Raises
+        ------
+        ValueError
+            If the model has several node types and ``all_steps`` was made for one.
 
         Notes
         -----
-
-        A non-positive epoch count leaves the refine layers unchanged."""
+        Nothing happens if ``epochs`` is not positive or all nodes are kept.
+        """
         if epochs <= 0 or len(self.unpool_layers) == 0:
+            return
+        if all(ratio >= 1.0 for ratio in self.pool_ratios):
             return
         params = list(self.unpool_layers.parameters())
         if not params:
@@ -1407,16 +1656,18 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             else:
                 loss = self._snapshot_features(sequence[0]).new_zeros(())
                 for snap, steps in zip(sequence, all_steps, strict=True):
-                    # Teacher: pool features without refine, then unpool back.
+                    # Target: the features of all nodes, after reducing and restoring
+                    # them.
                     x = self._snapshot_features(snap)
-                    # Reconstruct from the last coarse features obtained by
-                    # indexing fine features with the perm chain (no score net).
+                    # The coarse features come from indexing, so no ranking is needed.
                     coarse_x = x
                     for step in steps:
                         coarse_x = coarse_x[step.perm]
                     recon = self.unpool_up(coarse_x, steps)
                     assert isinstance(recon, Tensor)
                     loss = loss + torch.mean((recon - x) ** 2)
+            if not loss.requires_grad:
+                return
             loss = loss / len(sequence)
             loss.backward()
             opt.step()
@@ -1431,55 +1682,81 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         unpool_lr: float | None = None,
         **kwargs: Any,
     ) -> FitHistory:
-        """Pool the sequence, fit the composed model, then train unpool.
+        """Choose the nodes, train the model on them, and train the correction.
 
-        Pooling scores are held fixed (eval) during the composed ``fit`` so the
-        coarse topology stays a consistent reduction for the inner training
-        loop. How often :meth:`pool_down` runs is controlled by
-        :attr:`pool_schedule` (default ``"per_snapshot"``; see class docs).
-        Unpool refine layers are trained afterward to map coarse features
-        back toward fine node features.
+        The correction of dropped nodes is trained after the model, and only with
+        ``refine_unpool=True``.
 
         Parameters
         ----------
         sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-            Fine-resolution training sequence (container type must match the
-            composed model).
+            Training sequence on the full graph.
         epochs : int, optional
-            Epochs for the composed :meth:`GraphKoopmanModel.fit`.
+            Epochs for the coarse model.
         lr : float, optional
-            Learning rate for the composed model.
+            Learning rate for the coarse model. Default is ``1e-3``.
         unpool_epochs : int or None, optional
-            Epochs for unpool refine training. Defaults to ``max(5, epochs // 5)``.
+            Epochs for the correction. Defaults to ``max(5, epochs // 5)``.
         unpool_lr : float or None, optional
-            Unpool learning rate. Defaults to ``lr``.
+            Learning rate for the correction. Defaults to ``lr``.
         **kwargs
-            Forwarded to :meth:`GraphKoopmanModel.fit`.
+            More arguments of :meth:`~koopman_graph.model.GraphKoopmanModel.fit`. A
+            ``validation_sequence`` is given on the full graph.
 
         Returns
         -------
         FitHistory
-            History from the composed model ``fit``.
+            Loss per epoch of the coarse model.
+
+        Raises
+        ------
+        ValueError
+            If ``pool_schedule="per_snapshot"`` chooses different nodes within a
+            sequence or is used with several edge types, or if ``sampler`` is given.
+        TypeError
+            If ``sequence`` is heterogeneous and the model is not, or the reverse.
         """
+        if kwargs.get("sampler") is not None:
+            msg = (
+                "hierarchical fit cannot use a sampler built on fine sequences; "
+                "pass window_length= to window the pooled sequence"
+            )
+            raise ValueError(msg)
         if (
             self._uses_hetero
             and self.pool_schedule == "per_snapshot"
             and isinstance(sequence, HeteroGraphSnapshotSequence)
         ):
             msg = (
-                "hetero hierarchical fit with pool_schedule='per_snapshot' "
-                "produces dynamic coarse relation banks, which hetero "
-                "GraphKoopmanModel.fit does not support; use "
-                "pool_schedule='hold_perm' (or pool_down/predict under "
-                "per_snapshot)"
+                "hetero hierarchical fit does not support "
+                "pool_schedule='per_snapshot', which can select different nodes "
+                "at every snapshot; use pool_schedule='hold_perm'"
             )
             raise ValueError(msg)
 
         was_training = self.training
         self.pool_layers.eval()
+        self._held_num_nodes = self._held_perms = None
         try:
             with torch.no_grad():
                 coarse_sequence, all_steps = self._pool_sequence(sequence)
+                self._require_one_selection(all_steps)
+                if self.pool_schedule == "hold_perm":
+                    self._hold_selection(all_steps[0])
+                for name in ("validation_sequence", "val_sequences"):
+                    if kwargs.get(name) is None:
+                        continue
+                    pooled = []
+                    for fine in as_trajectory_list(kwargs[name]):
+                        coarse, val_steps = self._pool_sequence(fine)
+                        self._require_one_selection(val_steps)
+                        pooled.append(coarse)
+                    if name == "val_sequences":
+                        kwargs[name] = pooled
+                    elif len(pooled) == 1:
+                        kwargs[name] = pooled[0]
+                    else:
+                        kwargs[name] = MultiTrajectory(pooled)
             history = self.model.fit(coarse_sequence, epochs=epochs, lr=lr, **kwargs)
         finally:
             self.train(was_training)
@@ -1489,13 +1766,51 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         self._fit_unpool(sequence, all_steps, epochs=u_epochs, lr=u_lr)
         return history
 
+    def _hold_selection(self, steps: Sequence[PoolStep]) -> None:
+        """Store the chosen nodes for later calls.
+
+        Parameters
+        ----------
+        steps : sequence of PoolStep
+            Result of :meth:`pool_down`.
+        """
+        self._held_num_nodes = steps[0].typed_num_fine or (steps[0].num_fine,)
+        self._held_perms = tuple(
+            tuple(step.typed_perms or (step.perm,)) for step in steps
+        )
+
+    @staticmethod
+    def _require_one_selection(all_steps: Sequence[Sequence[PoolStep]]) -> None:
+        """Raise an error unless every snapshot keeps the same nodes.
+
+        Parameters
+        ----------
+        all_steps : sequence of sequence of PoolStep
+            Pooling steps of every snapshot.
+
+        Raises
+        ------
+        ValueError
+            If the kept nodes change.
+        """
+        for timestep, steps in enumerate(all_steps):
+            for step, reference in zip(steps, all_steps[0], strict=True):
+                if not torch.equal(step.perm, reference.perm):
+                    msg = (
+                        "pool_schedule='per_snapshot' keeps different nodes at "
+                        f"snapshots 0 and {timestep}, so a coarse row does not "
+                        "follow one node through time and cannot be fitted; use "
+                        "pool_schedule='hold_perm'"
+                    )
+                    raise ValueError(msg)
+
     def save(self, directory: str | Path) -> None:
-        """Persist composed model (format-1) plus wrapper weights.
+        """Save the model, the chosen nodes, and the correction.
 
         Parameters
         ----------
         directory : str or Path
-            Destination directory (created when missing).
+            Directory to write to. It is created if missing.
         """
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
@@ -1505,6 +1820,9 @@ class HierarchicalGraphKoopmanModel(nn.Module):
                 "pool_ratios": list(self.pool_ratios),
                 "pooling": self.pooling,
                 "pool_schedule": self.pool_schedule,
+                "refine_unpool": self.refine_unpool,
+                "held_num_nodes": self._held_num_nodes,
+                "held_perms": self._held_perms,
                 "in_channels": self.in_channels,
                 "out_channels": self.out_channels,
                 "pool_state_dict": self.pool_layers.state_dict(),
@@ -1522,7 +1840,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             "pool_schedule": self.pool_schedule,
         }
         if self._uses_hetero:
-            # Coarse relation schema preserved across pool levels.
+            # All levels have the same edge types.
             manifest["node_types"] = list(self._node_types)
             manifest["edge_types"] = [list(triple) for triple in self._edge_types]
             manifest["hetero_mode"] = "typed" if self._uses_typed else "multiplex"
@@ -1538,19 +1856,24 @@ class HierarchicalGraphKoopmanModel(nn.Module):
         *,
         map_location: str | torch.device | None = None,
     ) -> HierarchicalGraphKoopmanModel:
-        """Load a hierarchical wrapper saved by :meth:`save`.
+        """Load a model written by :meth:`save`.
 
         Parameters
         ----------
         directory : str or Path
-            Directory with manifest, model checkpoint, and wrapper weights.
+            The directory.
         map_location : str, device, or None, optional
-            Forwarded to model / wrapper loaders.
+            Device on which to place the weights.
 
         Returns
         -------
         HierarchicalGraphKoopmanModel
-            Reconstructed wrapper.
+            The model.
+
+        Raises
+        ------
+        FileNotFoundError
+            If ``directory`` does not contain the manifest written by :meth:`save`.
         """
         root = Path(directory)
         manifest_path = root / _MANIFEST_NAME
@@ -1569,7 +1892,7 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             weights_only=False,
         )
         in_channels = payload["in_channels"]
-        # Typed wrappers store sentinel -1; channels are inferred from the model.
+        # -1 marks models with several node types, whose widths follow from the model.
         if in_channels is not None and int(in_channels) < 0:
             in_channels = None
         inst = cls(
@@ -1577,8 +1900,14 @@ class HierarchicalGraphKoopmanModel(nn.Module):
             pool_ratios=payload["pool_ratios"],
             pooling=payload["pooling"],
             in_channels=in_channels,
+            refine_unpool=payload.get(
+                "refine_unpool", bool(payload["unpool_state_dict"])
+            ),
             pool_schedule=payload.get("pool_schedule", "per_snapshot"),
         )
         inst.pool_layers.load_state_dict(payload["pool_state_dict"])
         inst.unpool_layers.load_state_dict(payload["unpool_state_dict"])
+        # Missing in older files. ``predict`` then chooses nodes at its start.
+        inst._held_num_nodes = payload.get("held_num_nodes")
+        inst._held_perms = payload.get("held_perms")
         return inst

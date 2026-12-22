@@ -87,7 +87,7 @@ def test_from_arrays_round_trip_slice_split_and_windowed() -> None:
 
     window = sequence.slice(1, 4)
     torch.testing.assert_close(window.parameter_trajectory, mu[1:4])
-    torch.testing.assert_close(window.timestamps, times[1:4])
+    torch.testing.assert_close(window.timestamps, times[1:4].double())
     torch.testing.assert_close(window.control_inputs, controls[1:4])
 
     split = temporal_split(sequence)
@@ -105,7 +105,7 @@ def test_from_arrays_round_trip_slice_split_and_windowed() -> None:
 
     stacked = sequence.windowed(n_delays=2, stride=2, pad=True)
     torch.testing.assert_close(stacked.parameter_trajectory, mu[[0, 2, 4, 6, 8]])
-    torch.testing.assert_close(stacked.timestamps, times[[0, 2, 4, 6, 8]])
+    torch.testing.assert_close(stacked.timestamps, times[[0, 2, 4, 6, 8]].double())
 
 
 def test_from_dynamic_arrays_preserves_parameters() -> None:

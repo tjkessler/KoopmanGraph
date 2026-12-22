@@ -295,22 +295,20 @@ def test_invalid_adjacency_raises() -> None:
         ContinuousGraphKoopmanOperator(2, adjacency="bogus")  # type: ignore[arg-type]
 
 
-def test_symmetric_adjacency_seeded_regression() -> None:
-    """Default ``adjacency='symmetric'`` stays bit-stable vs pre-change fixture."""
-    torch.manual_seed(0)
-    op = ContinuousGraphKoopmanOperator(2, init_mode="xavier", init_scale=0.2)
+def test_symmetric_adjacency_default_matches_matrix_exponential() -> None:
+    """Default ``adjacency='symmetric'`` advances by ``exp(L_eff dt)``."""
+    op = ContinuousGraphKoopmanOperator(2)
     assert op.adjacency == "symmetric"
+    l_self = torch.tensor([[-0.5, 0.3], [-0.3, -0.4]])
+    l_nbr = torch.tensor([[0.2, 0.0], [0.1, 0.15]])
+    op.set_dense_matrices(l_self, l_nbr)
     edge_index = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]], dtype=torch.long)
-    z = torch.randn(3, 2)
+    z = torch.tensor([[1.0, 2.0], [-1.0, 0.5], [0.0, 3.0]])
+    a_hat = torch.tensor([[0.0, 1.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 0.0]]) / 2**0.5
+    generator = torch.kron(torch.eye(3), l_self) + torch.kron(a_hat, l_nbr)
+    expected = (torch.linalg.matrix_exp(0.25 * generator) @ z.reshape(-1)).reshape(3, 2)
     out = op.advance(z, 0.25, edge_index=edge_index)
-    expected = torch.tensor(
-        [
-            [0.5703337788581848, 0.5958525538444519],
-            [-0.7420508861541748, -0.19750848412513733],
-            [-0.5039222240447998, 0.30766671895980835],
-        ]
-    )
-    assert torch.allclose(out, expected, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(out, expected, atol=1e-6)
 
 
 def test_dual_equals_random_walk_when_l_bwd_zero() -> None:
@@ -433,10 +431,10 @@ def test_continuous_operator_spectrum_parity_vs_dense_oracle(
     )
 
 
-def test_continuous_spectrum_block_diagonal_uses_kronecker(
+def test_continuous_spectrum_block_diagonal_matches_its_forward_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Eligible block_diagonal continuous spectrum still routes through Kronecker."""
+    """The mode advances with ``L_self`` only, so that is what it reports."""
     from koopman_graph.operators import continuous_graph as cont_mod
 
     calls: list[int] = []
@@ -455,11 +453,14 @@ def test_continuous_spectrum_block_diagonal_uses_kronecker(
     )
     op.set_dense_matrices(*_stable_continuous_factors(2))
     spectrum = op.spectrum(edge_index, 4)
-    assert len(calls) == 1
-    oracle = compute_generator_spectrum(op.effective_generator(edge_index, 4))
+    assert not calls
+    basis = torch.eye(8)
+    step = torch.stack(
+        [op.advance(e.view(4, 2), 0.1, edge_index=edge_index).flatten() for e in basis]
+    ).T
     assert _eigvals_match(
-        spectrum.eigenvalues,
-        oracle.eigenvalues,
+        torch.exp(0.1 * spectrum.eigenvalues),
+        torch.linalg.eigvals(step),
         rtol=1e-5,
         atol=1e-5,
     )
@@ -472,8 +473,7 @@ def test_continuous_spectrum_ineligible_skips_kronecker(
 
     Orbit / isotypic banks are N/A on continuous graph. Dual adjacency is
     Kronecker-ineligible and uses dense :math:`L_{\\mathrm{eff}}`.
-    Distributed spectrum is a matrix-free Arnoldi surrogate (placeholder
-    eigenvectors), not a certified continuous eigendecomposition.
+    The distributed spectrum comes from a matrix-free Arnoldi iteration.
     """
     from koopman_graph.operators import continuous_graph as cont_mod
 
@@ -511,7 +511,7 @@ def test_continuous_spectrum_ineligible_skips_kronecker(
     ambient = 6
     assert dist_spec.eigenvalues.numel() <= ambient
     assert dist_spec.eigenvalues.numel() >= 1
-    assert dist_spec.eigenvectors.shape[0] == dist_spec.eigenvalues.numel()
+    assert dist_spec.eigenvectors.shape == (ambient, dist_spec.eigenvalues.numel())
 
 
 def test_continuous_spectrum_moderate_n_kronecker_smoke(
@@ -685,8 +685,6 @@ def test_continuous_graph_api_guards_and_properties() -> None:
         plain.set_dense_matrices(
             torch.eye(2) * -0.5, torch.zeros(2, 2), l_bwd=torch.eye(2)
         )
-    with pytest.raises(ValueError, match="control matrix requested"):
-        plain._networked_control_matrix(3)
     with pytest.raises(ValueError, match="at most one of l_self"):
         plain.effective_generator(
             edge_index,
@@ -781,8 +779,8 @@ def test_transition_matrix_cache_keys_distinct_delta_t(
     assert calls["count"] == 2
 
 
-def test_stale_phi_cleared_after_parameter_update() -> None:
-    """clear_transition_cache prevents poisoned Φ after parameter edits."""
+def test_phi_rebuilds_after_parameter_update() -> None:
+    """A parameter edit invalidates cached Φ without an explicit clear."""
     torch.manual_seed(12)
     edge_index = _path_edge_index(3)
     op = ContinuousGraphKoopmanOperator(2, init_mode="identity")
@@ -791,12 +789,11 @@ def test_stale_phi_cleared_after_parameter_update() -> None:
     with torch.no_grad():
         # Dense parameterization stores a leaf generator on the self factor.
         op._self.L.add_(0.5 * torch.eye(2))
-    # Without clear, the evaluation cache still returns the old Φ.
-    phi_stale = op.transition_matrix(0.1, edge_index, 3)
-    assert torch.equal(phi_stale, phi_before)
+    phi_after = op.transition_matrix(0.1, edge_index, 3)
+    assert not torch.allclose(phi_after, phi_before, atol=1e-5)
     op.clear_transition_cache()
     phi_fresh = op.transition_matrix(0.1, edge_index, 3)
-    assert not torch.allclose(phi_fresh, phi_before, atol=1e-5)
+    assert torch.allclose(phi_after, phi_fresh)
 
 
 def test_cached_phi_advance_grads_match_cleared_path() -> None:
@@ -914,8 +911,8 @@ def test_effective_generator_cache_matches_cleared_rebuild() -> None:
     torch.testing.assert_close(first, rebuilt, rtol=0.0, atol=0.0)
 
 
-def test_stale_leff_cleared_after_parameter_update() -> None:
-    """clear_transition_cache drops poisoned L_eff after parameter edits."""
+def test_leff_rebuilds_after_parameter_update() -> None:
+    """A parameter edit invalidates cached L_eff without an explicit clear."""
     torch.manual_seed(32)
     edge_index = _path_edge_index(3)
     op = ContinuousGraphKoopmanOperator(2, init_mode="identity")
@@ -923,11 +920,11 @@ def test_stale_leff_cleared_after_parameter_update() -> None:
     before = op.effective_generator(edge_index, 3).detach().clone()
     with torch.no_grad():
         op._self.L.add_(0.5 * torch.eye(2))
-    stale = op.effective_generator(edge_index, 3)
-    assert torch.equal(stale, before)
+    after = op.effective_generator(edge_index, 3)
+    assert not torch.allclose(after, before, atol=1e-5)
     op.clear_transition_cache()
     fresh = op.effective_generator(edge_index, 3)
-    assert not torch.allclose(fresh, before, atol=1e-5)
+    assert torch.allclose(after, fresh)
 
 
 def test_cached_leff_advance_grads_match_cleared_path() -> None:

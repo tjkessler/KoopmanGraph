@@ -6,15 +6,12 @@ import math
 
 import pytest
 import torch
-from tests.helpers import REPO_ROOT
 
 from koopman_graph.baselines import vamp2_loss, vamp2_score
 from koopman_graph.data import GraphSnapshotSequence
 from koopman_graph.model import GraphKoopmanModel
 from koopman_graph.nn import GNNDecoder, GNNEncoder
 from koopman_graph.training import LossWeights, compute_training_loss
-
-_MODULE_PATH = REPO_ROOT / "src" / "koopman_graph" / "baselines" / "vamp2.py"
 
 
 def _seeded_lag_features(
@@ -91,16 +88,6 @@ def test_compute_training_loss_and_fit_record_vamp2() -> None:
     history = model.fit(sequence, epochs=1, loss_weights=weights)
     assert len(history.vamp2_loss) == 1
     assert math.isfinite(history.vamp2_loss[0])
-
-
-def test_module_doc_honesty_keywords() -> None:
-    """Module docstring excludes GraphVAMPnets / MD; points to 0.11 roadmap."""
-    text = _MODULE_PATH.read_text(encoding="utf-8").lower()
-    assert "vamp-2" in text or "vamp2" in text
-    assert "graphvampnets" in text
-    assert "0.11" in text
-    assert "molecular" in text or "md" in text
-    assert "not" in text
 
 
 def test_deeptime_oracle_agrees_when_installed() -> None:

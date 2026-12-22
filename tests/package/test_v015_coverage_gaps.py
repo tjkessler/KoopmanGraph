@@ -10,7 +10,6 @@ import argparse
 import copy
 import hashlib
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 import torch
@@ -128,13 +127,10 @@ def test_mpedmd_empty_gram_and_zero_rank_raise() -> None:
     assert inv_sqrt.shape == (2, 2)
 
 
-def test_identification_config_select_on_guards() -> None:
-    """``select_on`` must be a non-empty string sequence; gate is a bool."""
-    with pytest.raises(ValueError, match="sequence of strings"):
-        IdentificationConfig(select_on="rollout")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="non-empty strings"):
-        IdentificationConfig(select_on=("rollout", ""))
-    IdentificationConfig(select_on=["rollout"])
+def test_identification_config_guards() -> None:
+    """The removed option ``select_on`` raises; ``gate_resdmd`` is a bool."""
+    with pytest.raises(TypeError, match="select_on"):
+        IdentificationConfig(select_on=("rollout",))  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="gate_resdmd must be a bool"):
         IdentificationConfig(gate_resdmd=1)  # type: ignore[arg-type]
 
@@ -441,16 +437,10 @@ def test_criticality_report_and_dispersion_none_path() -> None:
         pytest.raises(ValueError, match="not eligible"),
         pytest.MonkeyPatch.context() as monkey,
     ):
-        monkey.setattr(disp_mod, "spectrum_k_eff_kronecker_sum", lambda **_: None)
+        monkey.setattr(disp_mod, "adjacency_factor_eigenvalues", lambda **_: None)
         graph_dispersion(operator, edges, 2)
-
-    spectrum = MagicMock()
-    spectrum.eigenvalues = torch.ones(2)
-    spectrum.growth_rates.real = torch.ones(8)
-    with pytest.MonkeyPatch.context() as monkey:
-        monkey.setattr(disp_mod, "spectrum_k_eff_kronecker_sum", lambda **_: spectrum)
-        relation = graph_dispersion(operator, edges, 2)
-    assert relation.growth_rates.numel() == 2
+    relation = graph_dispersion(operator, edges, 2)
+    assert relation.growth_rates.shape == (2,)
 
 
 def test_hankel_delay_matrix_rejects_non_matrix_states() -> None:

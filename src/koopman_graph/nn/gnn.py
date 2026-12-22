@@ -1,22 +1,8 @@
-"""Shared GNN message-passing primitives (power-user layer).
-
-Encoder and decoder are peer components. Shared activation typing, node-feature
-validation, constructor validators, convolution builders, and
-:class:`BaseGNNModule` live here so neither peer owns the other. Importable as
-``koopman_graph.nn.gnn`` but **not** part of the stable public façade (not
-listed in ``koopman_graph.__all__``).
-
-Prefer :class:`~koopman_graph.nn.encoder.GNNEncoder` /
-:class:`~koopman_graph.nn.encoder.GATEncoder` /
-:class:`~koopman_graph.nn.encoder.SAGEEncoder` /
-:class:`~koopman_graph.nn.encoder.DiffConvEncoder` /
-:class:`~koopman_graph.nn.encoder.GraphTransformerEncoder` /
-:class:`~koopman_graph.nn.hypergraph.HypergraphEncoder` and the matching
-decoders for application code.
-"""
+"""Building blocks shared by the graph encoders and decoders."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -39,18 +25,17 @@ ActivationName = Literal["relu", "sigmoid", "tanh"]
 
 
 def validate_positive_dims(**dims: int) -> None:
-    """Require each named constructor dimension to be a positive integer.
+    """Raise an error unless every given size is a positive integer.
 
     Parameters
     ----------
     **dims
-        Mapping of parameter name to integer value (for example
-        ``in_channels=3``, ``num_layers=2``).
+        Sizes by name, for example ``in_channels=3``.
 
     Raises
     ------
     ValueError
-        If any value is less than ``1``.
+        If a value is less than ``1``.
     """
     for name, value in dims.items():
         if value < 1:
@@ -59,18 +44,17 @@ def validate_positive_dims(**dims: int) -> None:
 
 
 def validate_optional_edge_dim(edge_dim: int | None) -> None:
-    """Validate optional Transformer edge-feature dimension.
+    """Raise an error unless the edge feature width is ``None`` or positive.
 
     Parameters
     ----------
     edge_dim : int or None
-        Edge feature width. ``None`` disables edge conditioning; otherwise
-        must be a positive integer.
+        Number of features per edge. ``None`` means that edges have none.
 
     Raises
     ------
     ValueError
-        If ``edge_dim`` is not ``None`` and is less than ``1``.
+        If ``edge_dim`` is less than ``1``.
     """
     if edge_dim is not None and edge_dim < 1:
         msg = f"edge_dim must be positive when set, got {edge_dim}"
@@ -78,25 +62,24 @@ def validate_optional_edge_dim(edge_dim: int | None) -> None:
 
 
 def _edge_weight_as_attr(edge_weight: Tensor, edge_dim: int) -> Tensor:
-    """Reshape scalar or dense edge weights into Transformer ``edge_attr``.
+    """Return edge features with one row per edge for ``TransformerConv``.
 
     Parameters
     ----------
     edge_weight : Tensor
-        Edge features with shape ``(num_edges,)`` (requires ``edge_dim == 1``)
-        or ``(num_edges, edge_dim)``.
+        Shape ``(num_edges,)`` if ``edge_dim`` is 1, or ``(num_edges, edge_dim)``.
     edge_dim : int
-        Expected edge feature width configured on ``TransformerConv``.
+        Number of features per edge.
 
     Returns
     -------
     Tensor
-        Edge attributes with shape ``(num_edges, edge_dim)``.
+        Edge features with shape ``(num_edges, edge_dim)``.
 
     Raises
     ------
     ValueError
-        If ``edge_weight`` rank/shape is incompatible with ``edge_dim``.
+        If the shape does not match ``edge_dim``.
     """
     if edge_weight.ndim == 1:
         if edge_dim != 1:
@@ -113,14 +96,14 @@ def _edge_weight_as_attr(edge_weight: Tensor, edge_dim: int) -> Tensor:
 
 
 def validate_gat_attention(*, heads: int, dropout: float) -> None:
-    """Validate GAT attention hyperparameters.
+    """Raise an error unless ``heads`` and ``dropout`` are in range.
 
     Parameters
     ----------
     heads : int
-        Number of attention heads per GAT layer.
+        Number of attention heads per layer.
     dropout : float
-        Dropout probability inside GAT attention.
+        Probability of dropping an attention weight.
 
     Raises
     ------
@@ -136,12 +119,12 @@ def validate_gat_attention(*, heads: int, dropout: float) -> None:
 
 
 def validate_diffusion_steps(diffusion_steps: int) -> None:
-    """Validate DiffConv diffusion-hop count.
+    """Raise an error unless ``diffusion_steps`` is at least 1.
 
     Parameters
     ----------
     diffusion_steps : int
-        Number of forward/backward random-walk hops (excluding identity).
+        Number of hops in each direction.
 
     Raises
     ------
@@ -154,22 +137,22 @@ def validate_diffusion_steps(diffusion_steps: int) -> None:
 
 
 def _resolve_activation(name: ActivationName) -> nn.Module:
-    """Return a PyTorch activation module for the given name.
+    """Return the activation layer with the given name.
 
     Parameters
     ----------
     name : {"relu", "sigmoid", "tanh"}
-        Activation identifier.
+        Name of the activation function.
 
     Returns
     -------
     nn.Module
-        Instantiated activation layer.
+        The layer.
 
     Raises
     ------
     ValueError
-        If ``name`` is not a supported activation.
+        If the name is unknown.
     """
     if name == "relu":
         return nn.ReLU()
@@ -186,22 +169,21 @@ def _validate_node_features(
     expected_channels: int,
     dim_name: str,
 ) -> None:
-    """Validate node feature tensor rank and channel dimension.
+    """Raise an error unless ``x`` has shape ``(num_nodes, expected_channels)``.
 
     Parameters
     ----------
     x : Tensor
-        Node feature tensor to validate.
+        Node features.
     expected_channels : int
-        Expected feature dimension.
+        Expected number of features per node.
     dim_name : str
-        Name of the dimension used in error messages.
+        Name of this number in the error message.
 
     Raises
     ------
     ValueError
-        If ``x`` is not rank-2 or its channel dimension does not match
-        ``expected_channels``.
+        If the shape does not match.
     """
     if x.ndim != 2:
         msg = f"Expected x with shape (num_nodes, {dim_name}), got {tuple(x.shape)}"
@@ -220,23 +202,23 @@ def build_gcn_convs(
     out_channels: int,
     num_layers: int,
 ) -> nn.ModuleList:
-    """Build a stacked GCN module list.
+    """Create a stack of graph convolutions (GCN).
 
     Parameters
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of input features per node.
     hidden_channels : int
-        Hidden GCN channel width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output node feature dimension.
+        Number of output features per node.
     num_layers : int
-        Number of GCN layers.
+        Number of layers.
 
     Returns
     -------
     nn.ModuleList
-        Ordered GCN convolution layers.
+        The layers, in order.
     """
     convs: list[GCNConv] = []
     if num_layers == 1:
@@ -258,27 +240,27 @@ def build_gat_convs(
     heads: int,
     dropout: float,
 ) -> nn.ModuleList:
-    """Build a stacked GAT module list.
+    """Create a stack of graph attention layers (GAT).
 
     Parameters
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of input features per node.
     hidden_channels : int
-        Hidden GAT channel width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output node feature dimension.
+        Number of output features per node.
     num_layers : int
-        Number of GAT layers.
+        Number of layers.
     heads : int
         Number of attention heads per layer.
     dropout : float
-        Dropout probability inside GAT attention.
+        Probability of dropping an attention weight.
 
     Returns
     -------
     nn.ModuleList
-        Ordered GAT convolution layers.
+        The layers, in order.
     """
     convs: list[GATConv] = []
     if num_layers == 1:
@@ -329,23 +311,23 @@ def build_sage_convs(
     out_channels: int,
     num_layers: int,
 ) -> nn.ModuleList:
-    """Build a stacked GraphSAGE module list.
+    """Create a stack of GraphSAGE layers.
 
     Parameters
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of input features per node.
     hidden_channels : int
-        Hidden SAGE channel width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output node feature dimension.
+        Number of output features per node.
     num_layers : int
-        Number of SAGE layers.
+        Number of layers.
 
     Returns
     -------
     nn.ModuleList
-        Ordered SAGE convolution layers.
+        The layers, in order.
     """
     convs: list[SAGEConv] = []
     if num_layers == 1:
@@ -368,50 +350,47 @@ def build_transformer_convs(
     dropout: float,
     edge_dim: int | None = None,
 ) -> nn.ModuleList:
-    """Build a stacked graph Transformer module list.
+    """Create a stack of graph transformer layers.
 
-    Uses :class:`~torch_geometric.nn.TransformerConv` with ``concat=False`` so
-    output channel widths match ``hidden_channels`` / ``out_channels``
-    independent of ``heads`` (same stable-width convention as GAT builders).
+    Attention heads are averaged, so the widths do not depend on ``heads``.
 
     Parameters
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of input features per node.
     hidden_channels : int
-        Hidden Transformer channel width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output node feature dimension.
+        Number of output features per node.
     num_layers : int
-        Number of Transformer layers.
+        Number of layers.
     heads : int
         Number of attention heads per layer.
     dropout : float
-        Dropout probability inside attention.
+        Probability of dropping an attention weight.
     edge_dim : int or None, optional
-        Edge feature width for optional edge conditioning. Default is
-        ``None`` (no edge attributes).
+        Number of features per edge. Default is ``None``, which uses no edge features.
 
     Returns
     -------
     nn.ModuleList
-        Ordered Transformer convolution layers.
+        The layers, in order.
     """
 
     def _layer(in_ch: int, out_ch: int) -> TransformerConv:
-        """Build one ``TransformerConv`` with shared head/dropout settings.
+        """Create one layer.
 
         Parameters
         ----------
         in_ch : int
-            Input channel count.
+            Input width.
         out_ch : int
-            Output channel count.
+            Output width.
 
         Returns
         -------
         TransformerConv
-            Configured attention convolution layer.
+            The layer.
         """
         return TransformerConv(
             in_ch,
@@ -442,32 +421,31 @@ def _diffusion_supports(
     dtype: torch.dtype,
     device: torch.device,
 ) -> list[Tensor]:
-    """Build identity + bidirectional random-walk diffusion supports.
+    """Return the matrices that move features along the edges in both directions.
 
-    Follows the DCRNN support set (Li et al., ICLR 2018): ``I`` plus powers of
-    the forward and backward row-normalized adjacency up to
-    ``diffusion_steps``. Uses
-    :func:`~koopman_graph.graph_utils.dense_random_walk_normalized_adjacency`.
+    These are the identity and the powers up to ``diffusion_steps`` of the two
+    row-normalized adjacency matrices, one per direction, as in DCRNN (Li et al., ICLR
+    2018).
 
     Parameters
     ----------
     edge_index : Tensor
-        COO edge index with shape ``(2, num_edges)``.
+        Edges with shape ``(2, num_edges)``.
     edge_weight : Tensor or None
-        Optional scalar edge weights with shape ``(num_edges,)``.
+        Edge weights with shape ``(num_edges,)``.
     num_nodes : int
-        Number of nodes in the graph.
+        Number of nodes.
     diffusion_steps : int
-        Number of forward/backward random-walk hops (excluding identity).
+        Number of hops in each direction.
     dtype : torch.dtype
-        Floating dtype for support matrices.
+        Data type of the matrices.
     device : torch.device
-        Device for support matrices.
+        Device of the matrices.
 
     Returns
     -------
     list of Tensor
-        Dense supports of length ``1 + 2 * diffusion_steps``.
+        ``1 + 2 * diffusion_steps`` matrices with shape ``(num_nodes, num_nodes)``.
     """
     edges = edge_index.to(device=device)
     weights = None if edge_weight is None else edge_weight.to(device=device)
@@ -497,75 +475,85 @@ def _diffusion_supports(
     return supports
 
 
-def _diffusion_support_cache_key(
-    edge_index: Tensor,
-    edge_weight: Tensor | None,
-    num_nodes: int,
-    *,
-    dtype: torch.dtype,
-    device: torch.device,
-    diffusion_steps: int,
-) -> tuple[int, int, int | None, torch.dtype, torch.device, int]:
-    """Build a cheap topology fingerprint for dense support reuse.
+@dataclass(frozen=True)
+class _SupportCache:
+    """Diffusion matrices together with a copy of the graph they belong to.
 
-    Uses tensor storage pointers. Callers that mutate ``edge_index`` /
-    ``edge_weight`` storage in place without changing pointers must call
-    :meth:`DiffusionConv.clear_support_cache`.
-
-    Parameters
+    Attributes
     ----------
     edge_index : Tensor
-        COO edge index with shape ``(2, num_edges)``.
+        Copy of the edges.
     edge_weight : Tensor or None
-        Optional scalar edge weights with shape ``(num_edges,)``.
+        Copy of the edge weights.
     num_nodes : int
-        Number of graph nodes.
-    dtype : torch.dtype
-        Feature / support floating dtype.
-    device : torch.device
-        Device of the feature tensor.
-    diffusion_steps : int
-        Number of forward/backward random-walk hops (excluding identity).
-
-    Returns
-    -------
-    tuple
-        Cache key ``(N, edge_ptr, weight_ptr, dtype, device, steps)``.
+        Number of nodes.
+    supports : list of Tensor
+        The matrices.
     """
-    weight_ptr = None if edge_weight is None else edge_weight.data_ptr()
-    return (
-        num_nodes,
-        edge_index.data_ptr(),
-        weight_ptr,
-        dtype,
-        device,
-        diffusion_steps,
-    )
+
+    edge_index: Tensor
+    edge_weight: Tensor | None
+    num_nodes: int
+    supports: list[Tensor]
+
+    def matches(
+        self,
+        edge_index: Tensor,
+        edge_weight: Tensor | None,
+        num_nodes: int,
+        dtype: torch.dtype,
+    ) -> bool:
+        """Return whether the matrices belong to exactly this graph.
+
+        Contents are compared, because a new tensor can reuse the memory address of a
+        freed one.
+
+        Parameters
+        ----------
+        edge_index : Tensor
+            Edges of the current call.
+        edge_weight : Tensor or None
+            Edge weights of the current call.
+        num_nodes : int
+            Number of nodes in the current call.
+        dtype : torch.dtype
+            Data type of the current call.
+
+        Returns
+        -------
+        bool
+            ``True`` if the matrices can be reused.
+        """
+        if self.num_nodes != num_nodes or self.supports[0].dtype != dtype:
+            return False
+        if self.edge_index.device != edge_index.device:
+            return False
+        if not torch.equal(self.edge_index, edge_index):
+            return False
+        if self.edge_weight is None or edge_weight is None:
+            return self.edge_weight is None and edge_weight is None
+        return torch.equal(self.edge_weight, edge_weight)
 
 
 class DiffusionConv(nn.Module):
-    """Bidirectional diffusion convolution (DCRNN-style supports).
+    """Graph convolution that follows edges forward and backward.
 
-    Applies a linear mix of identity and forward/backward random-walk
-    adjacency powers. Scalar ``edge_weight`` values are respected when
-    building the adjacency, so directional grids (e.g.
-    :class:`~koopman_graph.datasets.grid.AnisotropicAdvectionGridBenchmark`)
-    can bias spatial mixing.
+    The output is a learned combination of the node's own features and of averages over
+    the nodes one to ``diffusion_steps`` hops away, separately for each direction. Edge
+    weights enter the averages, so the layer can represent transport in one direction
+    (DCRNN; Li et al., ICLR 2018).
 
-    Dense supports are cached per layer for a static topology fingerprint
-    (node count, edge/weight storage pointers, dtype, device). They are
-    ephemeral and excluded from checkpoints; call
-    :meth:`clear_support_cache` after in-place topology edits that keep the
-    same storage pointers.
+    The layer builds dense ``N × N`` matrices and reuses them while the graph stays the
+    same.
 
     Attributes
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of input features per node.
     out_channels : int
-        Output node feature dimension.
+        Number of output features per node.
     diffusion_steps : int
-        Number of forward/backward random-walk hops per forward pass.
+        Number of hops in each direction.
     """
 
     def __init__(
@@ -575,17 +563,16 @@ class DiffusionConv(nn.Module):
         *,
         diffusion_steps: int = 2,
     ) -> None:
-        """Initialize a diffusion convolution layer.
+        """Create the layer.
 
         Parameters
         ----------
         in_channels : int
-            Input node feature dimension.
+            Number of input features per node.
         out_channels : int
-            Output node feature dimension.
+            Number of output features per node.
         diffusion_steps : int, optional
-            Number of forward/backward random-walk hops (excluding identity).
-            Default is ``2``.
+            Number of hops in each direction. Default is ``2``.
         """
         super().__init__()
         validate_positive_dims(
@@ -601,26 +588,21 @@ class DiffusionConv(nn.Module):
             torch.empty(num_supports, in_channels, out_channels)
         )
         self.bias = nn.Parameter(torch.zeros(out_channels))
+        self.reset_parameters()
+        # Kept out of the buffers so that it is not saved in checkpoints.
+        self._support_cache: _SupportCache | None = None
+
+    def reset_parameters(self) -> None:
+        """Draw new weights and set the bias to zero."""
         nn.init.xavier_uniform_(self.weights)
-        # Ephemeral; not registered as buffers (must not enter state_dict).
-        self._cached_supports: list[Tensor] | None = None
-        self._cache_key: (
-            tuple[int, int, int | None, torch.dtype, torch.device, int] | None
-        ) = None
+        nn.init.zeros_(self.bias)
 
     def clear_support_cache(self) -> None:
-        """Drop cached dense diffusion supports for this layer.
+        """Free the stored diffusion matrices.
 
-        Call after in-place edits to ``edge_index`` / ``edge_weight`` storage
-        that do not change tensor ``data_ptr`` values. Ordinary topology swaps
-        (new tensors) invalidate automatically on the next forward.
-
-        Notes
-        -----
-        Supports are ephemeral and never written to ``state_dict``.
+        Only needed to release memory. A changed graph is noticed on every call.
         """
-        self._cached_supports = None
-        self._cache_key = None
+        self._support_cache = None
 
     def forward(
         self,
@@ -628,33 +610,30 @@ class DiffusionConv(nn.Module):
         edge_index: Tensor,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Apply diffusion convolution on node features.
+        """Apply the convolution.
 
         Parameters
         ----------
         x : Tensor
             Node features with shape ``(num_nodes, in_channels)``.
         edge_index : Tensor
-            COO edge index with shape ``(2, num_edges)``.
+            Edges with shape ``(2, num_edges)``.
         edge_weight : Tensor or None, optional
-            Scalar edge weights with shape ``(num_edges,)``.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Diffused features with shape ``(num_nodes, out_channels)``.
+            Features with shape ``(num_nodes, out_channels)``.
         """
         num_nodes = x.shape[0]
-        key = _diffusion_support_cache_key(
-            edge_index,
-            edge_weight,
-            num_nodes,
-            dtype=x.dtype,
-            device=x.device,
-            diffusion_steps=self.diffusion_steps,
-        )
-        if self._cached_supports is None or self._cache_key != key:
-            self._cached_supports = _diffusion_supports(
+        cache = self._support_cache
+        if cache is not None and cache.matches(
+            edge_index, edge_weight, num_nodes, x.dtype
+        ):
+            supports = cache.supports
+        else:
+            supports = _diffusion_supports(
                 edge_index,
                 edge_weight,
                 num_nodes,
@@ -662,8 +641,14 @@ class DiffusionConv(nn.Module):
                 dtype=x.dtype,
                 device=x.device,
             )
-            self._cache_key = key
-        supports = self._cached_supports
+            # Learned edge weights need new matrices on every call.
+            if edge_weight is None or not edge_weight.requires_grad:
+                self._support_cache = _SupportCache(
+                    edge_index=edge_index.clone(),
+                    edge_weight=None if edge_weight is None else edge_weight.clone(),
+                    num_nodes=num_nodes,
+                    supports=supports,
+                )
         out = x.new_zeros(num_nodes, self.out_channels)
         for support, weight in zip(supports, self.weights, strict=True):
             out = out + (support @ x) @ weight
@@ -671,12 +656,12 @@ class DiffusionConv(nn.Module):
 
 
 def clear_diff_conv_support_caches(convs: nn.ModuleList) -> None:
-    """Clear dense support caches on every :class:`DiffusionConv` in ``convs``.
+    """Free the stored matrices of every diffusion layer in a stack.
 
     Parameters
     ----------
     convs : nn.ModuleList
-        Layer stack that may contain :class:`DiffusionConv` modules.
+        Layers. Those of other types are skipped.
     """
     for conv in convs:
         if isinstance(conv, DiffusionConv):
@@ -691,25 +676,25 @@ def build_diff_convs(
     *,
     diffusion_steps: int,
 ) -> nn.ModuleList:
-    """Build a stacked DiffConv module list.
+    """Create a stack of diffusion convolutions.
 
     Parameters
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of input features per node.
     hidden_channels : int
-        Hidden DiffConv channel width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output node feature dimension.
+        Number of output features per node.
     num_layers : int
-        Number of DiffConv layers.
+        Number of layers.
     diffusion_steps : int
-        Number of forward/backward random-walk hops per layer.
+        Number of hops in each direction per layer.
 
     Returns
     -------
     nn.ModuleList
-        Ordered diffusion convolution layers.
+        The layers, in order.
     """
     convs: list[DiffusionConv] = []
     if num_layers == 1:
@@ -752,23 +737,23 @@ def build_hypergraph_convs(
     out_channels: int,
     num_layers: int,
 ) -> nn.ModuleList:
-    """Build a stacked hypergraph convolution module list.
+    """Create a stack of hypergraph convolutions.
 
     Parameters
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of input features per node.
     hidden_channels : int
-        Hidden channel width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output node feature dimension.
+        Number of output features per node.
     num_layers : int
         Number of :class:`~torch_geometric.nn.HypergraphConv` layers.
 
     Returns
     -------
     nn.ModuleList
-        Ordered hypergraph convolution layers.
+        The layers, in order.
     """
     convs: list[HypergraphConv] = []
     if num_layers == 1:
@@ -781,23 +766,70 @@ def build_hypergraph_convs(
     return nn.ModuleList(convs)
 
 
+def laplacian_scale(edge_index: Tensor) -> float:
+    """Return an upper bound on the largest eigenvalue of the graph Laplacian.
+
+    Parameters
+    ----------
+    edge_index : Tensor
+        Edges, with one column per term of the Laplacian.
+
+    Returns
+    -------
+    float
+        Twice the largest node degree, and at least one.
+    """
+    if edge_index.numel() == 0:
+        return 1.0
+    return max(1.0, 2.0 * float(torch.bincount(edge_index.reshape(-1)).max()))
+
+
+def layer_channels(
+    in_channels: int,
+    hidden_channels: int,
+    out_channels: int,
+    num_layers: int,
+) -> list[int]:
+    """Return the width before each layer and after the last one.
+
+    Parameters
+    ----------
+    in_channels : int
+        Input width.
+    hidden_channels : int
+        Width between layers.
+    out_channels : int
+        Output width.
+    num_layers : int
+        Number of layers.
+
+    Returns
+    -------
+    list of int
+        ``num_layers + 1`` widths.
+    """
+    return [in_channels, *[hidden_channels] * (num_layers - 1), out_channels]
+
+
 class BaseGNNModule(nn.Module):
-    """Shared message-passing stack for GNN encoders and decoders.
+    """Stack of graph layers, the base of the encoders and decoders.
 
     Attributes
     ----------
     input_channels : int
-        Expected input node feature dimension.
+        Number of input features per node.
     input_dim_name : str
-        Name of the input dimension used in validation errors.
+        Name of this number in error messages.
     num_layers : int
-        Number of message-passing layers.
+        Number of layers.
     activation_name : str
-        Identifier for the hidden-layer activation.
+        Name of the activation function between layers.
     activation : nn.Module
-        Instantiated hidden-layer activation.
+        The activation function.
     convs : nn.ModuleList
-        Ordered graph convolution layers.
+        The graph layers.
+    adds_root_term : bool
+        Whether each layer adds a learned linear map of the node's own features.
     """
 
     def __init__(
@@ -808,21 +840,26 @@ class BaseGNNModule(nn.Module):
         num_layers: int,
         activation: ActivationName,
         convs: nn.ModuleList,
+        root_channels: list[int] | None = None,
     ) -> None:
-        """Initialize shared GNN module state.
+        """Create the stack.
 
         Parameters
         ----------
         input_channels : int
-            Expected input node feature dimension.
+            Number of input features per node.
         input_dim_name : str
-            Name of the input dimension used in validation errors.
+            Name of this number in error messages.
         num_layers : int
-            Number of message-passing layers.
+            Number of layers.
         activation : {"relu", "sigmoid", "tanh"}
-            Hidden-layer activation identifier.
+            Activation function between layers.
         convs : nn.ModuleList
-            Pre-built graph convolution layers.
+            The graph layers.
+        root_channels : list of int or None, optional
+            Widths from :func:`layer_channels`. If given, layer ``l`` returns
+            ``conv_l(x) + W_l x``. Default is ``None``, for layers that contain such a
+            term already.
         """
         super().__init__()
         self.input_channels = input_channels
@@ -831,6 +868,35 @@ class BaseGNNModule(nn.Module):
         self.activation_name = activation
         self.activation = _resolve_activation(activation)
         self.convs = convs
+        self.adds_root_term = root_channels is not None
+        if root_channels is not None:
+            self.root_lins = nn.ModuleList(
+                nn.Linear(width_in, width_out, bias=False)
+                for width_in, width_out in zip(
+                    root_channels[:-1], root_channels[1:], strict=True
+                )
+            )
+
+    def add_root_term(self, layer_idx: int, x: Tensor, mixed: Tensor) -> Tensor:
+        """Add the linear map of the node's own features, if the stack has one.
+
+        Parameters
+        ----------
+        layer_idx : int
+            Index of the layer.
+        x : Tensor
+            Input of the layer.
+        mixed : Tensor
+            Output of the graph layer.
+
+        Returns
+        -------
+        Tensor
+            ``mixed + W x``, or ``mixed`` if the stack has no such map.
+        """
+        if not self.adds_root_term:
+            return mixed
+        return mixed + self.root_lins[layer_idx](x)
 
     def forward(
         self,
@@ -838,29 +904,31 @@ class BaseGNNModule(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Run the stacked message-passing layers on graph node features.
+        """Apply all layers to the node features of a graph.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Either a PyG ``Data`` object or node features ``x``.
+            A ``Data`` snapshot, or node features ``(num_nodes, input_channels)``.
         edge_index : Tensor or None, optional
-            Edge index required when ``x_or_data`` is a tensor.
+            Edges ``(2, num_edges)``. Required for tensor input.
         edge_weight : Tensor or None, optional
-            Scalar edge weights with shape ``(num_edges,)``, or dense edge
-            features ``(num_edges, edge_dim)`` for Transformer peers configured
-            with ``edge_dim``. Passed to
-            :class:`~torch_geometric.nn.GCNConv` and
-            :class:`~koopman_graph.nn.gnn.DiffusionConv` when present. For
-            :class:`~torch_geometric.nn.TransformerConv` with ``edge_dim`` set,
-            reshaped into ``edge_attr`` (required whenever ``edge_dim`` is
-            configured). Ignored by GAT, SAGE, and Transformer layers without
-            ``edge_dim``.
+            Edge weights ``(num_edges,)``. Used by GCN and diffusion layers, ignored by
+            GAT and SAGE layers. Transformer layers with ``edge_dim`` require them, with
+            shape ``(num_edges,)`` or ``(num_edges, edge_dim)``; without ``edge_dim``
+            they ignore them.
 
         Returns
         -------
         Tensor
-            Transformed node features with shape ``(num_nodes, out_channels)``.
+            Node features with shape ``(num_nodes, out_channels)``.
+
+        Raises
+        ------
+        ValueError
+            If tensor input comes without ``edge_index``, the number of features is
+            wrong, or a transformer layer was built with ``edge_dim`` and the edge
+            weights are missing or have another width.
         """
         x, edge_index, edge_weight = resolve_graph_inputs(
             x_or_data,
@@ -878,23 +946,24 @@ class BaseGNNModule(nn.Module):
                     )
                     raise ValueError(msg)
                 edge_attr = _edge_weight_as_attr(edge_weight, conv.edge_dim)
-                x = conv(x, edge_index, edge_attr=edge_attr)
+                mixed = conv(x, edge_index, edge_attr=edge_attr)
             elif edge_weight is not None and isinstance(conv, (GCNConv, DiffusionConv)):
-                x = conv(x, edge_index, edge_weight=edge_weight)
+                mixed = conv(x, edge_index, edge_weight=edge_weight)
             else:
-                x = conv(x, edge_index)
+                mixed = conv(x, edge_index)
+            x = self.add_root_term(layer_idx, x, mixed)
             if layer_idx < len(self.convs) - 1:
                 x = self.activation(x)
         return x
 
     def receptive_field_hops(self) -> int:
-        """Return the message-passing hop radius (one hop per layer).
+        """Return how many edges away a node can influence the output.
 
-        DiffConv stacks override this by multiplying ``diffusion_steps``.
+        One per layer. Diffusion layers count ``diffusion_steps`` each.
 
         Returns
         -------
         int
-            ``num_layers``.
+            Number of hops.
         """
-        return int(self.num_layers)
+        return sum(int(getattr(conv, "diffusion_steps", 1)) for conv in self.convs)

@@ -10,7 +10,7 @@ from torch_geometric.data import Data
 from koopman_graph.data import GraphSnapshotSequence
 from koopman_graph.identification import IdentificationConfig, IdentificationReport
 from koopman_graph.model import GraphKoopmanModel
-from koopman_graph.operators import GraphKoopmanOperator, KoopmanOperator
+from koopman_graph.operators import KoopmanOperator
 
 
 class _IdentityCodec(nn.Module):
@@ -204,8 +204,8 @@ def test_default_fit_leaves_identification_report_unset(
     assert isinstance(model.koopman, KoopmanOperator)
 
 
-def test_identification_rejects_graph_operator() -> None:
-    """Networked operators are out of scope for this increment."""
+def test_identification_rejects_continuous_graph_operator() -> None:
+    """Operators without a closed-form fit are refused by name."""
     true_k = torch.diag(torch.tensor([0.8, 0.5], dtype=torch.float64))
     sequence, _ = _linear_sequence(true_k)
     model = GraphKoopmanModel(
@@ -213,9 +213,10 @@ def test_identification_rejects_graph_operator() -> None:
         decoder=_IdentityCodec(2),
         latent_dim=2,
         time_step=1.0,
-        koopman=GraphKoopmanOperator(latent_dim=2),
+        koopman="graph",
+        dynamics_mode="continuous",
     )
-    with pytest.raises(ValueError, match="per-node"):
+    with pytest.raises(ValueError, match="koopman='graph'"):
         model.fit(
             sequence,
             epochs=1,

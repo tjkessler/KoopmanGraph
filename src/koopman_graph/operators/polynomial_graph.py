@@ -1,7 +1,7 @@
-"""Monomial polynomial helpers for discrete graph Koopman operators.
+"""Polynomial graph filters for coupling beyond direct neighbors.
 
-The degree-``P`` networked map (row-state convention
-``Z ← Z K^T``) is the Kronecker polynomial
+With ``filter_degree=P``, :class:`~koopman_graph.GraphKoopmanOperator` acts on the
+stacked node states as
 
 .. math::
 
@@ -12,15 +12,7 @@ The degree-``P`` networked map (row-state convention
     \\quad
     K_{1} \\equiv K_{\\mathrm{nbr}}.
 
-This module assembles that sum and applies the equivalent stacked matvec
-``vec(Z_{t+1}) = K_eff vec(Z_t)``. It is **not** a second public operator
-class; :class:`~koopman_graph.operators.graph.GraphKoopmanOperator` owns
-``filter_degree`` (default ``1``). Dual random-walk is an extra
-**direction** (a second shift), not an extra hop: callers pass each
-normalized adjacency separately.
-
-Chebyshev bases and the exact Kronecker spectrum reduction
-``eig(sum_k λ^k K_k)`` are out of scope here.
+The functions here assemble this matrix and apply it without assembling.
 
 References
 ----------
@@ -30,9 +22,8 @@ data-driven approximation of the Koopman operator and generator.
 https://doi.org/10.1016/j.physd.2025.134651
 (``Guo2025ModularEDMD``)
 
-The monomial hop expansion here is **not** Guo et al. modularized EDMD
-(subsystem dictionaries and generator-side coupling). That paper is
-related networked-EDMD literature only.
+Guo et al. treat a related problem: a separate dictionary for each subsystem of a
+network.
 """
 
 from __future__ import annotations
@@ -50,23 +41,22 @@ __all__ = [
 
 
 def validate_filter_degree(filter_degree: object) -> int:
-    """Return a non-negative integer hop degree, or raise ``ValueError``.
+    """Check a filter degree and return it.
 
     Parameters
     ----------
     filter_degree : object
-        Requested monomial degree ``P``. Must be a non-boolean ``int``
-        with ``P >= 0``.
+        Largest number of hops ``P``, an integer that is at least ``0``.
 
     Returns
     -------
     int
-        Validated degree.
+        The same number.
 
     Raises
     ------
     ValueError
-        If ``filter_degree`` is a ``bool``, not an ``int``, or is negative.
+        If ``filter_degree`` is not an integer or is negative.
     """
     if isinstance(filter_degree, bool) or not isinstance(filter_degree, int):
         msg = (
@@ -86,31 +76,28 @@ def dense_polynomial_kronecker(
     *,
     start_power: int = 0,
 ) -> Tensor:
-    """Assemble ``sum_k A^{start_power+k} ⊗ K_k`` for dense factors.
+    """Assemble ``sum_k A^(start_power + k) ⊗ K_k`` as a dense matrix.
 
     Parameters
     ----------
     adjacency : Tensor
-        Dense shift ``(N, N)`` (normalized adjacency ``Â`` or a dual
-        counterpart).
+        Normalized adjacency with shape ``(N, N)``.
     hop_matrices : sequence of Tensor
-        Factors ``K_{start_power}, …`` each with shape ``(d, d)``. Must be
-        non-empty.
+        Matrices ``K_k``, each with shape ``(d, d)``. At least one.
     start_power : int, optional
-        Exponent on ``adjacency`` for ``hop_matrices[0]``. Default ``0``
-        (identity Kronecker term). Must be ``>= 0``.
+        Power of ``adjacency`` that goes with ``hop_matrices[0]``. Default is ``0``, the
+        identity.
 
     Returns
     -------
     Tensor
-        Dense ``(N·d, N·d)`` Kronecker polynomial. Empty ``hop_matrices``
-        is rejected because the latent width ``d`` would be undefined.
+        Matrix with shape ``(N·d, N·d)``.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is not square 2-D, ``start_power < 0``,
-        ``hop_matrices`` is empty, or a factor is not square ``(d, d)``.
+        If ``adjacency`` is not square, ``start_power < 0``, or ``hop_matrices`` is
+        empty or has a matrix of the wrong shape.
     """
     if adjacency.ndim != 2 or adjacency.shape[0] != adjacency.shape[1]:
         msg = (
@@ -149,33 +136,32 @@ def apply_monomial_powers(
     *,
     min_power: int = 1,
 ) -> Tensor:
-    """Apply ``sum_k (A^k Z) K_k^T`` via repeated adjacency matvecs.
+    """Return ``sum_k (A^k Z) K_k^T`` by repeated multiplication with ``A``.
 
-    ``hop_matrices[0]`` is the factor at hop ``min_power``. The self term
-    (``k = 0``) is **not** applied here.
+    The self term ``k = 0`` is not included.
 
     Parameters
     ----------
     states : Tensor
-        Node latents ``Z`` with shape ``(N, d)``.
+        Node states ``Z`` with shape ``(N, d)``.
     hop_matrices : sequence of Tensor
-        Factors ``K_{min_power}, …`` each ``(d, d)``. An empty sequence
-        returns zeros like ``states``.
+        Matrices ``K_k`` for ``k = min_power, min_power + 1, …``, each with shape
+        ``(d, d)``. An empty sequence gives zeros.
     matvec : callable
-        One-hop map ``Z → Â Z`` (or a dual backward shift).
+        Function that returns ``A Z``.
     min_power : int, optional
-        Hop count for ``hop_matrices[0]``. Default ``1``. Must be
-        ``>= 1``.
+        Power of ``A`` that goes with ``hop_matrices[0]``. Default is ``1``, the
+        smallest allowed.
 
     Returns
     -------
     Tensor
-        Neighbor-style contribution with the same shape as ``states``.
+        Coupling term with the shape of ``states``.
 
     Raises
     ------
     ValueError
-        If ``min_power < 1`` or a factor shape does not match ``d``.
+        If ``min_power < 1`` or a matrix has the wrong shape.
     """
     if min_power < 1:
         msg = f"min_power must be >= 1 (self term is not a matvec), got {min_power}"

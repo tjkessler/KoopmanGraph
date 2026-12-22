@@ -1,24 +1,19 @@
-"""Offline Dask helpers for sequence / window-index materialization.
+"""Load many trajectories in parallel with Dask before training.
 
-This module is the **sole** library Dask API (Q6). It materializes delayed
-partitions into in-memory :class:`~koopman_graph.data.SnapshotSequence`
-lists and window origins for hand-off to
-:func:`~koopman_graph.training.run_fit_loop`,
+Dask prepares the data; training itself runs in PyTorch. Pass the resulting trajectories
+to ``fit`` (in a :class:`~koopman_graph.data.MultiTrajectory`),
 :func:`~koopman_graph.distributed.run_ddp_fit_loop`, or
-:class:`~koopman_graph.distributed.DistributedWindowSampler`.
+:class:`~koopman_graph.distributed.DistributedWindowSampler`. Needs ``pip install
+"koopman-graph[dask]"``.
 
-It is **not** a Dask gradient training loop and must not replace the PyTorch
-fit / DDP / Fabric paths. Dask is imported lazily so
-:mod:`koopman_graph.distributed` stays importable without the ``[dask]``
-extra until this submodule is used.
-
-Example
--------
+Examples
+--------
 >>> import dask  # doctest: +SKIP
+>>> from koopman_graph.data import MultiTrajectory
 >>> from koopman_graph.distributed import materialize_sequences
 >>> delayed_seqs = [dask.delayed(load)(p) for p in paths]  # doctest: +SKIP
 >>> sequences = materialize_sequences(delayed_seqs)  # doctest: +SKIP
->>> model.fit(sequences, epochs=10)  # doctest: +SKIP
+>>> model.fit(MultiTrajectory(sequences), epochs=10)  # doctest: +SKIP
 """
 
 from __future__ import annotations
@@ -38,7 +33,7 @@ _DASK_INSTALL_HINT = 'pip install "koopman-graph[dask]"'
 
 
 def _import_dask() -> Any:
-    """Import the ``dask`` package with an actionable install hint.
+    """Import ``dask`` or explain how to install it.
 
     Returns
     -------
@@ -66,21 +61,26 @@ def _window_origins_for_sequence(
     sequence: SnapshotSequence,
     window_length: int,
 ) -> list[WindowOrigin]:
-    """Build window origins for one trajectory with a fixed global index.
+    """List the windows of one trajectory.
 
     Parameters
     ----------
-    sequence_index
-        Value for ``sequence_index``.
-    sequence
-        Value for ``sequence``.
-    window_length
-        Value for ``window_length``.
+    sequence_index : int
+        Position of the trajectory in the list of all trajectories.
+    sequence : SnapshotSequence
+        The trajectory.
+    window_length : int
+        Snapshots per window.
 
     Returns
     -------
-    object
-        Function result.
+    list of WindowOrigin
+        Trajectory index and start of every window.
+
+    Raises
+    ------
+    ValueError
+        If ``sequence`` has fewer than ``window_length`` snapshots.
     """
     if sequence.num_timesteps < window_length:
         msg = (
@@ -99,30 +99,25 @@ def materialize_sequences(
     *,
     scheduler: str | None = "threads",
 ) -> list[SnapshotSequence]:
-    """Compute delayed (or eager) sequences into an in-memory list.
-
-    Offline prep only: pass the result to ``run_fit_loop``,
-    ``run_ddp_fit_loop``, or ``DistributedWindowSampler``. This is not a
-    Dask training loop.
+    """Load trajectories in parallel and return them as a list.
 
     Parameters
     ----------
     sequences : sequence
-        Delayed objects and/or already-materialized
-        :class:`~koopman_graph.data.SnapshotSequence` trajectories.
+        Delayed objects that produce trajectories, trajectories already in memory, or a
+        mix of both.
     scheduler : str or None, optional
-        Dask scheduler name forwarded to ``dask.compute`` (default
-        ``\"threads\"``).
+        Dask scheduler, passed to ``dask.compute``. Default is ``"threads"``.
 
     Returns
     -------
     list of SnapshotSequence
-        Computed trajectories in input order.
+        Trajectories in the order given.
 
     Raises
     ------
     ImportError
-        If the ``[dask]`` extra is not installed.
+        If Dask is not installed.
     ValueError
         If ``sequences`` is empty.
     """
@@ -141,40 +136,39 @@ def materialize_window_index_list(
     *,
     scheduler: str | None = "threads",
 ) -> list[WindowOrigin]:
-    """Build window origins with a delayed per-sequence task graph.
+    """List all training windows, with one Dask task per trajectory.
 
-    Materializes ``sequences`` first (if delayed), then schedules one delayed
-    origin-build task per trajectory. The flattened result matches
-    :func:`~koopman_graph.data.build_window_index_list` on the same inputs.
+    Gives the same result as :func:`~koopman_graph.data.build_window_index_list`.
+    Trajectories that are not yet in memory are loaded first.
 
     Parameters
     ----------
     sequences : sequence
-        Delayed or eager snapshot sequences.
+        Trajectories, delayed or in memory.
     window_length : int
-        Number of snapshots per window. Must be at least ``2``.
+        Snapshots per window, at least ``2``.
     scheduler : str or None, optional
-        Dask scheduler name (default ``\"threads\"``).
+        Dask scheduler. Default is ``"threads"``.
 
     Returns
     -------
     list of WindowOrigin
-        Every valid ``(sequence_index, start)`` pair in trajectory order.
+        Trajectory index and start of every window, in order.
 
     Raises
     ------
     ImportError
-        If the ``[dask]`` extra is not installed.
+        If Dask is not installed.
     ValueError
-        If ``window_length < 2``, ``sequences`` is empty, or any trajectory
-        is shorter than ``window_length``.
+        If ``window_length`` is below 2, there are no trajectories, or one is shorter
+        than ``window_length``.
     """
     dask = _import_dask()
     if window_length < 2:
         msg = f"window_length must be >= 2, got {window_length}"
         raise ValueError(msg)
     materialized = materialize_sequences(sequences, scheduler=scheduler)
-    # Eager validation for empty / short trajectories (matches sampling errors).
+    # Check for empty and short trajectories before any task starts.
     build_window_index_list(materialized, window_length)
     tasks = [
         dask.delayed(_window_origins_for_sequence)(index, sequence, window_length)

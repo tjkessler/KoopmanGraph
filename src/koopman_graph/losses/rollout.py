@@ -1,4 +1,4 @@
-"""Autoregressive rollout reconstruction losses."""
+"""Error of multi-step forecasts."""
 
 from __future__ import annotations
 
@@ -15,9 +15,12 @@ from koopman_graph.data import (
     SnapshotSequence,
     resolve_pair_delta_t,
 )
+from koopman_graph.data.construction import use_learned_graph
 from koopman_graph.graph_utils import (
     autoregressive_hetero_latent_rollout,
     autoregressive_latent_rollout,
+    snapshot_head_index,
+    snapshot_tail_index,
     snapshot_topology_at,
 )
 from koopman_graph.losses.reconstruction import masked_mse_loss
@@ -35,22 +38,22 @@ from koopman_graph.protocols import TrainableKoopmanModel
 
 
 def _multiplex_target_features(snapshot: HeteroData) -> Tensor:
-    """Return sole-node-type features from a multiplex target snapshot.
+    """Return the node features of a snapshot with one node type.
 
     Parameters
     ----------
     snapshot : HeteroData
-        Multiplex teacher target (exactly one node type).
+        Snapshot with exactly one node type.
 
     Returns
     -------
     Tensor
-        Node features with shape ``(num_nodes, in_channels)``.
+        Node features ``(num_nodes, in_channels)``.
 
     Raises
     ------
     ValueError
-        If ``snapshot`` is not multiplex or is missing ``x``.
+        If there are several node types or ``x`` is missing.
     """
     node_types = tuple(snapshot.node_types)
     if len(node_types) != 1:
@@ -73,37 +76,37 @@ def _relation_topology_at_from_targets(
     node_types: Sequence[str] | None = None,
     edge_types: Sequence[Sequence[str]] | None = None,
 ):
-    """Build a per-step relation-bank schedule from teacher target snapshots.
+    """Return a function that gives the edges of each forecast step.
 
     Parameters
     ----------
     targets : sequence of HeteroData
-        Teacher targets aligned with autoregressive decode steps.
+        Observed snapshots, one per step.
     num_relations : int
-        Expected relation-bank length ``|R|``.
+        Expected number of relations.
     node_types : sequence of str or None, optional
-        Typed stacking order; when given, banks use stacked global numbering.
+        Node types in order, if there are several.
     edge_types : sequence of sequence of str or None, optional
-        Explicit relation order for the typed path.
+        Edge types in order.
 
     Returns
     -------
     callable
-        ``topology_at(step)`` returning ``(edge_indices, edge_weights)``.
+        ``topology_at(step) -> (edge_indices, edge_weights)``.
     """
 
     def topology_at(step: int) -> tuple[list[Tensor], list[Tensor | None]]:
-        """Return relation banks from the teacher target at ``step``.
+        """Return the edges of one step.
 
         Parameters
         ----------
         step : int
-            Zero-based index into ``targets``.
+            Step, counted from zero.
 
         Returns
         -------
         tuple of list
-            Ordered ``edge_indices`` and optional ``edge_weights`` banks.
+            Edges and weights per relation.
         """
         if node_types is not None:
             _, edge_indices, edge_weights, _ = resolve_typed_relation_inputs(
@@ -126,14 +129,14 @@ def _bind_hetero_decoder(
     decoder: RelGraphDecoder,
     num_nodes_dict: Mapping[str, int] | None,
 ):
-    """Adapt a hetero decoder to the rollout decode signature.
+    """Return a relational decoder with the arguments that forecasts use.
 
     Parameters
     ----------
     decoder : RelGraphDecoder
-        Multiplex or typed relational decoder.
+        The decoder.
     num_nodes_dict : mapping of str to int or None
-        Per-type node counts required by typed decoders.
+        Number of nodes per type, with several node types.
 
     Returns
     -------
@@ -148,21 +151,21 @@ def _bind_hetero_decoder(
         edge_indices: Sequence[Tensor],
         edge_weights: Sequence[Tensor | None],
     ) -> Tensor | dict[str, Tensor]:
-        """Decode one rollout step with typed per-type heads.
+        """Decode the latent states of one step.
 
         Parameters
         ----------
         latent : Tensor
-            Advanced stacked latent block.
+            Latent states of all node types, stacked.
         edge_indices : sequence of Tensor
-            Ordered relation banks for this step.
+            Edges per relation.
         edge_weights : sequence of Tensor or None
-            Optional per-relation weights.
+            Weights per relation.
 
         Returns
         -------
         Tensor or dict of str to Tensor
-            Reconstructed features for this step.
+            Node features of this step.
         """
         return decoder(
             latent,
@@ -178,24 +181,24 @@ def _typed_target_features(
     snapshot: HeteroData,
     node_types: Sequence[str],
 ) -> dict[str, Tensor]:
-    """Return per-type features from a typed teacher target snapshot.
+    """Return the features of each node type.
 
     Parameters
     ----------
     snapshot : HeteroData
-        Typed teacher target.
+        Snapshot with several node types.
     node_types : sequence of str
-        Ordered node-type names to extract.
+        Node types to read.
 
     Returns
     -------
     dict of str to Tensor
-        Feature matrix ``(N_τ, F_τ)`` per node type.
+        Features ``(N_τ, F_τ)`` of each type.
 
     Raises
     ------
     ValueError
-        If a node type or its ``x`` matrix is missing.
+        If a type or its features are missing.
     """
     features: dict[str, Tensor] = {}
     present = set(snapshot.node_types)
@@ -221,23 +224,23 @@ def _hetero_rollout_step_loss(
     node_types: Sequence[str] | None,
     masks: Mapping[str, Tensor] | None,
 ) -> Tensor:
-    """Return the reconstruction loss for one hetero rollout step.
+    """Return the error of one forecast step with several edge types.
 
     Parameters
     ----------
     prediction : Tensor or mapping of str to Tensor
-        Decoded features for this step.
+        Predicted features.
     target : HeteroData
-        Teacher target snapshot.
+        Observed snapshot.
     node_types : sequence of str or None
-        Typed stacking order, or ``None`` for the multiplex path.
+        Node types in order, or ``None`` with a single type.
     masks : mapping of str to Tensor or None
-        Optional per-type observation masks at the target snapshot.
+        Observed nodes per type.
 
     Returns
     -------
     Tensor
-        Scalar step loss (mean over node types for the typed path).
+        Mean squared error, averaged over the node types.
     """
     if node_types is None or isinstance(prediction, Tensor):
         assert isinstance(prediction, Tensor)
@@ -268,54 +271,42 @@ def rollout_sequence_loss(
     cache: Any | None = None,
     origin_latent: Tensor | None = None,
 ) -> Tensor:
-    """Compute autoregressive rollout reconstruction loss from one start snapshot.
+    """Return the error of one multi-step forecast.
 
-    Encodes ``sequence[start]`` once via
-    :meth:`~koopman_graph.protocols.TrainableKoopmanModel.encode`, advances the
-    latent state with the model's Koopman operator for ``horizon`` steps, and
-    compares decoded predictions to the observed snapshots
-    ``sequence[start + 1 : start + horizon + 1]``. This term aligns training
-    with :meth:`~koopman_graph.model.GraphKoopmanModel.predict` via the shared
-    :func:`~koopman_graph.graph_utils.autoregressive_latent_rollout` primitive.
-    Decode topology uses **teacher target** edges (per-step snapshot topology),
-    whereas ``predict`` uses hold-last unless ``future_topologies`` are supplied
-    — see :mod:`koopman_graph.graph_utils`.
+    The starting snapshot is encoded, and the linear step is repeated ``horizon`` times.
+    Every decoded state is compared with the observed snapshot, on the graph of that
+    snapshot. :meth:`~koopman_graph.model.GraphKoopmanModel.predict` keeps the starting
+    graph instead, unless it gets ``future_topologies``.
 
     Parameters
     ----------
-    model : :class:`~koopman_graph.protocols.TrainableKoopmanModel`
-        Trainable model exposing ``encode``, ``resolve_delta_t``, ``koopman``,
-        and ``decoder``. :class:`~koopman_graph.model.GraphKoopmanModel` is the
-        intended implementer; no encoder-only fallback is used.
+    model : TrainableKoopmanModel
+        The model, usually a :class:`~koopman_graph.model.GraphKoopmanModel`.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Time-ordered snapshots. For dynamic-topology homogeneous sequences,
-        each decode step uses the target snapshot's ``edge_index``. Multiplex
-        sequences use per-step relation banks from teacher targets.
+        Trajectory to compare with.
     horizon : int
-        Number of rollout steps (must be >= 1).
+        Number of steps, at least 1.
     start : int, optional
-        Index of the initial snapshot. Default is ``0``.
+        Position of the starting snapshot. Default is ``0``.
     cache : object or None, optional
-        Optional
-        :class:`~koopman_graph.training.latent_cache.SequenceLatentCache`
-        (or duck-typed object with ``.z``). When set, the origin uses
-        ``cache.z[start]``; subsequent autoregressive latents are still
-        produced by Koopman advance (not replaced by ``cache.z[t]``).
-        Typed as ``Any`` so :mod:`koopman_graph.losses` does not import
-        :mod:`koopman_graph.training`.
+        Object whose ``z[t]`` is the encoded snapshot ``t``. Used for the starting
+        snapshot only.
     origin_latent : Tensor or None, optional
-        Pre-encoded origin latent. When set, skips encode / cache lookup
-        (used by :func:`rollout_multi_start_loss` to share origins).
+        Encoded starting snapshot, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar mean rollout reconstruction loss over ``horizon`` steps.
+        Mean squared error over all steps.
 
     Raises
     ------
     ValueError
-        If ``horizon < 1``, ``start < 0``, or the sequence is too short.
+        If ``horizon < 1``, ``start < 0``, or the sequence is too short. Also if a
+        ``HeteroData`` sequence has control inputs, or if the model needs hyperedges or
+        a predicted graph that is missing.
+    TypeError
+        If the sequence holds ``HeteroData`` and the decoder does not support it.
     """
     if horizon < 1:
         msg = f"horizon must be >= 1, got {horizon}"
@@ -339,6 +330,8 @@ def rollout_sequence_loss(
         encode_at = getattr(model, "encode_at", None)
         z = encode_at(sequence, start) if callable(encode_at) else model.encode(initial)
 
+    # The step and the decoder use a learned graph, as in forecasts.
+    sequence = use_learned_graph(model, sequence)  # type: ignore[arg-type]
     time_step = float(model.resolve_delta_t(None))
     targets = [sequence[start + step] for step in range(1, horizon + 1)]
 
@@ -447,6 +440,8 @@ def rollout_sequence_loss(
         default_delta_t=time_step,
         hyperedge_index=sequence.hyperedge_index,
         hyperedge_weight=sequence.hyperedge_weight,
+        tail_index=snapshot_tail_index(origin),
+        head_index=snapshot_head_index(origin),
     )
 
     total_loss = torch.zeros((), device=z.device)
@@ -474,21 +469,21 @@ def _encode_rollout_origin_latent(
     sequence: SnapshotSequence,
     start: int,
 ) -> Tensor:
-    """Encode the rollout origin at ``start``.
+    """Encode the starting snapshot of a forecast.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model exposing ``encode_at`` or ``encode``.
+        Model with ``encode_at`` or ``encode``.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Source trajectory.
+        Trajectory.
     start : int
-        Origin timestep index.
+        Position of the snapshot.
 
     Returns
     -------
     Tensor
-        Latent features at the rollout origin.
+        Its latent coordinates.
     """
     encode_at = getattr(model, "encode_at", None)
     if callable(encode_at):
@@ -504,36 +499,30 @@ def rollout_multi_start_loss(
     start_indices: Sequence[int],
     cache: Any | None = None,
 ) -> Tensor:
-    """Average rollout reconstruction loss over multiple start snapshots.
-
-    When ``cache`` is omitted, each distinct origin is encoded once and shared
-    across duplicate starts; autoregressive decode remains per-origin.
+    """Average the error of multi-step forecasts over several starting points.
 
     Parameters
     ----------
-    model : :class:`~koopman_graph.protocols.TrainableKoopmanModel`
-        Trainable model accepted by :func:`rollout_sequence_loss` (also uses
-        ``parameters`` for device placement).
-        :class:`~koopman_graph.model.GraphKoopmanModel` is the intended
-        implementer.
+    model : TrainableKoopmanModel
+        The model, usually a :class:`~koopman_graph.model.GraphKoopmanModel`.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Time-ordered snapshots.
+        Trajectory to compare with.
     horizon : int
-        Number of rollout steps (must be >= 1).
+        Number of steps per forecast, at least 1.
     start_indices : sequence of int
-        Zero-based origin indices for each rollout.
+        Positions of the starting snapshots, counted from zero.
     cache : object or None, optional
-        Optional shared latent cache (see :func:`rollout_sequence_loss`).
+        Encoded trajectory; see :func:`rollout_sequence_loss`.
 
     Returns
     -------
     Tensor
-        Scalar mean rollout loss across origins.
+        Mean loss.
 
     Raises
     ------
     ValueError
-        If ``start_indices`` is empty or any origin is invalid.
+        If ``start_indices`` is empty or a position is invalid.
     """
     if not start_indices:
         msg = "start_indices must contain at least one origin"
@@ -549,6 +538,7 @@ def rollout_multi_start_loss(
                     model, sequence, start
                 )
 
+    sequence = use_learned_graph(model, sequence)  # type: ignore[arg-type]
     total_loss = torch.zeros((), device=device)
     for start in start_indices:
         total_loss = total_loss + rollout_sequence_loss(

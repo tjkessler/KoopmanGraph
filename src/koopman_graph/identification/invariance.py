@@ -1,25 +1,26 @@
-"""Finite-sample subspace invariance proximity (projection leakage).
+"""How well a set of observables can support a linear model.
 
-Let :math:`\\psi_t` be encoded snapshots and :math:`P` the orthogonal
-projector onto a numerical basis of those encodings (truncated SVD).
-The leakage
+A linear operator can advance the observables of an encoder exactly only if their span
+is invariant: the dynamics map it into itself. The rows of ``Psi_0`` and ``Psi_1`` are
+encodings of consecutive snapshots, and their column spans are the sampled versions of
+the observable subspace :math:`\\mathcal{S}` and of :math:`\\mathcal{K}\\mathcal{S}`.
+The invariance proximity of Haseli and Cortés is the sine of the largest principal angle
+between them,
 
 .. math::
 
     \\eta
     =
-    \\frac{\\mathbb{E}\\,\\|(I-P)K\\psi\\|_{2}}
-          {\\mathbb{E}\\,\\|K\\psi\\|_{2}}
+    \\sin\\theta_{\\max}(\\mathcal{S},\\mathcal{K}\\mathcal{S})
+    =
+    \\max_{f\\in\\mathcal{S}}
+    \\frac{\\|\\mathcal{K}f-P_{\\mathcal{S}}\\mathcal{K}f\\|}
+         {\\|\\mathcal{K}f\\|},
 
-is a dimensionless finite-sample proximity of the encoded cloud to a
-:math:`K`-invariant subspace of :math:`\\mathbb{R}^{d}`. It is **not**
-the Haseli–Cortés invariance-proximity certificate (principal angles /
-worst-case relative error on a function subspace), **not**
-:class:`~koopman_graph.losses.ForwardConsistencyLoss`, and **not**
-:func:`~koopman_graph.analysis.spectral_residuals`.
-
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`.
+the worst relative one-step error of the best linear model on :math:`\\mathcal{S}`. It
+is 0 when the subspace is invariant on the sampled transitions. It depends on the
+encoder and the data, not on the fitted ``K``, for which the report gives the same
+worst-case ratio.
 
 References
 ----------
@@ -37,6 +38,8 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
+
 __all__ = [
     "SINGULAR_VALUE_REL_CUTOFF",
     "SubspaceInvarianceReport",
@@ -49,37 +52,54 @@ _MIN_HELDOUT_TIMES = 4
 
 @dataclass(frozen=True)
 class SubspaceInvarianceReport:
-    """Finite-sample projection leakage for a per-node latent map.
+    """Invariance of the encoded observables and error of the fitted operator.
 
-    ``leakage`` is dimensionless (a ratio of Euclidean means). It is
-    **not** a Haseli–Cortés certificate.
+    Both numbers are relative errors without unit, computed on the sampled transitions.
+    A high ``leakage`` means that no linear operator fits well: change the encoder, add
+    delays, or increase ``latent_dim``. A low ``leakage`` with a high ``operator_error``
+    means that ``K`` is the problem: fit it by least squares.
 
     Attributes
     ----------
     leakage : float
-        :math:`\\eta` on the selected time window.
+        Invariance proximity :math:`\\eta=\\sin\\theta_{\\max}` in ``[0, 1]``. 0 means
+        invariant on this data.
     n_samples : int
-        Number of node×time rows in that window.
+        Number of transitions, counting nodes separately.
     rank : int
-        Numerical rank of the encoding basis (truncated SVD).
+        Numerical rank of the encodings.
     held_out : bool
-        Whether the last half of the time axis was used.
+        Whether only the last half of the sequence was used.
+    operator_error : float or None
+        Largest relative one-step error of the given ``K``,
+        :math:`\\max_f\\|\\Psi_1f-\\Psi_0K^{\\top}f\\|/\\|\\Psi_1f\\|` over observables
+        with :math:`\\Psi_1f\\neq 0`. It is never below ``leakage``. ``None`` when not
+        computed.
     """
 
     leakage: float
     n_samples: int
     rank: int
     held_out: bool
+    operator_error: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate leakage, counts, and rank.
+        """Check the values and counts.
 
         Raises
         ------
         ValueError
-            If ``leakage`` is non-finite or negative, or if counts are
-            invalid.
+            If ``leakage`` or ``operator_error`` is negative or not finite, or a count
+            is invalid.
         """
+        if self.operator_error is not None and (
+            not math.isfinite(float(self.operator_error)) or self.operator_error < 0.0
+        ):
+            msg = (
+                "operator_error must be a finite non-negative float, "
+                f"got {self.operator_error!r}"
+            )
+            raise ValueError(msg)
         if isinstance(self.leakage, bool) or not isinstance(self.leakage, (int, float)):
             msg = f"leakage must be a finite float, got {type(self.leakage).__name__}"
             raise ValueError(msg)
@@ -106,22 +126,22 @@ class SubspaceInvarianceReport:
 
 
 def _as_time_major(encodings: Tensor) -> Tensor:
-    """Require time-major encodings with trailing latent width.
+    """Check that encodings have time first and latent width last.
 
     Parameters
     ----------
     encodings : Tensor
-        ``(T, d)`` or ``(T, N, d)``.
+        Encodings with shape ``(T, d)`` or ``(T, N, d)``.
 
     Returns
     -------
     Tensor
-        The input tensor if the layout is valid.
+        The same tensor.
 
     Raises
     ------
     ValueError
-        If the tensor is not 2-D or 3-D.
+        If the tensor has another number of dimensions.
     """
     if encodings.ndim not in {2, 3}:
         msg = (
@@ -133,24 +153,24 @@ def _as_time_major(encodings: Tensor) -> Tensor:
 
 
 def _select_window(encodings: Tensor, held_out: bool) -> Tensor:
-    """Optionally keep the last half of the time axis.
+    """Return all snapshots or only the last half.
 
     Parameters
     ----------
     encodings : Tensor
-        Time-major encodings.
+        Encodings with time on the first axis.
     held_out : bool
-        When ``True``, keep ``encodings[T // 2 :]``.
+        Keep only ``encodings[T // 2 :]``.
 
     Returns
     -------
     Tensor
-        Selected time window.
+        Selected snapshots.
 
     Raises
     ------
     ValueError
-        If ``held_out`` is True and ``T < 4``.
+        If ``held_out`` is ``True`` and there are fewer than 4 snapshots.
     """
     n_times = encodings.shape[0]
     if not held_out:
@@ -167,39 +187,41 @@ def _select_window(encodings: Tensor, held_out: bool) -> Tensor:
     return encodings[n_times // 2 :]
 
 
-def _orthonormal_basis(rows: Tensor) -> Tensor:
-    """Orthonormal columns spanning the row space of ``rows``.
+def _orthonormal_factor(rows: Tensor, *, eps: float) -> tuple[Tensor, Tensor]:
+    """Return an orthonormal basis of the column span of a sample matrix.
 
     Parameters
     ----------
     rows : Tensor
         Samples with shape ``(n_samples, d)``.
+    eps : float
+        Machine precision of the original data.
 
     Returns
     -------
-    Tensor
-        Basis ``Q`` with shape ``(d, rank)``.
+    tuple of Tensor
+        ``(Q, C)`` with ``Q = rows @ C`` orthonormal, shapes
+        ``(n_samples, rank)`` and ``(d, rank)``.
 
     Raises
     ------
     ValueError
-        If every singular value is below the relative cutoff.
+        If all singular values are below the cutoff.
     """
-    _, singular_values, vh = torch.linalg.svd(rows, full_matrices=False)
+    left, singular_values, vh = torch.linalg.svd(rows, full_matrices=False)
     peak = float(singular_values[0].item()) if singular_values.numel() else 0.0
     if not math.isfinite(peak) or peak <= 0.0:
         msg = "encoding basis is degenerate (no positive singular value)"
         raise ValueError(msg)
-    cutoff = SINGULAR_VALUE_REL_CUTOFF * peak
-    keep = singular_values > cutoff
-    rank = int(keep.sum().item())
+    cutoff = max(SINGULAR_VALUE_REL_CUTOFF, max(rows.shape) * eps) * peak
+    rank = int((singular_values > cutoff).sum().item())
     if rank < 1:
         msg = (
             "encoding basis rank is 0 after relative SVD cutoff "
             f"{SINGULAR_VALUE_REL_CUTOFF:g}"
         )
         raise ValueError(msg)
-    return vh[:rank].T
+    return left[:, :rank], vh[:rank].mT / singular_values[:rank]
 
 
 def subspace_invariance_report(
@@ -208,36 +230,38 @@ def subspace_invariance_report(
     *,
     held_out: bool = True,
 ) -> SubspaceInvarianceReport:
-    """Compute projection leakage :math:`\\eta` for a dense per-node map.
+    """Measure how close the encoded observables are to an invariant subspace.
 
-    Encodings are samples in :math:`\\mathbb{R}^{d}` (node×time rows).
-    ``matrix`` is the package row-convention operator ``K`` so
-    ``K ψ = ψ @ K.T``. ``P`` is the orthogonal projector onto the
-    truncated-SVD basis of the selected encodings. ``held_out=True``
-    (default) builds ``P`` and the expectation on the last half of the
-    time axis (same window: is that cloud approximately ``K``-invariant?).
+    The leakage :math:`\\eta` is the sine of the largest principal angle between the
+    spans of the encodings before and after one step. Each node at each time is one
+    sample. ``matrix`` enters only ``operator_error``.
+
+    :func:`~koopman_graph.analysis.spectral_residuals` complements this measure: it says
+    which modes of the fitted operator the data support.
 
     Parameters
     ----------
     encodings : Tensor
-        Time-major latents ``(T, d)`` or ``(T, N, d)``.
+        Latent states with shape ``(T, d)`` or ``(T, N, d)``.
     matrix : Tensor
-        Dense ``K`` with shape ``(d, d)``.
+        Operator ``K`` with shape ``(d, d)``, in the convention ``psi_next = psi @
+        K.T``.
     held_out : bool, optional
-        Use the last half of the time axis. Default is ``True``.
-        Requires ``T >= 4``.
+        Use only the last half of the sequence, which needs ``T >= 4``. Set it to
+        ``False`` when the whole sequence was not used for training. Default is
+        ``True``.
 
     Returns
     -------
     SubspaceInvarianceReport
-        Leakage, sample count, numerical rank, and ``held_out`` flag.
+        Leakage, error of ``K``, number of samples, and rank.
 
     Raises
     ------
     ValueError
-        If layouts disagree, the hold-out window is too short, the
-        basis is degenerate, or :math:`\\mathbb{E}\\|K\\psi\\|_{2}` is
-        zero.
+        If shapes do not match, there are too few snapshots, the encodings are zero, or
+        there are not more samples than the rank of the encodings. In the last case the
+        leakage would be 0 for any data.
     TypeError
         If ``held_out`` is not a ``bool``.
     """
@@ -256,23 +280,42 @@ def subspace_invariance_report(
         )
         raise ValueError(msg)
     window = _select_window(encodings, held_out)
-    rows = window.reshape(-1, latent_dim)
-    if rows.shape[0] < 1:
+    if window.shape[0] < 2:
+        msg = (
+            "invariance report requires at least two snapshots to form "
+            f"transitions, got {int(window.shape[0])}"
+        )
+        raise ValueError(msg)
+    eps = float(torch.finfo(encodings.dtype).eps)
+    frames = _linalg.on_solver_device(window.detach()).to(torch.float64)
+    source = frames[:-1].reshape(-1, latent_dim)
+    target = frames[1:].reshape(-1, latent_dim)
+    if source.shape[0] < 1:
         msg = "invariance report requires at least one encoding row"
         raise ValueError(msg)
-    basis = _orthonormal_basis(rows)
-    mapped = rows @ matrix.T.to(dtype=rows.dtype, device=rows.device)
-    projected = (mapped @ basis) @ basis.T
-    residual_mean = (mapped - projected).norm(dim=-1).mean()
-    mapped_mean = mapped.norm(dim=-1).mean()
-    denom = float(mapped_mean.item())
-    if not math.isfinite(denom) or denom <= 0.0:
-        msg = "E||K ψ||_2 must be positive and finite to form η"
+    source_basis, _ = _orthonormal_factor(source, eps=eps)
+    rank = int(source_basis.shape[1])
+    n_samples = int(source.shape[0])
+    if n_samples <= rank:
+        msg = (
+            f"invariance proximity needs more node×transition rows than the "
+            f"encoding rank, got {n_samples} rows and rank {rank}: every "
+            "target would be reproduced exactly"
+        )
         raise ValueError(msg)
-    leakage = float((residual_mean / mapped_mean).item())
+    target_basis, target_coefficients = _orthonormal_factor(target, eps=eps)
+    # Unit vectors of span(Psi_1) are target_basis @ c with ||c|| = 1, so both
+    # worst-case ratios are spectral norms.
+    projected = source_basis @ (source_basis.mT @ target_basis)
+    leakage = torch.linalg.matrix_norm(target_basis - projected, ord=2)
+    mapped = source @ matrix.detach().T.to(source.device).to(source.dtype)
+    operator_error = torch.linalg.matrix_norm(
+        target_basis - mapped @ target_coefficients, ord=2
+    )
     return SubspaceInvarianceReport(
-        leakage=leakage,
-        n_samples=int(rows.shape[0]),
-        rank=int(basis.shape[1]),
+        leakage=min(float(leakage.item()), 1.0),
+        n_samples=n_samples,
+        rank=rank,
         held_out=held_out,
+        operator_error=float(operator_error.item()),
     )

@@ -289,6 +289,7 @@ jobs:
                               "examples/53_latent_rank_selection.ipynb",
                               "examples/54_criticality_monitor.ipynb",
                               "examples/55_reaction_network_oracles.ipynb",
+                              "examples/57_grid_waves_unseen_network.ipynb",
                           ]
                       ),
                   }
@@ -310,12 +311,12 @@ jobs:
                       ),
                   },
                   {
-                      "shard": "27-56",
+                      "shard": "27-57",
                       "pattern": (
                           "examples/2[7-9]_*.ipynb "
                           "examples/3[0-9]_*.ipynb "
                           "examples/4[0-9]_*.ipynb "
-                          "examples/5[0-6]_*.ipynb"
+                          "examples/5[0-7]_*.ipynb"
                       ),
                   },
               ]

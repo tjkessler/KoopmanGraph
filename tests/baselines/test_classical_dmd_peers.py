@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 import torch
-from tests.helpers import REPO_ROOT
 from torch_geometric.data import Data
 
 import koopman_graph
@@ -19,8 +18,6 @@ from koopman_graph.baselines import (
     TLSDMDBaseline,
 )
 from koopman_graph.baselines.base import ClassicalBaseline
-
-_REPO_SRC = REPO_ROOT / "src" / "koopman_graph" / "baselines"
 
 _PEER_CLASSES = (
     FBDMDBaseline,
@@ -247,20 +244,7 @@ def test_mrdmd_rejects_fewer_than_four_snapshots(
         MRDMDBaseline().fit(sequence)
 
 
-def test_classical_peers_honesty_docs_no_fabricated_doi() -> None:
-    """Module docs name the methods and omit fabricated DOI citations."""
-    for name, needle in (
-        ("fbdmd.py", "forward"),
-        ("tlsdmd.py", "total-least-squares"),
-        ("optdmd.py", "optimized"),
-        ("streaming_dmd.py", "streaming"),
-        ("mrdmd.py", "multi-resolution"),
-    ):
-        source = (_REPO_SRC / name).read_text(encoding="utf-8").lower()
-        assert needle in source
-        assert "doi.org" not in source
-        if name == "mrdmd.py":
-            assert "depth-2" in source or "depth 2" in source
-    assert isinstance(OptDMDBaseline(), ClassicalBaseline)
-    assert isinstance(StreamingDMDBaseline(), ClassicalBaseline)
-    assert isinstance(MRDMDBaseline(), ClassicalBaseline)
+def test_classical_peers_share_the_baseline_interface() -> None:
+    """The DMD variants are classical baselines."""
+    for baseline in (OptDMDBaseline, StreamingDMDBaseline, MRDMDBaseline):
+        assert isinstance(baseline(), ClassicalBaseline)

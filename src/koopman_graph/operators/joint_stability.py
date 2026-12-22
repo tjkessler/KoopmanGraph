@@ -1,42 +1,12 @@
-"""Structural joint bounds on assembled Koopman operators (TASK-1822–1824).
+"""Stability bounds for the assembled matrix of a whole network.
 
-Honesty contract
-----------------
-Gershgorin's circle theorem yields a **sufficient** upper bound on the
-spectral radius of a square matrix ``A``::
-
-    ρ(A) ≤ max_i ( |a_ii| + Σ_{j≠i} |a_ij| )
-
-The bound is **not tight** in general: it may exceed the true ``ρ(A)``
-(including cases where the bound is ``> 1`` while ``ρ(A) < 1``). It never
-undercuts ``ρ(A)``.
-
-Opt-in assembled certificates (TASK-1824) when ``N·d`` is modest:
-
-* ``kind="schur"`` — true spectral radius ``ρ(K_eff)`` via ``eigvals``
-  (labeled Schur to mirror factor structural vocabulary). Not a training
-  parameterization of assembled ``K_eff``.
-* ``kind="lyapunov"`` — same ``ρ``, plus a discrete Lyapunov matrix ``P``
-  solving ``P - K^T P K = I`` when ``ρ < 1``; ``P`` is omitted when
-  ``ρ ≥ 1``.
-
-Distinguish four surfaces:
-
-1. **Joint Gershgorin bound** (default
-   :meth:`~koopman_graph.operators.HeteroGraphKoopmanOperator.stability_certificate`)
-   — sufficient upper bound on assembled ``ρ(K_eff)``; not a tight
-   certificate.
-2. **Opt-in assembled Schur / Lyapunov certificates**
-   (``kind="schur"|"lyapunov"``) — post-hoc on assembled ``K_eff`` under
-   size ceilings; not factor-wise structural training modes.
-3. **Factor structural certificates**
-   (:class:`~koopman_graph.operators.StabilityCertificate` via
-   :meth:`~koopman_graph.operators.HeteroGraphKoopmanOperator.factor_stability_certificate`)
-   — Schur / Lyapunov / dissipative margins on individual factors; **not**
-   joint ``ρ(K_eff)``.
-4. **Soft assembled eigenvalue regularization**
-   (:class:`~koopman_graph.losses.EigenvalueRegularizationLoss`) — training
-   hinge on assembled eigenvalues; not a certificate.
+The matrix ``K_eff`` of a network can be unstable even when its self and neighbor
+matrices are stable, so test ``K_eff`` itself.
+:func:`~koopman_graph.analysis.schur_radius_bound` returns the spectral radius,
+:func:`~koopman_graph.analysis.gershgorin_radius_bound` a cheap upper bound, and
+:func:`~koopman_graph.analysis.lyapunov_joint_bound` a Lyapunov matrix for small
+networks. :func:`common_norm_bound` covers operators that switch between matrices or
+average them.
 
 References
 ----------
@@ -46,11 +16,14 @@ Gershgorin, S. (1931). Über die Abgrenzung der Eigenwerte einer Matrix.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 import torch
 from torch import Tensor
+
+from koopman_graph import _linalg
 
 __all__ = [
     "JOINT_BOUND_KINDS",
@@ -59,6 +32,7 @@ __all__ = [
     "JointBoundKind",
     "JointStabilityCertificate",
     "build_joint_stability_certificate",
+    "common_norm_bound",
     "gershgorin_radius_bound",
     "joint_certificate_from_assembled",
     "lyapunov_joint_bound",
@@ -69,36 +43,31 @@ __all__ = [
 JointBoundKind = Literal["gershgorin", "schur", "lyapunov"]
 JOINT_BOUND_KINDS: frozenset[str] = frozenset({"gershgorin", "schur", "lyapunov"})
 
-# Match EigenvalueRegularizationLoss assembled eig ceiling (eigvals cost).
+# Same limit as EigenvalueRegularizationLoss; the cost is that of an eigendecomposition.
 MAX_JOINT_SCHUR_SIZE = 4096
-# Vectorized discrete Lyapunov is O((N·d)^6); keep modest.
+# Solving the Lyapunov equation directly costs O((N·d)^6).
 MAX_JOINT_LYAPUNOV_SIZE = 64
 
 
 @dataclass(frozen=True)
 class JointStabilityCertificate:
-    """Joint bound / certificate on assembled ``ρ(K_eff)``.
+    """Stability margin of the assembled matrix ``K_eff`` of a network.
 
-    Public result types in this package are frozen dataclasses with attribute
-    access (not mapping/dict styles).
+    Returned by ``stability_certificate(edge_index, num_nodes)`` of the graph operators.
 
     Attributes
     ----------
     bound : Tensor
-        Upper bound (or true radius) on ``ρ(K_eff)``. For
-        ``kind="gershgorin"`` this is a sufficient bound that may be loose
-        (DESIGN R4). For ``"schur"`` / ``"lyapunov"`` it is the true
-        spectral radius.
+        Upper bound on the spectral radius. For ``"schur"`` and ``"lyapunov"`` it is the
+        spectral radius itself. For ``"gershgorin"`` it can be much larger.
     margin : Tensor
-        Discrete unit-disk gap ``1 - bound``. For Gershgorin, a positive
-        margin means the **bound** lies inside the unit disk (not a proof
-        that ``ρ < 1`` when the bound is loose). For Schur / Lyapunov, the
-        margin tracks true ``ρ``.
+        ``1 - bound``. A positive margin proves that every mode decays. A negative
+        margin of ``"gershgorin"`` proves nothing; use ``"schur"`` to decide.
     kind : {"gershgorin", "schur", "lyapunov"}
-        Bound construction used for this certificate.
+        How the bound was computed.
     lyapunov_matrix : Tensor or None
-        Discrete Lyapunov solution ``P`` when ``kind="lyapunov"`` and
-        ``ρ < 1``; otherwise ``None``.
+        Positive-definite ``P`` with ``P - K_eff^T P K_eff = I``, for ``"lyapunov"`` and
+        a spectral radius below one. Otherwise ``None``.
     """
 
     bound: Tensor
@@ -113,26 +82,26 @@ def build_joint_stability_certificate(
     kind: JointBoundKind = "gershgorin",
     lyapunov_matrix: Tensor | None = None,
 ) -> JointStabilityCertificate:
-    """Build a frozen :class:`JointStabilityCertificate` from a scalar bound.
+    """Wrap a bound in a :class:`~koopman_graph.analysis.JointStabilityCertificate`.
 
     Parameters
     ----------
     bound : Tensor
-        Scalar upper bound (or true radius) on ``ρ(K_eff)``.
+        Scalar upper bound on the spectral radius, or the spectral radius.
     kind : {"gershgorin", "schur", "lyapunov"}, optional
-        Bound construction label. Default ``"gershgorin"``.
+        How the bound was computed. Default is ``"gershgorin"``.
     lyapunov_matrix : Tensor or None, optional
-        Optional discrete Lyapunov matrix for ``kind="lyapunov"``.
+        Lyapunov matrix, for ``kind="lyapunov"``.
 
     Returns
     -------
     JointStabilityCertificate
-        Frozen joint certificate with ``margin = 1 - bound``.
+        Certificate with ``margin = 1 - bound``.
 
     Raises
     ------
     ValueError
-        If ``kind`` is not a supported joint bound kind.
+        If ``kind`` is unknown.
     """
     if kind not in JOINT_BOUND_KINDS:
         msg = f"kind must be one of {sorted(JOINT_BOUND_KINDS)}, got {kind!r}"
@@ -147,19 +116,20 @@ def build_joint_stability_certificate(
 
 
 def require_joint_assembled_size(size: int, *, kind: JointBoundKind) -> None:
-    """Raise if assembled size exceeds the ceiling for ``kind``.
+    """Raise an error if a matrix is too large for a kind of bound.
 
     Parameters
     ----------
     size : int
-        Assembled operator width ``N·d`` (or ``Σ N_τ·d_τ``).
+        Number of rows of the assembled matrix.
     kind : {"gershgorin", "schur", "lyapunov"}
-        Requested joint certificate kind. ``"gershgorin"`` has no ceiling.
+        Kind of bound. The limit is 4096 rows for ``"schur"`` and 64 for ``"lyapunov"``.
+        ``"gershgorin"`` has none.
 
     Raises
     ------
     ValueError
-        If ``size`` is non-positive or exceeds the kind-specific ceiling.
+        If ``size`` is not positive or is above the limit, or ``kind`` is unknown.
     """
     if size < 1:
         msg = f"assembled joint certificate size must be positive, got {size}"
@@ -182,24 +152,24 @@ def require_joint_assembled_size(size: int, *, kind: JointBoundKind) -> None:
 
 
 def _require_square_matrix(matrix: Tensor, *, caller: str) -> int:
-    """Validate a square 2-D matrix and return its width.
+    """Check that a matrix is square and return its size.
 
     Parameters
     ----------
     matrix : Tensor
-        Candidate square matrix.
+        Matrix to check.
     caller : str
-        Name used in error messages.
+        Function name for the error message.
 
     Returns
     -------
     int
-        Matrix width ``n``.
+        Number of rows.
 
     Raises
     ------
     ValueError
-        If ``matrix`` is not 2-D square or is empty.
+        If ``matrix`` is not square or is empty.
     """
     if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
         msg = f"{caller} expects a square 2-D matrix, got shape {tuple(matrix.shape)}"
@@ -212,62 +182,105 @@ def _require_square_matrix(matrix: Tensor, *, caller: str) -> int:
 
 
 def gershgorin_radius_bound(matrix: Tensor) -> Tensor:
-    """Return the Gershgorin row-sum upper bound on ``ρ(matrix)``.
+    """Return the largest absolute row sum, an upper bound on the spectral radius.
 
-    Computes ``max_i (|a_ii| + Σ_{j≠i} |a_ij|)`` for a square matrix. This is
-    a sufficient bound: ``ρ(A) ≤`` the returned value, with equality not
-    guaranteed (DESIGN R4 / Appendix B).
+    By Gershgorin's circle theorem, ``ρ(A) ≤ max_i Σ_j |a_ij|``. It needs no
+    eigenvalues, but it can be far above ``ρ(A)``, so a value above one does not mean
+    that ``A`` is unstable.
 
     Parameters
     ----------
     matrix : Tensor
-        Square real or complex matrix with shape ``(n, n)``, ``n ≥ 1``.
+        Square matrix, real or complex.
 
     Returns
     -------
     Tensor
-        Scalar (0-dim) bound with a real floating dtype compatible with
-        ``matrix``.
+        Real scalar.
 
     Raises
     ------
     ValueError
-        If ``matrix`` is not 2-D square or is empty.
+        If ``matrix`` is not square or is empty.
     """
     _require_square_matrix(matrix, caller="gershgorin_radius_bound")
     abs_matrix = matrix.abs()
-    # Row sums of |A|; subtract diagonal then re-add |diag| once.
+    # Row sums of |A|, with the diagonal counted once.
     row_off = abs_matrix.sum(dim=-1) - abs_matrix.diagonal()
     radii = abs_matrix.diagonal() + row_off
     return radii.max().real
 
 
-def schur_radius_bound(matrix: Tensor) -> Tensor:
-    """Return the true spectral radius ``ρ(matrix)`` via ``eigvals``.
+def common_norm_bound(matrices: Sequence[Tensor]) -> Tensor:
+    """Return a growth bound for any sequence or average of several matrices.
 
-    Labeled ``schur`` for the joint certificate API (TASK-1824); this is a
-    post-hoc spectrum of assembled ``K_eff``, not a structural training
-    parameterization.
+    The bound is the largest norm among the matrices, using whichever of the 1-, 2-, and
+    ∞-norm gives the smallest value. It holds for every switching sequence,
+    ``ρ(K_{i_k} ⋯ K_{i_1})^{1/k} ≤ max_i ‖K_i‖``, and for every weighted average.
+    Spectral radii do not: two matrices with ``ρ = 0.9`` can have a product or an
+    average with ``ρ > 1``.
 
     Parameters
     ----------
-    matrix : Tensor
-        Square real or complex matrix with shape ``(n, n)``, ``n ≥ 1``.
+    matrices : sequence of Tensor
+        Square matrices of the same shape ``(d, d)``.
 
     Returns
     -------
     Tensor
-        Scalar (0-dim) ``max |λ_i|``.
+        Scalar bound.
 
     Raises
     ------
     ValueError
-        If ``matrix`` is not 2-D square, is empty, or exceeds
-        :data:`MAX_JOINT_SCHUR_SIZE`.
+        If ``matrices`` is empty.
+
+    Notes
+    -----
+    A value below one proves stability under any switching. A value above one proves
+    nothing: another norm might still show stability.
+    """
+    if len(matrices) == 0:
+        msg = "common_norm_bound requires at least one matrix"
+        raise ValueError(msg)
+    stacked = _linalg.on_solver_device(torch.stack(list(matrices), dim=0))
+    candidates = [
+        torch.linalg.matrix_norm(stacked, ord=order).max()
+        for order in (1, 2, float("inf"))
+    ]
+    return torch.stack(candidates).min().to(matrices[0].device)
+
+
+def schur_radius_bound(matrix: Tensor) -> Tensor:
+    """Return the spectral radius of an assembled matrix.
+
+    The value is exact, not only a bound. It costs an eigendecomposition.
+
+    Parameters
+    ----------
+    matrix : Tensor
+        Square matrix, real or complex, with at most 4096 rows.
+
+    Returns
+    -------
+    Tensor
+        Scalar ``max |λ_i|``.
+
+    Raises
+    ------
+    ValueError
+        If ``matrix`` is not square, is empty, or has more than 4096 rows.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph.analysis import schur_radius_bound
+    >>> round(float(schur_radius_bound(torch.tensor([[0.5, 1.0], [0.0, 0.9]]))), 3)
+    0.9
     """
     size = _require_square_matrix(matrix, caller="schur_radius_bound")
     require_joint_assembled_size(size, kind="schur")
-    return torch.linalg.eigvals(matrix).abs().max().real
+    return _linalg.eigvals(matrix).abs().max().real
 
 
 def joint_certificate_from_assembled(
@@ -275,26 +288,26 @@ def joint_certificate_from_assembled(
     *,
     kind: JointBoundKind,
 ) -> JointStabilityCertificate:
-    """Build a joint certificate from an assembled square operator.
+    """Compute the stability certificate of an assembled matrix.
 
     Parameters
     ----------
     matrix : Tensor
-        Assembled ``K_eff`` with shape ``(n, n)``.
+        Matrix ``K_eff`` of the whole network.
     kind : {"gershgorin", "schur", "lyapunov"}
-        Certificate construction. ``"gershgorin"`` uses the row-sum bound;
-        ``"schur"`` / ``"lyapunov"`` enforce size ceilings.
+        ``"gershgorin"`` is the largest absolute row sum. ``"schur"`` is the spectral
+        radius, for at most 4096 rows. ``"lyapunov"`` adds a Lyapunov matrix, for at
+        most 64 rows.
 
     Returns
     -------
     JointStabilityCertificate
-        Frozen joint certificate for ``matrix``.
+        Certificate for ``matrix``.
 
     Raises
     ------
     ValueError
-        If ``kind`` is unsupported, the matrix is invalid, or a ceiling is
-        exceeded.
+        If ``kind`` is unknown, or the matrix is not square, is empty, or is too large.
     """
     if kind == "gershgorin":
         return build_joint_stability_certificate(
@@ -318,38 +331,34 @@ def joint_certificate_from_assembled(
 
 
 def lyapunov_joint_bound(matrix: Tensor) -> tuple[Tensor, Tensor | None]:
-    """Return ``(ρ, P)`` for a discrete Lyapunov certificate on ``matrix``.
+    """Return the spectral radius and a Lyapunov matrix of an assembled matrix.
 
-    Computes ``ρ = max|λ|``. When ``ρ < 1``, solves
-    ``P - K^T P K = I`` via the vectorized system
-    ``(I - K^T ⊗ K^T) vec(P) = vec(I)`` and returns the reshaped ``P``.
-    When ``ρ ≥ 1``, returns ``(ρ, None)`` (no PD discrete Lyapunov solution
-    for ``Q = I``).
+    When the spectral radius is below one, solves ``P - K^T P K = I``. Then ``x^T P x``
+    decreases at every step, which also shows how large transients can get.
 
     Parameters
     ----------
     matrix : Tensor
-        Square real matrix with shape ``(n, n)``, ``n ≥ 1``.
+        Real square matrix with at most 64 rows.
 
     Returns
     -------
     tuple of (Tensor, Tensor or None)
-        Spectral radius and optional Lyapunov matrix ``P``.
+        Spectral radius, and ``P`` or ``None`` when the spectral radius is one or more.
 
     Raises
     ------
     ValueError
-        If ``matrix`` is not 2-D square, is empty, or exceeds
-        :data:`MAX_JOINT_LYAPUNOV_SIZE`.
+        If ``matrix`` is not square, is empty, is complex, or has more than 64 rows.
     """
     size = _require_square_matrix(matrix, caller="lyapunov_joint_bound")
     require_joint_assembled_size(size, kind="lyapunov")
-    # Work in real float; complex assembled K_eff is out of scope here.
+    # Promote half precision; complex matrices are refused below.
     k = matrix.to(dtype=torch.promote_types(matrix.dtype, torch.float32))
     if k.is_complex():
         msg = "lyapunov_joint_bound requires a real assembled matrix"
         raise ValueError(msg)
-    rho = torch.linalg.eigvals(k).abs().max().real
+    rho = _linalg.eigvals(k).abs().max().real
     if float(rho.detach()) >= 1.0 - 1e-8:
         return rho, None
     eye = torch.eye(size, dtype=k.dtype, device=k.device)

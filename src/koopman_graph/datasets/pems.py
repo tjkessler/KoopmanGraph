@@ -1,25 +1,22 @@
-"""PEMS-BAY and PEMS03/04/07/08 traffic benchmarks (cached download).
+"""Traffic data from the Caltrans Performance Measurement System (PeMS).
 
-Real telemetry factories expose ``load_topology`` / ``load_sequence`` only —
-there is no ``generate``. Raw Caltrans PeMS archives are **not** bundled;
-use :mod:`scripts.download_pems` with SHA256 verification.
-
-Dataset cards (FAIR)
---------------------
-See module/class docstrings below and the Sphinx page ``data.rst``.
+PEMS-BAY has speeds; PEMS03, 04, 07, and 08 have flows. ``scripts/download_pems.py``
+downloads the archives that are not in the repository and checks their SHA-256.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import torch
 
-from koopman_graph.data import GraphSnapshotSequence
+from koopman_graph.data import GraphSnapshotSequence, ScaledTemporalSplit
+from koopman_graph.datasets.cache_cli import warn_force_ignored
 from koopman_graph.datasets.download import (
     download_url_bytes,
     resolve_cache_path,
@@ -30,8 +27,16 @@ from koopman_graph.datasets.metr_la import (
     adjacency_to_edge_index,
     adjacency_to_edge_weight,
     build_adjacency_matrix,
-    normalize_speeds,
+    observed_speed_mask,
     preprocess_speeds,
+)
+from koopman_graph.datasets.teaching_cache import (
+    DEFAULT_TRAIN_RATIO,
+    NormalizeMode,
+    cache_units,
+    raw_cache_fields,
+    sequence_from_cache,
+    split_from_cache,
 )
 from koopman_graph.datasets.topology import TopologyPayload
 
@@ -77,6 +82,8 @@ VARIANT_COMMUNITY_NOTES: dict[PemsVariant, str] = {
 
 BAY_NUM_SENSORS = 325
 IN_CHANNELS = 1
+SPEED_UNITS = "mph"
+FLOW_UNITS = "vehicles / 5 min"
 DEFAULT_NUM_TIMESTEPS = 288
 DEFAULT_BAY_TIMESTEP_OFFSET = 0
 TRAFFIC_FILENAME = "traffic.pt"
@@ -85,19 +92,18 @@ DEFAULT_BAY_CACHE_DIR = Path(__file__).resolve().parents[3] / "data" / "pems_bay
 
 
 def _default_bay_traffic_path(cache_dir: Path | None = None) -> Path:
-    """Return the default PEMS-BAY ``traffic.pt`` path.
+    """Return the default path of the PEMS-BAY ``traffic.pt``.
 
     Parameters
     ----------
-
-    cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+    cache_dir : Path or None
+        Folder of the file. ``None`` uses the default data folder.
 
     Returns
     -------
-
     Path
-        See summary line."""
+        Path of the cache file.
+    """
     return resolve_cache_path(
         cache_dir,
         default_dir=DEFAULT_BAY_CACHE_DIR,
@@ -139,21 +145,20 @@ def _default_variant_traffic_path(
     variant: PemsVariant,
     cache_dir: Path | None = None,
 ) -> Path:
-    """Return the default ``traffic.pt`` path for a PEMS0X variant.
+    """Return the default path of ``traffic.pt`` for a PEMS flow dataset.
 
     Parameters
     ----------
-
-    variant : PemsVariant
-        See the function signature / summary for ``variant``.
-    cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+    variant : str
+        ``"03"``, ``"04"``, ``"07"``, or ``"08"``.
+    cache_dir : Path or None
+        Folder of the file. ``None`` uses the default data folder.
 
     Returns
     -------
-
     Path
-        See summary line."""
+        Path of the cache file.
+    """
     return resolve_cache_path(
         cache_dir,
         default_dir=default_variant_cache_dir(variant),
@@ -166,21 +171,20 @@ def normalize_pems_variant(variant: str) -> PemsVariant:
 
     Parameters
     ----------
-
     variant : str
-        See the function signature / summary for ``variant``.
+        District such as ``"04"`` or ``"PEMS04"``. Case and spaces at both ends are
+        ignored.
 
     Returns
     -------
-
     PemsVariant
-        See summary line.
+        One of ``"03"``, ``"04"``, ``"07"``, ``"08"``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If the district is not one of those four.
+    """
     key = variant.strip().lower().removeprefix("pems")
     if key not in VALID_PEMS_VARIANTS:
         msg = f"variant must be one of {VALID_PEMS_VARIANTS}, got {variant!r}"
@@ -198,25 +202,27 @@ def read_bay_h5_speed_window(
 
     Parameters
     ----------
-
     h5_path : Path
-        See the function signature / summary for ``h5_path``.
+        ``pems-bay.h5`` with a ``df/`` or ``speed/`` table.
     num_timesteps : int
-        See the function signature / summary for ``num_timesteps``.
+        Number of consecutive 5-minute readings to load.
     offset : int
-        See the function signature / summary for ``offset``.
+        First row to read. Default ``0``.
 
     Returns
     -------
-
     np.ndarray
-        See summary line.
+        Raw ``float32`` speeds (mph) ``(num_timesteps, num_sensors)``.
 
     Raises
     ------
-
     ImportError
-        If ``h5py`` is not installed."""
+        If ``h5py`` is not installed.
+    KeyError
+        If neither speed table is present.
+    ValueError
+        If the requested window is empty or outside the table.
+    """
     try:
         import h5py
     except ImportError as exc:
@@ -255,16 +261,23 @@ def download_bay_sensor_ids(*, verify: bool = True) -> list[str]:
 
     Parameters
     ----------
-
     verify : bool, optional
         When ``True`` (default), verify the SHA256 of the downloaded bytes
         against :data:`BAY_SENSOR_LOCATIONS_SHA256`.
 
     Returns
     -------
-
     list[str]
-        See summary line."""
+        The 325 sensor IDs in file order.
+
+    Raises
+    ------
+    ValueError
+        If ``verify`` is ``True`` and the SHA256 does not match, or the file does not
+        list 325 sensors.
+    OSError
+        If the download fails.
+    """
     raw = download_url_bytes(
         BAY_SENSOR_LOCATIONS_URL, label="PEMS-BAY sensor locations"
     )
@@ -291,21 +304,21 @@ def download_bay_distances_csv(*, verify: bool = True) -> str:
 
     Parameters
     ----------
-
     verify : bool
-        See the function signature / summary for ``verify``.
+        Check the download against the pinned SHA256. Default ``True``.
 
     Returns
     -------
-
     str
-        See summary line.
+        CSV text with a ``from,to,cost`` header (added when missing).
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``verify`` is ``True`` and the SHA256 does not match.
+    OSError
+        If the download fails.
+    """
     raw = download_url_bytes(BAY_DISTANCES_URL, label="PEMS-BAY distances")
     if verify:
         verify_sha256_bytes(
@@ -325,7 +338,7 @@ def download_bay_distances_csv(*, verify: bool = True) -> str:
 def read_npz_flow_window(
     npz_path: Path,
     *,
-    num_timesteps: int,
+    num_timesteps: int | None,
     offset: int = 0,
     channel: int = 0,
 ) -> np.ndarray:
@@ -335,8 +348,9 @@ def read_npz_flow_window(
     ----------
     npz_path : Path
         Path to ``PEMSXX.npz`` with a ``data`` array of shape ``(T, N, C)``.
-    num_timesteps : int
-        Number of consecutive 5-minute readings to load.
+    num_timesteps : int or None
+        Number of consecutive 5-minute readings to load. ``None`` loads every
+        row after ``offset``.
     offset : int, optional
         Starting row offset. Default is ``0``.
     channel : int, optional
@@ -347,6 +361,12 @@ def read_npz_flow_window(
     -------
     ndarray
         Flow array with shape ``(num_timesteps, num_sensors)``.
+
+    Raises
+    ------
+    ValueError
+        If the file has no three-dimensional ``data`` array, or if ``offset``,
+        ``num_timesteps``, or ``channel`` is outside that array.
     """
     payload = np.load(npz_path)
     if "data" not in payload:
@@ -357,6 +377,8 @@ def read_npz_flow_window(
         msg = f"Expected data shape (T, N, C), got {values.shape}"
         raise ValueError(msg)
     total_rows = int(values.shape[0])
+    if num_timesteps is None:
+        num_timesteps = total_rows - offset
     end = offset + num_timesteps
     if offset < 0 or num_timesteps < 1 or end > total_rows:
         msg = (
@@ -383,6 +405,11 @@ def read_adjacency_csv(csv_path: Path) -> np.ndarray:
     -------
     ndarray
         Adjacency matrix with shape ``(N, N)`` and dtype ``float32``.
+
+    Raises
+    ------
+    ValueError
+        If the matrix is not square.
     """
     adj = np.loadtxt(csv_path, delimiter=",", dtype=np.float32)
     if adj.ndim != 2 or adj.shape[0] != adj.shape[1]:
@@ -400,35 +427,36 @@ def build_bay_cache_payload(
     source_h5_url: str = DEFAULT_BAY_H5_MIRROR_URL,
     timestep_offset: int = 0,
 ) -> dict[str, Any]:
-    """Assemble a PEMS-BAY ``traffic.pt`` payload.
+    """Assemble a PEMS-BAY ``traffic.pt`` payload in physical units.
 
     Parameters
     ----------
-
     speeds : np.ndarray
-        See the function signature / summary for ``speeds``.
+        Raw speeds (mph) ``(num_timesteps, num_sensors)``; values ``<= 0`` are
+        treated as missing.
     sensor_ids : list[str]
-        See the function signature / summary for ``sensor_ids``.
+        Sensor IDs in the column order of ``speeds``.
     distance_csv : str
-        See the function signature / summary for ``distance_csv``.
+        CSV text with ``from,to,cost`` road distances.
     normalized_k : float
-        See the function signature / summary for ``normalized_k``.
+        Gaussian-kernel weights below this value are dropped, in ``[0, 1]``.
     source_h5_url : str
-        See the function signature / summary for ``source_h5_url``.
+        Speed-history URL stored as provenance.
     timestep_offset : int
-        See the function signature / summary for ``timestep_offset``.
+        Source row of the first reading, stored as metadata only.
 
     Returns
     -------
-
     dict[str, Any]
-        See summary line.
+        Directed ``edge_index`` and ``edge_weight``, imputed ``speeds``
+        ``(T, N, 1)``, ``observation_mask``, and metadata.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``speeds`` is not 2-D, its width differs from ``len(sensor_ids)``,
+        or ``normalized_k`` is out of range.
+    """
     if speeds.ndim != 2:
         msg = f"speeds must have shape (num_timesteps, num_sensors), got {speeds.shape}"
         raise ValueError(msg)
@@ -441,14 +469,16 @@ def build_bay_cache_payload(
     adj_mx = build_adjacency_matrix(distance_csv, sensor_ids, normalized_k=normalized_k)
     edge_index = adjacency_to_edge_index(adj_mx)
     edge_weight = adjacency_to_edge_weight(adj_mx)
-    cleaned = preprocess_speeds(speeds)
-    normalized = normalize_speeds(cleaned)
     return {
         "benchmark": "pems_bay",
         "sensor_ids": sensor_ids,
         "edge_index": edge_index,
         "edge_weight": edge_weight,
-        "speeds": torch.tensor(normalized, dtype=torch.float32).unsqueeze(-1),
+        **raw_cache_fields(
+            preprocess_speeds(speeds),
+            units=SPEED_UNITS,
+            observation_mask=observed_speed_mask(speeds),
+        ),
         "num_nodes": len(sensor_ids),
         "source_h5_url": source_h5_url,
         "timestep_offset": timestep_offset,
@@ -466,33 +496,33 @@ def build_variant_cache_payload(
     source_url: str,
     timestep_offset: int = 0,
 ) -> dict[str, Any]:
-    """Assemble a PEMS0X ``traffic.pt`` payload from flow + adjacency.
+    """Assemble a PEMS0X ``traffic.pt`` payload in physical units.
 
     Parameters
     ----------
-
     flows : np.ndarray
-        See the function signature / summary for ``flows``.
+        Raw flows ``(num_timesteps, num_sensors)`` in vehicles per 5 min;
+        values ``<= 0`` are treated as missing.
     adj_mx : np.ndarray
-        See the function signature / summary for ``adj_mx``.
+        Weighted adjacency ``(num_sensors, num_sensors)``.
     variant : PemsVariant
-        See the function signature / summary for ``variant``.
+        District key; fixes the expected sensor count.
     source_url : str
-        See the function signature / summary for ``source_url``.
+        Provenance string stored in the payload.
     timestep_offset : int
-        See the function signature / summary for ``timestep_offset``.
+        Source row of the first reading, stored as metadata only.
 
     Returns
     -------
-
     dict[str, Any]
-        See summary line.
+        Directed ``edge_index`` and ``edge_weight``, imputed flows under
+        ``speeds`` ``(T, N, 1)``, ``observation_mask``, and metadata.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``flows`` or ``adj_mx`` does not match the district's sensor count.
+    """
     expected = VARIANT_NUM_SENSORS[variant]
     if flows.ndim != 2:
         msg = f"flows must have shape (num_timesteps, num_sensors), got {flows.shape}"
@@ -508,8 +538,6 @@ def build_variant_cache_payload(
         raise ValueError(msg)
     edge_index = adjacency_to_edge_index(adj_mx)
     edge_weight = adjacency_to_edge_weight(adj_mx)
-    cleaned = preprocess_speeds(flows)  # same missing-zero imputation
-    normalized = normalize_speeds(cleaned)
     sensor_ids = [f"pems{variant}_{index:04d}" for index in range(expected)]
     return {
         "benchmark": f"pems{variant}",
@@ -517,7 +545,11 @@ def build_variant_cache_payload(
         "sensor_ids": sensor_ids,
         "edge_index": edge_index,
         "edge_weight": edge_weight,
-        "speeds": torch.tensor(normalized, dtype=torch.float32).unsqueeze(-1),
+        **raw_cache_fields(
+            preprocess_speeds(flows),
+            units=FLOW_UNITS,
+            observation_mask=observed_speed_mask(flows),
+        ),
         "num_nodes": expected,
         "source_url": source_url,
         "timestep_offset": timestep_offset,
@@ -536,50 +568,50 @@ def ensure_bay_traffic_cache(
     normalized_k: float = 0.1,
     expected_h5_sha256: str | None = None,
 ) -> Path:
-    """Build the PEMS-BAY teaching cache if missing.
+    """Build the cached PEMS-BAY dataset if the file is missing.
 
     Parameters
     ----------
-
     cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+        Cache directory. ``None`` uses ``data/pems_bay``.
     force : bool
-        See the function signature / summary for ``force``.
+        Rebuild over an existing cache. Without ``h5_path`` the existing file
+        is kept, with a warning.
     h5_path : Path | None
-        See the function signature / summary for ``h5_path``.
+        Local ``pems-bay.h5``. Required to build; sensor IDs and distances are
+        then downloaded.
     num_timesteps : int
-        See the function signature / summary for ``num_timesteps``.
+        Number of 5-minute readings to cache. Default ``288`` (one day).
     offset : int
-        See the function signature / summary for ``offset``.
+        First HDF5 row to read. Default ``0``.
     normalized_k : float
-        See the function signature / summary for ``normalized_k``.
+        Gaussian-kernel adjacency threshold. Default ``0.1``.
     expected_h5_sha256 : str | None
-        See the function signature / summary for ``expected_h5_sha256``.
+        If given, verify ``h5_path`` against this digest.
 
     Returns
     -------
-
     Path
-        See summary line.
+        Location of ``traffic.pt``.
 
     Raises
     ------
-
     FileNotFoundError
-        Raised when inputs are invalid.
+        If there is no cache and ``h5_path`` is ``None``.
     ValueError
-        Raised when inputs are invalid.
+        If a checksum, the sensor count, or the requested window is wrong.
 
     Notes
     -----
-
     When ``expected_h5_sha256`` is provided, the local HDF5 is verified before
-    reading."""
+    reading.
+    """
     path = _default_bay_traffic_path(cache_dir)
     if path.exists() and not force:
         return path
     if h5_path is None:
         if path.exists():
+            warn_force_ignored(path)
             return path
         msg = (
             "PEMS-BAY cache is missing. Provide --h5-path or --fetch to "
@@ -622,47 +654,49 @@ def ensure_variant_traffic_cache(
     expected_npz_sha256: str | None = None,
     source_url: str | None = None,
 ) -> Path:
-    """Build a PEMS0X teaching cache from local NPZ + adjacency CSV.
+    """Build a cached PEMS flow dataset from a local archive and adjacency table.
 
     Parameters
     ----------
-
     variant : str
-        See the function signature / summary for ``variant``.
+        District ``"03"``, ``"04"``, ``"07"``, or ``"08"``.
     cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+        Cache directory. ``None`` uses :func:`default_variant_cache_dir`.
     force : bool
-        See the function signature / summary for ``force``.
+        Rebuild over an existing cache. Without both input paths the existing
+        file is kept, with a warning.
     npz_path : Path | None
-        See the function signature / summary for ``npz_path``.
+        Community NPZ with ``data`` ``(T, N, C)``; channel 0 (flow) is read.
     adj_csv_path : Path | None
-        See the function signature / summary for ``adj_csv_path``.
+        Headerless square ``N x N`` adjacency CSV.
     num_timesteps : int
-        See the function signature / summary for ``num_timesteps``.
+        Number of 5-minute readings to cache. Default ``288`` (one day).
     offset : int
-        See the function signature / summary for ``offset``.
+        First row to read. Default ``0``.
     expected_npz_sha256 : str | None
-        See the function signature / summary for ``expected_npz_sha256``.
+        If given, verify ``npz_path`` against this digest.
     source_url : str | None
-        See the function signature / summary for ``source_url``.
+        Provenance string. ``None`` stores ``str(npz_path)``.
 
     Returns
     -------
-
     Path
-        See summary line.
+        Location of ``traffic.pt``.
 
     Raises
     ------
-
     FileNotFoundError
-        Raised when inputs are invalid."""
+        If there is no cache and an input path is missing.
+    ValueError
+        If the district, a checksum, the window, or array shapes are invalid.
+    """
     key = normalize_pems_variant(variant)
     path = _default_variant_traffic_path(key, cache_dir)
     if path.exists() and not force:
         return path
     if npz_path is None or adj_csv_path is None:
         if path.exists():
+            warn_force_ignored(path)
             return path
         msg = (
             f"PEMS{key} cache is missing. Provide --npz-path and --adj-csv "
@@ -698,17 +732,22 @@ def load_bay_traffic_cache(
 
     Parameters
     ----------
-
     cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+        Cache directory. ``None`` uses ``data/pems_bay``. The cache must
+        already exist.
     dtype : torch.dtype
-        See the function signature / summary for ``dtype``.
+        Dtype of ``speeds`` and ``edge_weight``.
 
     Returns
     -------
-
     dict[str, Any]
-        See summary line."""
+        Saved payload with topology and ``speeds`` ``(T, 325, 1)``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is no cache file.
+    """
     path = ensure_bay_traffic_cache(cache_dir)
     payload = torch.load(path, weights_only=False)
     payload["edge_index"] = payload["edge_index"].to(dtype=torch.long)
@@ -728,19 +767,26 @@ def load_variant_traffic_cache(
 
     Parameters
     ----------
-
     variant : str
-        See the function signature / summary for ``variant``.
+        District ``"03"``, ``"04"``, ``"07"``, or ``"08"``.
     cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+        Cache directory. ``None`` uses :func:`default_variant_cache_dir`. The
+        cache must already exist.
     dtype : torch.dtype
-        See the function signature / summary for ``dtype``.
+        Dtype of ``speeds`` and ``edge_weight``.
 
     Returns
     -------
-
     dict[str, Any]
-        See summary line."""
+        Saved payload; ``speeds`` holds flows ``(T, N, 1)``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is no cache file for this district.
+    ValueError
+        If the district is unknown.
+    """
     key = normalize_pems_variant(variant)
     path = ensure_variant_traffic_cache(key, cache_dir)
     payload = torch.load(path, weights_only=False)
@@ -751,35 +797,30 @@ def load_variant_traffic_cache(
     return payload
 
 
-def _sequence_from_payload(
+def _validate_payload(
     payload: dict[str, Any],
     *,
     expected_nodes: int,
-    dtype: torch.dtype,
-) -> GraphSnapshotSequence:
-    """Validate a cache payload and build a snapshot sequence.
+) -> dict[str, Any]:
+    """Check the speed / flow tensor and node count of a cache payload.
 
     Parameters
     ----------
-
-    payload : dict[str, Any]
-        See the function signature / summary for ``payload``.
+    payload : dict
+        Loaded cache payload.
     expected_nodes : int
-        See the function signature / summary for ``expected_nodes``.
-    dtype : torch.dtype
-        See the function signature / summary for ``dtype``.
+        Sensor count of the benchmark.
 
     Returns
     -------
-
-    GraphSnapshotSequence
-        See summary line.
+    dict
+        The unchanged payload.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If the series rank, channel count, or sensor count is unexpected.
+    """
     speeds = payload["speeds"]
     if speeds.ndim != 3 or speeds.shape[2] != IN_CHANNELS:
         msg = f"Expected speeds shape (T, N, {IN_CHANNELS}), got {tuple(speeds.shape)}"
@@ -788,18 +829,13 @@ def _sequence_from_payload(
     if num_nodes != expected_nodes:
         msg = f"Expected {expected_nodes} sensors, got {num_nodes}"
         raise ValueError(msg)
-    return GraphSnapshotSequence.from_arrays(
-        speeds,
-        payload["edge_index"],
-        edge_weight=payload.get("edge_weight"),
-        dtype=dtype,
-    )
+    return payload
 
 
 class PemsBayTrafficBenchmark:
-    """PEMS-BAY traffic-speed benchmark (DCRNN / Caltrans PeMS).
+    """Traffic speeds from 325 sensors in the San Francisco Bay Area (PEMS-BAY).
 
-    Public entry points: ``load_topology`` / ``load_sequence`` (no ``generate``).
+    :meth:`load_sequence` returns the speeds and :meth:`load_topology` the sensor graph.
 
     Attributes
     ----------
@@ -812,19 +848,19 @@ class PemsBayTrafficBenchmark:
     -----
     Dataset card:
 
-    * **Scope:** Bay Area highway loop-detector speeds (5-minute aggregation)
-    * **Size:** 325 sensors; full history ~52k steps; teaching cache defaults
-      to one day (``288`` steps)
-    * **Format:** DCRNN HDF5 speeds + distance CSV → cached ``traffic.pt``
-      (``float32``, 1 channel, z-scored)
-    * **Source:** Caltrans PeMS; DCRNN release (`Li2018DCRNN`); sensor graph
-      from the DCRNN GitHub ``sensor_graph`` tree
-    * **License:** Upstream Caltrans PeMS data-use terms; DCRNN code MIT —
-      **do not redistribute** raw HDF5 in this repository (fetch + checksum)
-    * **Limitations:** Missing readings encoded as zeros (imputed); teaching
-      cache is a short window, not the full six-month corpus; graph is a
-      distance-kernel approximation
-    * **Version:** ``pems_bay_v1`` teaching cache schema
+    * Scope: highway loop detectors, 5-minute averages.
+    * Size: 325 sensors, about 52,000 steps in the full history. The file in the
+      repository holds one day (288 steps).
+    * Format: one channel. A rebuilt file holds mph and a mask of missing readings; the
+      one-day sample holds z-scores without units.
+    * Source: Caltrans PeMS, in the DCRNN release (``Li2018DCRNN``) with its sensor
+      graph.
+    * License: Caltrans PeMS terms for the data, MIT for the DCRNN code. The raw file is
+      downloaded, not redistributed.
+    * Limits: missing readings are coded as zero in the source. The graph is a kernel of
+      road distances with self-loops. In the one-day sample one-way links also run
+      backward.
+    * Version: ``pems_bay_v1`` for the sample. Rebuilt files use schema 2.
     """
 
     NUM_SENSORS = BAY_NUM_SENSORS
@@ -841,17 +877,18 @@ class PemsBayTrafficBenchmark:
 
         Parameters
         ----------
-
         cache_dir : Path | None
-            See the function signature / summary for ``cache_dir``.
+            Cache directory. ``None`` uses ``data/pems_bay``.
         dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+            Dtype of ``edge_weight``.
 
         Returns
         -------
-
         TopologyPayload
-            See summary line."""
+            Road graph with self-loops, sensor IDs, kernel threshold, and speed units.
+            A rebuilt file keeps one-way links; in the one-day sample they also run
+            backward.
+        """
         payload = load_bay_traffic_cache(cache_dir, dtype=dtype)
         return TopologyPayload(
             sensor_ids=list(payload["sensor_ids"]),
@@ -860,6 +897,7 @@ class PemsBayTrafficBenchmark:
             num_nodes=int(payload["num_nodes"]),
             source_h5_url=payload.get("source_h5_url"),
             normalized_k=float(payload.get("normalized_k", 0.1)),
+            feature_units=cache_units(payload),
         )
 
     @classmethod
@@ -868,33 +906,88 @@ class PemsBayTrafficBenchmark:
         cache_dir: Path | None = None,
         *,
         dtype: torch.dtype = torch.float32,
+        normalize: NormalizeMode = "train",
+        train_ratio: float = DEFAULT_TRAIN_RATIO,
     ) -> GraphSnapshotSequence:
-        """Load the cached PEMS-BAY speed snapshot sequence.
+        """Load the speeds as a snapshot sequence.
 
         Parameters
         ----------
-
-        cache_dir : Path | None
-            See the function signature / summary for ``cache_dir``.
-        dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+        cache_dir : Path or None, optional
+            Directory containing ``traffic.pt``.
+        dtype : torch.dtype, optional
+            Feature dtype. Default is ``torch.float32``.
+        normalize : {"train", "none"}, optional
+            ``"train"`` standardizes each sensor with statistics of the first
+            ``train_ratio`` of the window; ``"none"`` returns the stored
+            values. Default is ``"train"``.
+        train_ratio : float, optional
+            Training fraction used for scaling. Default is ``0.7``.
 
         Returns
         -------
-
         GraphSnapshotSequence
-            See summary line."""
-        payload = load_bay_traffic_cache(cache_dir, dtype=dtype)
-        return _sequence_from_payload(
-            payload, expected_nodes=cls.NUM_SENSORS, dtype=dtype
+            Snapshots with ``observation_masks`` when readings are missing.
+        """
+        payload = _validate_payload(
+            load_bay_traffic_cache(cache_dir, dtype=dtype),
+            expected_nodes=cls.NUM_SENSORS,
+        )
+        return sequence_from_cache(
+            payload,
+            name="PEMS-BAY",
+            dtype=dtype,
+            normalize=normalize,
+            train_ratio=train_ratio,
+        )
+
+    @classmethod
+    def load_split(
+        cls,
+        cache_dir: Path | None = None,
+        *,
+        dtype: torch.dtype = torch.float32,
+        train_ratio: float = DEFAULT_TRAIN_RATIO,
+        val_ratio: float = 0.1,
+        test_ratio: float = 0.2,
+    ) -> ScaledTemporalSplit:
+        """Load train / validation / test slices scaled on the training slice.
+
+        Parameters
+        ----------
+        cache_dir : Path or None, optional
+            Directory containing ``traffic.pt``.
+        dtype : torch.dtype, optional
+            Feature dtype. Default is ``torch.float32``.
+        train_ratio, val_ratio, test_ratio : float, optional
+            Split fractions; must sum to ``1``.
+
+        Returns
+        -------
+        ScaledTemporalSplit
+            Standardized slices and the train-fitted scaler.
+        """
+        payload = _validate_payload(
+            load_bay_traffic_cache(cache_dir, dtype=dtype),
+            expected_nodes=cls.NUM_SENSORS,
+        )
+        return split_from_cache(
+            payload,
+            name="PEMS-BAY",
+            dtype=dtype,
+            train_ratio=train_ratio,
+            val_ratio=val_ratio,
+            test_ratio=test_ratio,
         )
 
 
 class PemsTrafficBenchmark:
-    """PEMS03/04/07/08 traffic-flow benchmarks (community NPZ packaging).
+    """Traffic flow from four California districts (PEMS03, 04, 07, and 08).
 
-    Construct with ``variant="03"|"04"|"07"|"08"``. Public entry points:
-    ``load_topology`` / ``load_sequence`` (no ``generate``).
+    Choose the district with ``variant``. :meth:`load_sequence` and :meth:`load_split`
+    read the cached window, and :meth:`load_raw_sequence` reads the full archive. Only
+    PEMS07 comes with the repository. The other districts, ``"04"`` included, need files
+    made with ``scripts/download_pems.py``.
 
     Attributes
     ----------
@@ -909,21 +1002,18 @@ class PemsTrafficBenchmark:
     -----
     Dataset card:
 
-    * **Scope:** California PeMS district highway **flow** (5-minute)
-    * **Size:** sensors — 03:358, 04:307, 07:883, 08:170; teaching cache
-      defaults to ``288`` steps from a configurable offset
-    * **Format:** community ``PEMSXX.npz`` (``data`` → channel 0 flow) +
-      dense adjacency CSV → cached ``traffic.pt`` (``float32``, 1 channel,
-      z-scored)
-    * **Source:** Caltrans PeMS; community packaging as used by ASTGCN /
-      STFGNN-style releases (no invented DOI — cite upstream PeMS and the
-      packaging repository you download from)
-    * **License:** Upstream Caltrans PeMS data-use terms; **do not bundle**
-      raw NPZ in this repository (fetch-script + SHA256)
-    * **Limitations:** Flow (not speed); adjacency is a static packaged
-      matrix; teaching cache is a short window; exchangeability across
-      districts is not assumed
-    * **Version:** ``pems0x_v1`` teaching cache schema
+    * Scope: highway flow in vehicles per 5 minutes.
+    * Size: 358 sensors (03), 307 (04), 883 (07), 170 (08). The PEMS07 file in the
+      repository holds one day (288 steps), its archive 28,224 steps.
+    * Format: one channel. A rebuilt file holds flow and a mask of missing readings; the
+      one-day PEMS07 sample holds z-scores without units.
+    * Source: Caltrans PeMS, as packaged for ASTGCN and STFGNN. Cite PeMS and the
+      package you download.
+    * License: Caltrans PeMS terms. Only the PEMS07 archive is in the repository; the
+      others are downloaded.
+    * Limits: the adjacency is the static one from the package. In the PEMS07 sample
+      one-way links also run backward.
+    * Version: ``pems0x_v1`` for the sample. Rebuilt files use schema 2.
     """
 
     IN_CHANNELS = IN_CHANNELS
@@ -952,19 +1042,23 @@ class PemsTrafficBenchmark:
 
         Parameters
         ----------
-
         variant : str
-            See the function signature / summary for ``variant``.
+            District ``"03"``, ``"04"`` (default), ``"07"``, or ``"08"``.
         cache_dir : Path | None
-            See the function signature / summary for ``cache_dir``.
+            Cache directory. ``None`` uses :func:`default_variant_cache_dir`.
         dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+            Dtype of ``edge_weight``.
 
         Returns
         -------
-
         TopologyPayload
-            See summary line."""
+            Weighted sensor graph, generated sensor IDs, and flow units.
+
+        Raises
+        ------
+        FileNotFoundError
+            If there is no cache file for this district.
+        """
         key = normalize_pems_variant(variant)
         payload = load_variant_traffic_cache(key, cache_dir, dtype=dtype)
         return TopologyPayload(
@@ -973,6 +1067,7 @@ class PemsTrafficBenchmark:
             edge_weight=payload["edge_weight"],
             num_nodes=int(payload["num_nodes"]),
             source_url=payload.get("source_url"),
+            feature_units=cache_units(payload),
         )
 
     @classmethod
@@ -982,28 +1077,175 @@ class PemsTrafficBenchmark:
         cache_dir: Path | None = None,
         *,
         dtype: torch.dtype = torch.float32,
+        normalize: NormalizeMode = "train",
+        train_ratio: float = DEFAULT_TRAIN_RATIO,
     ) -> GraphSnapshotSequence:
-        """Load the cached PEMS0X flow snapshot sequence for ``variant``.
+        """Load the flow of one district as a snapshot sequence.
 
         Parameters
         ----------
-
-        variant : str
-            See the function signature / summary for ``variant``.
-        cache_dir : Path | None
-            See the function signature / summary for ``cache_dir``.
-        dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+        variant : str, optional
+            District key. Default is ``"04"``.
+        cache_dir : Path or None, optional
+            Directory containing ``traffic.pt``.
+        dtype : torch.dtype, optional
+            Feature dtype. Default is ``torch.float32``.
+        normalize : {"train", "none"}, optional
+            ``"train"`` standardizes each sensor with statistics of the first
+            ``train_ratio`` of the window; ``"none"`` returns the stored
+            values. Default is ``"train"``.
+        train_ratio : float, optional
+            Training fraction used for scaling. Default is ``0.7``.
 
         Returns
         -------
-
         GraphSnapshotSequence
-            See summary line."""
+            Snapshots with ``observation_masks`` when readings are missing.
+        """
         key = normalize_pems_variant(variant)
-        payload = load_variant_traffic_cache(key, cache_dir, dtype=dtype)
-        return _sequence_from_payload(
-            payload,
+        payload = _validate_payload(
+            load_variant_traffic_cache(key, cache_dir, dtype=dtype),
             expected_nodes=VARIANT_NUM_SENSORS[key],
+        )
+        return sequence_from_cache(
+            payload,
+            name=f"PEMS{key}",
+            dtype=dtype,
+            normalize=normalize,
+            train_ratio=train_ratio,
+        )
+
+    @classmethod
+    def load_split(
+        cls,
+        variant: str = "04",
+        cache_dir: Path | None = None,
+        *,
+        dtype: torch.dtype = torch.float32,
+        train_ratio: float = 0.6,
+        val_ratio: float = 0.2,
+        test_ratio: float = 0.2,
+    ) -> ScaledTemporalSplit:
+        """Load training, validation, and test parts, scaled on the training part.
+
+        Parameters
+        ----------
+        variant : str, optional
+            District key. Default is ``"04"``.
+        cache_dir : Path or None, optional
+            Directory containing ``traffic.pt``.
+        dtype : torch.dtype, optional
+            Feature dtype. Default is ``torch.float32``.
+        train_ratio, val_ratio, test_ratio : float, optional
+            Split fractions; must sum to ``1``. Defaults are the
+            ``0.6 / 0.2 / 0.2`` convention of the PEMS0X flow datasets.
+
+        Returns
+        -------
+        ScaledTemporalSplit
+            Standardized slices and the train-fitted scaler.
+        """
+        key = normalize_pems_variant(variant)
+        payload = _validate_payload(
+            load_variant_traffic_cache(key, cache_dir, dtype=dtype),
+            expected_nodes=VARIANT_NUM_SENSORS[key],
+        )
+        return split_from_cache(
+            payload,
+            name=f"PEMS{key}",
+            dtype=dtype,
+            train_ratio=train_ratio,
+            val_ratio=val_ratio,
+            test_ratio=test_ratio,
+        )
+
+    @classmethod
+    def load_raw_sequence(
+        cls,
+        variant: str = "07",
+        *,
+        npz_path: Path | None = None,
+        adj_csv_path: Path | None = None,
+        offset: int = 0,
+        num_timesteps: int | None = None,
+        node_indices: Sequence[int] | None = None,
+        mirror_one_way: bool = False,
+        dtype: torch.dtype = torch.float32,
+    ) -> GraphSnapshotSequence:
+        """Load flow in vehicles per 5 minutes from the community archive.
+
+        The repository tracks the PEMS07 archive, so this works offline for
+        ``variant="07"``. Other districts need local files.
+
+        Parameters
+        ----------
+        variant : str, optional
+            District key. Default is ``"07"``.
+        npz_path : Path or None, optional
+            Archive with a ``data`` array ``(T, N, C)``. Defaults to
+            ``data/pemsXX/raw/PEMSXX.npz``.
+        adj_csv_path : Path or None, optional
+            Dense adjacency CSV. Defaults to
+            ``data/pemsXX/raw/PEMSXX_adj.csv``.
+        offset : int, optional
+            First 5-minute row to load. Default is ``0``.
+        num_timesteps : int or None, optional
+            Number of rows. ``None`` loads everything after ``offset``.
+        node_indices : sequence of int or None, optional
+            Sensors to keep, in the given order, with the induced subgraph.
+        mirror_one_way : bool, optional
+            Mirror one-way road links. Default is ``False``.
+        dtype : torch.dtype, optional
+            Feature dtype. Default is ``torch.float32``.
+
+        Returns
+        -------
+        GraphSnapshotSequence
+            Unscaled flows. A missing reading has the last value of its sensor, or the
+            first one if there is none before it, and is ``False`` in
+            ``observation_masks``.
+
+        Raises
+        ------
+        FileNotFoundError
+            If the archive or the adjacency file is missing.
+        ValueError
+            If the sensor count does not match the district, the district is unknown, or
+            the requested rows are outside the archive.
+        """
+        key = normalize_pems_variant(variant)
+        raw_dir = default_variant_cache_dir(key) / "raw"
+        npz_path = raw_dir / f"PEMS{key}.npz" if npz_path is None else Path(npz_path)
+        adj_csv_path = (
+            raw_dir / f"PEMS{key}_adj.csv"
+            if adj_csv_path is None
+            else Path(adj_csv_path)
+        )
+        for path in (npz_path, adj_csv_path):
+            if not path.is_file():
+                msg = f"PEMS{key} raw file not found: {path}"
+                raise FileNotFoundError(msg)
+        flows = read_npz_flow_window(
+            npz_path, num_timesteps=num_timesteps, offset=offset
+        )
+        adjacency = read_adjacency_csv(adj_csv_path)
+        expected = VARIANT_NUM_SENSORS[key]
+        if flows.shape[1] != expected or adjacency.shape[0] != expected:
+            msg = (
+                f"PEMS{key} expects {expected} sensors, got flows for "
+                f"{flows.shape[1]} and adjacency for {adjacency.shape[0]}"
+            )
+            raise ValueError(msg)
+        if node_indices is not None:
+            keep = np.asarray(list(node_indices), dtype=np.int64)
+            flows = flows[:, keep]
+            adjacency = adjacency[np.ix_(keep, keep)]
+        return GraphSnapshotSequence.from_arrays(
+            preprocess_speeds(flows)[:, :, None],
+            adjacency_to_edge_index(adjacency, mirror_one_way=mirror_one_way),
+            edge_weight=adjacency_to_edge_weight(
+                adjacency, mirror_one_way=mirror_one_way
+            ),
+            observation_masks=observed_speed_mask(flows),
             dtype=dtype,
         )

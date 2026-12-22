@@ -1,49 +1,21 @@
-"""Relational (R-GCN-lite) and optional HGT encoder / decoder peers.
+"""Encoders and decoders for graphs with several node or edge types.
 
-Encoder and decoder import shared activation / validation helpers from
-:mod:`koopman_graph.nn.gnn` only; they do not import each other. Checkpoint
-type strings ``relgraph_enc`` / ``relgraph_dec`` are registered in the
-format-1 schema. Optional :class:`HGTEncoder` / :class:`HGTDecoder` peers are
-``koopman_graph.nn`` power-user exports only (not factory defaults; not root
-``__all__``).
+:class:`~koopman_graph.nn.RelGraphEncoder` and
+:class:`~koopman_graph.nn.RelGraphDecoder` are the pair for ``koopman="hetero_graph"``.
+:class:`~koopman_graph.nn.HGTEncoder` and :class:`~koopman_graph.nn.HGTDecoder` use
+attention and are meant for your own encoding and decoding code.
 
-Per-relation linear messages use destination in-degree normalization from
-:func:`~koopman_graph.graph_utils.relation_degree_normalize` (Schlichtkrull
-et al., R-GCN — normalization / per-relation message motivation only; not a
-full paper reproduction). Reverse relations are not synthesized.
-
-Optional HGT peers wrap PyTorch Geometric
-:class:`~torch_geometric.nn.HGTConv` (Hu et al., Heterogeneous Graph
-Transformer — attention / type-aware message motivation only; not a full
-paper reproduction). They are **typed-only** and are **not** required for
-hetero Koopman support; :class:`RelGraphEncoder` /
-:class:`RelGraphDecoder` remain the factory-supported pair.
-
-Multiplex vs typed
-------------------
-Integer ``in_channels`` / ``out_channels`` select the **multiplex** path: one
-node type, a plain ``(num_nodes, …)`` tensor in and out.
-
-A mapping ``node_type -> width`` selects the **typed** path with an explicit
-``node_types`` order. Typed RelGraph encoders apply a per-type input
-:class:`~torch.nn.Linear` into the shared hidden width, stack the projections
-into one ``(N, hidden_channels)`` block ordered by ``node_types``, and run the
-shared :class:`RelGraphConv` stack on relation banks lifted into stacked global
-node numbering (see :mod:`koopman_graph.data.hetero_layout`). Typed RelGraph
-decoders mirror that: shared convolutions down to ``hidden_channels``, then
-per-type output heads, returning ``dict[str, Tensor]``. By default the latent
-width ``d`` is shared by every node type. Opt-in ``latent_dims`` enables
-unequal per-type widths ``d_τ``: message passing stays at uniform
-``hidden_channels``, and per-type Linear heads map to / from ``d_τ``. In that
-mode encode/decode use a flat latent of length ``Σ_τ N_τ·d_τ`` (matching
-:class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`). HGT peers use
-the shared-``d`` stacked latent contract and type order, with type-local PyG
-edge indices inside the HGT stack.
+With one node type, pass the number of features as an integer. Inputs and outputs are
+then plain tensors ``(num_nodes, num_features)``. With several node types, pass a
+mapping from node type to number of features, together with ``node_types`` and
+``edge_types``. The latent states of all types are stacked in the order of
+``node_types``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from itertools import pairwise
 
 import torch
 from torch import Tensor, nn
@@ -66,6 +38,7 @@ from koopman_graph.graph_utils.topology import (
 from koopman_graph.nn.gnn import (
     ActivationName,
     BaseGNNModule,
+    layer_channels,
     validate_positive_dims,
 )
 
@@ -76,17 +49,17 @@ TypedChannels = int | Mapping[str, int]
 
 
 def _validate_normalization(normalization: RelationNormalization) -> None:
-    """Reject unsupported relation-normalization identifiers.
+    """Raise an error unless the normalization is known.
 
     Parameters
     ----------
     normalization : {"rgcn_in_degree", "random_walk"}
-        Relation normalization mode.
+        Normalization per relation.
 
     Raises
     ------
     ValueError
-        If ``normalization`` is not a supported mode.
+        If it is unknown.
     """
     if normalization not in RELATION_NORMALIZATION_MODES:
         msg = (
@@ -103,30 +76,30 @@ def _resolve_relgraph_latent_dims(
     latent_dim: int,
     is_typed: bool,
 ) -> tuple[dict[str, int] | None, bool]:
-    """Validate opt-in RelGraph ``latent_dims`` and detect rectangular mode.
+    """Check the latent widths per node type.
 
     Parameters
     ----------
     node_types : sequence of str or None
-        Ordered node-type names (typed path).
+        Node types, in order.
     latent_dims : mapping of str to int or None
-        Opt-in ``τ -> d_τ``.
+        Latent width per node type.
     latent_dim : int
-        Shared reference width ``d``.
+        Common latent width.
     is_typed : bool
-        Whether the peer uses typed channels.
+        Whether there are several node types.
 
     Returns
     -------
     latent_dims : dict of str to int or None
-        Validated mapping, or ``None`` for the shared-d path.
+        The checked mapping, or ``None`` if all types have the same width.
     is_rectangular : bool
-        ``True`` when typed widths differ from ``latent_dim``.
+        ``True`` if some type has another width than ``latent_dim``.
 
     Raises
     ------
     ValueError
-        If metadata is inconsistent with multiplex / typed rules.
+        If the mapping does not fit the node types.
     """
     if latent_dims is None:
         return None, False
@@ -169,23 +142,28 @@ def _pack_relgraph_latents(
     num_nodes_dict: Mapping[str, int],
     latent_dims: Mapping[str, int],
 ) -> Tensor:
-    """Flatten per-type ``(N_τ, d_τ)`` blocks into one C-order vector.
+    """Join latent matrices of different widths into one vector.
 
     Parameters
     ----------
-    node_types
-        Value for ``node_types``.
-    z_by_type
-        Value for ``z_by_type``.
-    num_nodes_dict
-        Value for ``num_nodes_dict``.
-    latent_dims
-        Value for ``latent_dims``.
+    node_types : sequence of str
+        Node types, in order.
+    z_by_type : mapping of str to Tensor
+        Latent matrix ``(N_τ, d_τ)`` of each type.
+    num_nodes_dict : mapping of str to int
+        Number of nodes per type.
+    latent_dims : mapping of str to int
+        Latent width per type.
 
     Returns
     -------
-    object
-        Function result.
+    Tensor
+        Vector of length ``Σ_τ N_τ·d_τ``.
+
+    Raises
+    ------
+    ValueError
+        If a matrix in ``z_by_type`` has the wrong shape for its node type.
     """
     blocks: list[Tensor] = []
     for name in node_types:
@@ -208,23 +186,29 @@ def _unpack_relgraph_latents(
     num_nodes_dict: Mapping[str, int],
     latent_dims: Mapping[str, int],
 ) -> dict[str, Tensor]:
-    """Split a flat latent vector into per-type ``(N_τ, d_τ)`` blocks.
+    """Split a latent vector into one matrix per node type.
 
     Parameters
     ----------
-    z_flat
-        Value for ``z_flat``.
-    node_types
-        Value for ``node_types``.
-    num_nodes_dict
-        Value for ``num_nodes_dict``.
-    latent_dims
-        Value for ``latent_dims``.
+    z_flat : Tensor
+        Vector of length ``Σ_τ N_τ·d_τ``.
+    node_types : sequence of str
+        Node types, in order.
+    num_nodes_dict : mapping of str to int
+        Number of nodes per type.
+    latent_dims : mapping of str to int
+        Latent width per type.
 
     Returns
     -------
-    object
-        Function result.
+    dict of str to Tensor
+        Latent matrix ``(N_τ, d_τ)`` of each type.
+
+    Raises
+    ------
+    ValueError
+        If ``z_flat`` is not a vector of the length given by ``num_nodes_dict`` and
+        ``latent_dims``.
     """
     expected = stacked_latent_numel(node_types, num_nodes_dict, latent_dims)
     if z_flat.ndim != 1 or int(z_flat.numel()) != expected:
@@ -250,30 +234,30 @@ def build_relgraph_convs(
     normalization: RelationNormalization = "rgcn_in_degree",
     root_weight: bool = True,
 ) -> nn.ModuleList:
-    """Build a stack of :class:`RelGraphConv` layers.
+    """Create a stack of :class:`RelGraphConv` layers.
 
     Parameters
     ----------
     in_channels : int
-        Input feature dimension for the first layer.
+        Number of input features per node.
     hidden_channels : int
-        Hidden width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output feature dimension for the final layer.
+        Number of output features per node.
     num_layers : int
-        Number of relational convolution layers.
+        Number of layers.
     num_relations : int
-        Number of relation banks (shared across layers).
+        Number of relations.
     normalization : {"rgcn_in_degree", "random_walk"}, optional
-        Per-relation degree normalization. Default is ``"rgcn_in_degree"``.
+        Normalization per relation. Default is ``"rgcn_in_degree"``.
     root_weight : bool, optional
-        If ``True``, each layer includes a self / root linear map.
-        Default is ``True``.
+        Whether each layer adds a linear map of the node's own features. Default is
+        ``True``.
 
     Returns
     -------
     nn.ModuleList
-        Ordered :class:`RelGraphConv` modules.
+        The layers, in order.
     """
     convs: list[RelGraphConv] = []
     for layer_idx in range(num_layers):
@@ -292,25 +276,22 @@ def build_relgraph_convs(
 
 
 class RelGraphConv(nn.Module):
-    """One relational message-passing layer (R-GCN-lite).
+    """Graph layer with one weight matrix per relation.
 
-    For each relation ``r`` applies a linear map ``W_r`` to node features,
-    then aggregates with
-    :func:`~koopman_graph.graph_utils.relation_normalized_adjacency_matvec`.
-    An optional root transform ``W_0`` (self term) matches the classic R-GCN
-    construction. This is not a full Schlichtkrull et al. reproduction
-    (no basis decomposition / block-diagonal tying here).
+    Each relation averages over its own neighbors and applies its own matrix, as in
+    R-GCN (Schlichtkrull et al., 2018, without weight sharing between relations). A
+    linear map of the node's own features is added.
 
     Attributes
     ----------
     in_channels : int
-        Input feature dimension.
+        Number of input features per node.
     out_channels : int
-        Output feature dimension.
+        Number of output features per node.
     num_relations : int
-        Number of relation-specific weight banks.
+        Number of relations.
     normalization : {"rgcn_in_degree", "random_walk"}
-        Per-relation degree normalization mode.
+        How messages of a relation are divided by node degrees.
     """
 
     def __init__(
@@ -323,27 +304,28 @@ class RelGraphConv(nn.Module):
         root_weight: bool = True,
         bias: bool = True,
     ) -> None:
-        """Initialize per-relation and optional root transforms.
+        """Create the layer.
 
         Parameters
         ----------
         in_channels : int
-            Input feature dimension.
+            Number of input features per node.
         out_channels : int
-            Output feature dimension.
+            Number of output features per node.
         num_relations : int
-            Number of relation banks (``|R| >= 1``).
+            Number of relations, at least 1.
         normalization : {"rgcn_in_degree", "random_walk"}, optional
-            Per-relation degree normalization. Default is ``"rgcn_in_degree"``.
+            Normalization per relation. Default is ``"rgcn_in_degree"``, which divides
+            by the number of incoming edges.
         root_weight : bool, optional
-            If ``True``, include a self / root linear map. Default is ``True``.
+            Whether to add a linear map of the node's own features. Default is ``True``.
         bias : bool, optional
-            If ``True``, add a learnable output bias. Default is ``True``.
+            Whether to add a learned constant. Default is ``True``.
 
         Raises
         ------
         ValueError
-            If dimensions are not positive or ``normalization`` is unsupported.
+            If a size is not positive or ``normalization`` is unknown.
         """
         super().__init__()
         validate_positive_dims(
@@ -373,12 +355,7 @@ class RelGraphConv(nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self) -> None:
-        """Initialize relation banks, root weights, and bias.
-
-        Returns
-        -------
-        None
-        """
+        """Draw new initial weights."""
         for relation_idx in range(self.num_relations):
             nn.init.xavier_uniform_(self.weight[relation_idx])
         if self.root is not None:
@@ -392,28 +369,26 @@ class RelGraphConv(nn.Module):
         edge_indices: Sequence[Tensor],
         edge_weights: Sequence[Tensor | None] | None = None,
     ) -> Tensor:
-        """Apply relational aggregation for one layer.
+        """Apply the layer.
 
         Parameters
         ----------
         x : Tensor
             Node features with shape ``(num_nodes, in_channels)``.
         edge_indices : sequence of Tensor
-            Per-relation edge indices, each ``(2, num_edges_r)``, length
-            ``num_relations``.
+            One edge tensor ``(2, num_edges_r)`` per relation.
         edge_weights : sequence of Tensor or None, optional
-            Optional per-relation edge weights. Defaults to unweighted ones.
+            Weights per relation. ``None`` means no weights.
 
         Returns
         -------
         Tensor
-            Aggregated features with shape ``(num_nodes, out_channels)``.
+            Features with shape ``(num_nodes, out_channels)``.
 
         Raises
         ------
         ValueError
-            If ``x`` rank/channels are wrong or the bank length mismatches
-            ``num_relations``.
+            If ``x`` has the wrong shape or the number of relations does not match.
         """
         if x.ndim != 2:
             msg = (
@@ -470,26 +445,26 @@ def _as_ordered_banks(
     num_relations: int,
     kind: str,
 ) -> list:
-    """Normalize a sequence or mapping of relation banks to an ordered list.
+    """Return the values of all relations as a list in a fixed order.
 
     Parameters
     ----------
     bank : sequence or mapping
-        Relation-indexed tensors (or optional weights).
+        One tensor, or ``None``, per relation.
     num_relations : int
         Expected number of relations.
     kind : str
-        Label used in error messages (``"edge_index"`` or ``"edge_weight"``).
+        Name used in error messages.
 
     Returns
     -------
     list
-        Ordered bank values of length ``num_relations``.
+        List with ``num_relations`` entries.
 
     Raises
     ------
     ValueError
-        If the bank length does not match ``num_relations``.
+        If their number does not match.
     """
     if isinstance(bank, Mapping):
         keys = sorted(bank.keys(), key=repr)
@@ -509,34 +484,32 @@ def resolve_multiplex_relation_inputs(
     *,
     num_relations: int,
 ) -> tuple[Tensor, list[Tensor], list[Tensor | None]]:
-    """Resolve multiplex node features and ordered relation banks.
+    """Return node features and the edges of each relation, for one node type.
 
-    When ``x_or_data`` is :class:`~torch_geometric.data.HeteroData`, the
-    snapshot must be multiplex (exactly one node type). Relation banks are
-    ordered by sorted edge-type keys (``repr``). Positional topology
-    arguments are ignored for ``HeteroData`` input.
+    ``HeteroData`` must have exactly one node type. Its edge types are sorted by name,
+    and the other arguments are ignored.
 
     Parameters
     ----------
     x_or_data : Tensor or HeteroData
-        Node features or a multiplex hetero snapshot.
+        Snapshot or node features.
     edge_index : sequence/mapping of Tensor or None
-        Per-relation edge indices for tensor input; ignored for HeteroData.
+        Edges per relation, for tensor input.
     edge_weight : sequence/mapping of Tensor or None, optional
-        Optional per-relation weights for tensor input; ignored for HeteroData.
+        Weights per relation, for tensor input.
     num_relations : int
-        Expected ``|R|`` matching the module construction.
+        Expected number of relations.
 
     Returns
     -------
-    tuple of (Tensor, list of Tensor, list of Tensor or None)
-        Features, ordered edge indices, and optional edge weights.
+    tuple
+        Node features, a list of edge tensors, and a list of weights or ``None``.
 
     Raises
     ------
     ValueError
-        If the snapshot is not multiplex, relation counts mismatch, or
-        tensor input omits edge banks.
+        If there are several node types, the number of relations does not match, or
+        edges are missing.
     TypeError
         If ``x_or_data`` is neither a tensor nor ``HeteroData``.
     """
@@ -602,28 +575,27 @@ def _normalize_typed_channels(
     *,
     argument: str,
 ) -> tuple[dict[str, int], tuple[str, ...]]:
-    """Validate a typed ``node_type -> width`` mapping against ``node_types``.
+    """Check the number of features per node type.
 
     Parameters
     ----------
     channels : mapping of str to int
-        Per-type feature width.
+        Number of features per node type.
     node_types : sequence of str or None
-        Explicit stacking order. Required for the typed path.
+        Node types, in order. Required.
     argument : str
-        Argument name used in error messages (``"in_channels"`` /
-        ``"out_channels"``).
+        Argument name used in error messages.
 
     Returns
     -------
-    tuple of (dict of str to int, tuple of str)
-        Validated widths and the ordered node-type names.
+    tuple
+        The checked mapping and the node types.
 
     Raises
     ------
     ValueError
-        If ``node_types`` is missing, does not match the mapping keys, or a
-        width is not positive.
+        If ``node_types`` is missing or does not match the mapping, or a number is not
+        positive.
     """
     assert isinstance(channels, Mapping)
     if node_types is None:
@@ -654,27 +626,28 @@ def _normalize_edge_type_order(
     num_relations: int,
     required: bool = False,
 ) -> tuple[EdgeTypeTriple, ...] | None:
-    """Validate an explicit ``(src, rel, dst)`` relation-bank order.
+    """Check a list of edge types.
 
     Parameters
     ----------
     edge_types : sequence of sequence of str or None
-        Ordered triples, or ``None`` to fall back to sorted snapshot order.
+        ``(source, relation, target)`` triples. ``None`` sorts the edge types of each
+        snapshot by name.
     num_relations : int
-        Expected bank length ``|R|``.
+        Expected number of relations.
     required : bool, optional
-        When ``True``, ``None`` is rejected. Default is ``False``.
+        Whether ``None`` is an error. Default is ``False``.
 
     Returns
     -------
-    tuple of tuple of str or None
-        Ordered triples, or ``None`` when no explicit order was supplied.
+    tuple of tuple of str, or None
+        The checked triples.
 
     Raises
     ------
     ValueError
-        If a triple is malformed, empty, duplicated, the count mismatches
-        ``num_relations``, or ``required`` and no order was supplied.
+        If a triple is malformed or repeated, the number does not match, or the list is
+        required and missing.
     """
     if edge_types is None:
         if required:
@@ -718,38 +691,35 @@ def resolve_typed_relation_inputs(
     edge_types: Sequence[Sequence[str]] | None = None,
     num_relations: int,
 ) -> tuple[dict[str, Tensor], list[Tensor], list[Tensor | None], dict[str, int]]:
-    """Resolve typed per-type features and stacked global relation banks.
+    """Return features and edges for several node types.
 
     Parameters
     ----------
     x_or_data : HeteroData or mapping of str to Tensor
-        Typed hetero snapshot, or per-type feature tensors. For the mapping
-        form, ``edge_index`` must already use stacked global node numbering.
+        Snapshot, or features per node type. In the second case ``edge_index`` must
+        number the nodes over all types.
     edge_index : sequence/mapping of Tensor or None, optional
-        Per-relation edge indices for mapping input; ignored for
-        ``HeteroData``.
+        Edges per relation, for a mapping. Ignored for ``HeteroData``.
     edge_weight : sequence/mapping of Tensor or None, optional
-        Optional per-relation weights for mapping input; ignored for
-        ``HeteroData``.
+        Weights per relation, for a mapping. Ignored for ``HeteroData``.
     node_types : sequence of str
-        Ordered node-type names defining the stacking order.
+        Node types, in the order in which they are stacked.
     edge_types : sequence of sequence of str or None, optional
-        Explicit relation-bank order. When ``None``, ``HeteroData`` edge types
-        are ordered by sorted ``repr``.
+        Edge types, in order. ``None`` sorts those of the snapshot by name.
     num_relations : int
-        Expected ``|R|`` matching the module construction.
+        Expected number of relations.
 
     Returns
     -------
     tuple
-        ``(feature_dict, edge_indices, edge_weights, num_nodes_dict)`` with
-        relation banks in stacked global numbering.
+        ``(features, edge_indices, edge_weights, num_nodes_dict)``. Edges number the
+        nodes over all types.
 
     Raises
     ------
     ValueError
-        If a node type or edge type is missing, relation counts mismatch, or
-        mapping input omits ``edge_index``.
+        If a type is missing, the number of relations does not match, or edges are
+        missing.
     TypeError
         If ``x_or_data`` is neither ``HeteroData`` nor a mapping of tensors.
     """
@@ -842,23 +812,23 @@ def _resolve_relgraph_forward_inputs(
     *,
     num_relations: int,
 ) -> tuple[Tensor, list[Tensor], list[Tensor | None]]:
-    """Resolve multiplex inputs (internal alias of the public helper).
+    """Return node features and the edges of each relation, for one node type.
 
     Parameters
     ----------
     x_or_data : Tensor or HeteroData
-        Node features or a multiplex hetero snapshot.
+        Snapshot or node features.
     edge_index : sequence/mapping of Tensor or None
-        Per-relation edge indices for tensor input; ignored for HeteroData.
+        Edges per relation, for tensor input.
     edge_weight : sequence/mapping of Tensor or None, optional
-        Optional per-relation weights for tensor input; ignored for HeteroData.
+        Weights per relation, for tensor input.
     num_relations : int
-        Expected ``|R|`` matching the module construction.
+        Expected number of relations.
 
     Returns
     -------
-    tuple of (Tensor, list of Tensor, list of Tensor or None)
-        Features, ordered edge indices, and optional edge weights.
+    tuple
+        Node features, a list of edge tensors, and a list of weights or ``None``.
     """
     return resolve_multiplex_relation_inputs(
         x_or_data,
@@ -874,30 +844,30 @@ def _relgraph_message_passing(
     edge_indices: Sequence[Tensor],
     edge_weights: Sequence[Tensor | None],
 ) -> Tensor:
-    """Run stacked :class:`RelGraphConv` layers with hidden activations.
+    """Apply the relational layers of an encoder or decoder.
 
     Parameters
     ----------
     module : BaseGNNModule
-        RelGraph encoder or decoder owning ``convs`` and activation.
+        Encoder or decoder that owns the layers.
     x : Tensor
         Node features with shape ``(num_nodes, channels)``.
     edge_indices : sequence of Tensor
-        Ordered per-relation edge indices.
+        Edges per relation, in order.
     edge_weights : sequence of Tensor or None
-        Ordered optional per-relation edge weights.
+        Weights per relation, in order.
 
     Returns
     -------
     Tensor
-        Transformed node features after the stack.
+        Node features after the last layer.
 
     Raises
     ------
     ValueError
-        If ``x`` has the wrong rank or channel dimension.
+        If ``x`` has the wrong shape.
     TypeError
-        If ``module.convs`` contains a non-``RelGraphConv`` layer.
+        If a layer is not a ``RelGraphConv``.
     """
     if x.ndim != 2:
         msg = (
@@ -922,48 +892,41 @@ def _relgraph_message_passing(
 
 
 class RelGraphEncoder(BaseGNNModule):
-    """Relational encoder lifting node features into Koopman latents.
+    """Encoder for graphs with several edge types, and optionally several node types.
 
-    Applies stacked :class:`RelGraphConv` layers with a configurable hidden
-    activation. On the shared-d path the final layer maps to ``latent_dim``
-    without an activation and returns ``(num_nodes, latent_dim)``. Opt-in
-    ``latent_dims`` keeps message passing at ``hidden_channels`` and applies
-    per-type Linear heads to ``d_τ``, returning a flat vector of length
-    ``Σ_τ N_τ·d_τ``. Degree normalization follows Schlichtkrull et al.
-    (R-GCN) in-degree convention via
-    :func:`~koopman_graph.graph_utils.relation_degree_normalize` — not a full
-    paper reproduction.
+    Each layer has one weight matrix per edge type
+    (:class:`~koopman_graph.nn.RelGraphConv`). Use it with
+    :class:`~koopman_graph.nn.RelGraphDecoder` and ``koopman="hetero_graph"``.
 
-    Typed encoders (mapping ``in_channels``) first apply a per-type
-    :class:`~torch.nn.Linear` from ``F_τ`` to ``hidden_channels`` followed by
-    the hidden activation, then share one convolution stack across all types.
+    With several node types, a linear layer per type first maps the features to
+    ``hidden_channels``. The graph layers that follow are shared by all types.
 
     Attributes
     ----------
     in_channels : int or dict of str to int
-        Input node feature dimension (per type when typed).
+        Number of features per node, per type if there are several.
     in_channels_dict : dict of str to int or None
-        Per-type input widths for the typed path, else ``None``.
+        Number of features per node type, or ``None`` with one type.
     hidden_channels : int
-        Hidden relational channel width.
+        Width between layers.
     latent_dim : int
-        Shared reference latent width ``d``.
+        Number of latent coordinates per node.
     latent_dims : dict of str to int or None
-        Opt-in per-type widths ``d_τ``; ``None`` is the shared-d path.
+        Number of latent coordinates per node type, if given.
     is_rectangular : bool
-        ``True`` when typed ``latent_dims`` differ from ``latent_dim``.
+        ``True`` if node types have different latent widths.
     num_relations : int
-        Number of relation banks.
+        Number of edge types.
     node_types : tuple of str or None
-        Ordered node-type names for the typed path, else ``None``.
+        Node types in order, or ``None`` with one type.
     is_typed : bool
-        ``True`` when ``in_channels`` was a mapping.
+        ``True`` with several node types.
     edge_types : tuple of tuple of str or None
-        Explicit relation-bank order, else ``None`` (sorted snapshot order).
+        Edge types in order. ``None`` sorts those of a snapshot by name.
     normalization : {"rgcn_in_degree", "random_walk"}
-        Per-relation degree normalization mode.
+        How messages of a relation are divided by node degrees.
     root_weight : bool
-        Whether each layer includes a self / root linear map.
+        Whether each layer adds a linear map of the node's own features.
     """
 
     def __init__(
@@ -981,48 +944,43 @@ class RelGraphEncoder(BaseGNNModule):
         edge_types: Sequence[Sequence[str]] | None = None,
         latent_dims: Mapping[str, int] | None = None,
     ) -> None:
-        """Initialize the relational encoder stack.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels : int or mapping of str to int
-            Input node feature dimension. An integer selects the multiplex
-            path; a mapping ``node_type -> F_τ`` selects the typed path and
-            requires ``node_types``.
+            Number of features per node. With several node types, a mapping from type to
+            number.
         hidden_channels : int
-            Hidden channel width for intermediate layers (and for the typed
-            per-type input projections).
+            Width between layers.
         latent_dim : int
-            Shared reference latent width ``d``.
+            Number of latent coordinates per node.
         num_relations : int
-            Number of relation banks (``|R| >= 1``).
+            Number of edge types, at least 1.
         num_layers : int, optional
-            Number of relational convolution layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
         normalization : {"rgcn_in_degree", "random_walk"}, optional
-            Per-relation degree normalization. Default is ``"rgcn_in_degree"``.
+            Normalization per relation. Default is ``"rgcn_in_degree"``, which divides
+            by the number of incoming edges.
         root_weight : bool, optional
-            If ``True``, each layer includes a self / root linear map.
-            Default is ``True``.
+            Whether each layer adds a linear map of the node's own features. Default is
+            ``True``.
         node_types : sequence of str or None, optional
-            Ordered node-type names (stacking order). Required when
-            ``in_channels`` is a mapping; must match its keys.
+            Node types, in order. Required if ``in_channels`` is a mapping.
         edge_types : sequence of sequence of str or None, optional
-            Explicit ordered ``(src, rel, dst)`` triples defining relation-bank
-            order; **required** for the typed path and must match the paired
-            operator's ``edge_types``. When omitted on the multiplex path,
-            ``HeteroData`` edge types are ordered by sorted ``repr``.
+            ``(source, relation, target)`` triples, in order. Required with several node
+            types, and the same as for the decoder and the operator. Otherwise ``None``
+            sorts the edge types of the snapshot by name.
         latent_dims : mapping of str to int or None, optional
-            Opt-in per-type latent widths. When rectangular, the convolution
-            stack ends at ``hidden_channels`` and ``type_latent`` maps to
-            ``d_τ``.
+            Number of latent coordinates per node type, if the types differ.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive, ``normalization`` is
-            unsupported, or typed metadata is missing / inconsistent.
+            If a size is not positive, ``normalization`` is unknown, or node and edge
+            types are missing or inconsistent.
         """
         typed = isinstance(in_channels, Mapping)
         if typed:
@@ -1110,26 +1068,25 @@ class RelGraphEncoder(BaseGNNModule):
         edge_index: EdgeIndexBank | None = None,
         edge_weight: EdgeWeightBank | None = None,
     ) -> Tensor:
-        """Encode node features with relational message passing.
+        """Map node features to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Tensor, HeteroData, or mapping of str to Tensor
-            Node features or a ``HeteroData`` snapshot. Typed encoders accept
-            ``HeteroData`` or a per-type feature mapping; multiplex encoders
-            accept a tensor or a single-node-type ``HeteroData``.
+            Snapshot, node features ``(num_nodes, in_channels)``, or features per node
+            type.
         edge_index : sequence/mapping of Tensor or None, optional
-            Per-relation edge indices when features are passed directly.
-            Ignored for ``HeteroData``. Typed banks must already use stacked
-            global node numbering.
+            Edges per relation. Required for tensor input and ignored for
+            ``HeteroData``. With several node types, nodes are numbered over all types.
         edge_weight : sequence/mapping of Tensor or None, optional
-            Optional per-relation weights; ignored for ``HeteroData``.
+            Weights per relation. Ignored for ``HeteroData``.
 
         Returns
         -------
         Tensor
-            Shared-d: ``(num_nodes, latent_dim)`` ordered by
-            :attr:`node_types`. Rectangular: flat ``(Σ N_τ·d_τ,)``.
+            Latent coordinates ``(num_nodes, latent_dim)``, in the order of
+            :attr:`node_types`. If types have different widths, a vector of length ``Σ
+            N_τ·d_τ``.
         """
         if self.is_typed:
             assert self.node_types is not None
@@ -1180,46 +1137,37 @@ class RelGraphEncoder(BaseGNNModule):
 
 
 class RelGraphDecoder(BaseGNNModule):
-    """Relational decoder mapping Koopman latents to physical features.
+    """Decoder for graphs with several edge types, and optionally several node types.
 
-    Applies stacked :class:`RelGraphConv` layers with a configurable hidden
-    activation. Normalization citations match :class:`RelGraphEncoder`.
-
-    For the multiplex path the final convolution maps to ``out_channels``
-    without an activation and :meth:`forward` returns a ``Tensor``. For the
-    typed shared-d path (mapping ``out_channels``) the convolution stack ends
-    at ``hidden_channels``, the hidden activation is applied, and per-type
-    :class:`~torch.nn.Linear` heads produce one ``(N_τ, F_τ)`` tensor per node
-    type. Opt-in rectangular ``latent_dims`` accept a flat latent
-    ``(Σ N_τ·d_τ,)``, project each type into ``hidden_channels``, then share
-    the same convolution + output-head path.
+    Counterpart of :class:`~koopman_graph.nn.RelGraphEncoder`. With several node types,
+    the graph layers are shared and a linear layer per type produces its features.
 
     Attributes
     ----------
     latent_dim : int
-        Shared reference latent width ``d``.
+        Number of latent coordinates per node.
     latent_dims : dict of str to int or None
-        Opt-in per-type widths ``d_τ``; ``None`` is the shared-d path.
+        Number of latent coordinates per node type, if given.
     is_rectangular : bool
-        ``True`` when typed ``latent_dims`` differ from ``latent_dim``.
+        ``True`` if node types have different latent widths.
     hidden_channels : int
-        Hidden relational channel width.
+        Width between layers.
     out_channels : int or dict of str to int
-        Output physical feature dimension per node (per type when typed).
+        Number of features per node, per type if there are several.
     out_channels_dict : dict of str to int or None
-        Per-type output widths for the typed path, else ``None``.
+        Number of features per node type, or ``None`` with one type.
     num_relations : int
-        Number of relation banks.
+        Number of edge types.
     node_types : tuple of str or None
-        Ordered node-type names for the typed path, else ``None``.
+        Node types in order, or ``None`` with one type.
     is_typed : bool
-        ``True`` when ``out_channels`` was a mapping.
+        ``True`` with several node types.
     edge_types : tuple of tuple of str or None
-        Explicit relation-bank order, else ``None``.
+        Edge types in order, if given.
     normalization : {"rgcn_in_degree", "random_walk"}
-        Per-relation degree normalization mode.
+        How messages of a relation are divided by node degrees.
     root_weight : bool
-        Whether each layer includes a self / root linear map.
+        Whether each layer adds a linear map of the node's own features.
     """
 
     def __init__(
@@ -1237,46 +1185,42 @@ class RelGraphDecoder(BaseGNNModule):
         edge_types: Sequence[Sequence[str]] | None = None,
         latent_dims: Mapping[str, int] | None = None,
     ) -> None:
-        """Initialize the relational decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Shared reference latent width ``d``.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden channel width for intermediate layers (and the width fed to
-            typed per-type output heads).
+            Width between layers.
         out_channels : int or mapping of str to int
-            Output physical feature dimension. An integer selects the
-            multiplex path; a mapping ``node_type -> F_τ`` selects the typed
-            path and requires ``node_types``.
+            Number of features per node. With several node types, a mapping from type to
+            number.
         num_relations : int
-            Number of relation banks (``|R| >= 1``).
+            Number of edge types, at least 1.
         num_layers : int, optional
-            Number of relational convolution layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
         normalization : {"rgcn_in_degree", "random_walk"}, optional
-            Per-relation degree normalization. Default is ``"rgcn_in_degree"``.
+            Normalization per relation. Default is ``"rgcn_in_degree"``, which divides
+            by the number of incoming edges.
         root_weight : bool, optional
-            If ``True``, each layer includes a self / root linear map.
-            Default is ``True``.
+            Whether each layer adds a linear map of the node's own features. Default is
+            ``True``.
         node_types : sequence of str or None, optional
-            Ordered node-type names (stacking order). Required when
-            ``out_channels`` is a mapping; must match its keys.
+            Node types, in order. Required if ``out_channels`` is a mapping.
         edge_types : sequence of sequence of str or None, optional
-            Explicit ordered ``(src, rel, dst)`` triples defining relation-bank
-            order; **required** for the typed path. Match the paired encoder /
-            operator.
+            ``(source, relation, target)`` triples, in order. Required with several node
+            types, and the same as for the encoder and the operator.
         latent_dims : mapping of str to int or None, optional
-            Opt-in per-type latent widths. When rectangular, ``type_latent_in``
-            maps ``d_τ -> hidden_channels`` before the shared stack.
+            Number of latent coordinates per node type, if the types differ.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive, ``normalization`` is
-            unsupported, or typed metadata is missing / inconsistent.
+            If a size is not positive, ``normalization`` is unknown, or node and edge
+            types are missing or inconsistent.
         """
         typed = isinstance(out_channels, Mapping)
         if typed:
@@ -1366,36 +1310,36 @@ class RelGraphDecoder(BaseGNNModule):
         *,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> Tensor | dict[str, Tensor]:
-        """Decode latents with relational message passing.
+        """Map latent coordinates back to node features.
 
         Parameters
         ----------
         x_or_data : Tensor or HeteroData
-            Shared-d: stacked ``(num_nodes, latent_dim)``. Rectangular: flat
-            ``(Σ N_τ·d_τ,)``. Multiplex ``HeteroData`` is also accepted
-            (unusual; prefer tensor + banks).
+            Latent coordinates in the format that the encoder returns. ``HeteroData``
+            with one node type may hold them in ``x``.
         edge_index : sequence/mapping of Tensor or None, optional
-            Per-relation edge indices when ``x_or_data`` is a tensor. Ignored
-            for ``HeteroData``. Typed banks must already use stacked global
-            node numbering.
+            Edges per relation. Required for tensor input. With several node types,
+            nodes are numbered over all types.
         edge_weight : sequence/mapping of Tensor or None, optional
-            Optional per-relation weights for tensor input; ignored for
-            ``HeteroData``.
+            Weights per relation, for tensor input.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts. Required for the typed path so latent rows
-            can be routed to per-type heads.
+            Number of nodes per type. Required with several node types.
 
         Returns
         -------
         Tensor or dict of str to Tensor
-            Reconstructed node features: ``(num_nodes, out_channels)`` for the
-            multiplex path, or one ``(N_τ, F_τ)`` tensor per node type for the
-            typed path.
+            Node features ``(num_nodes, out_channels)``. With several node types, one
+            tensor per type.
 
         Raises
         ------
         ValueError
-            If the typed path is used without ``num_nodes_dict``.
+            If ``num_nodes_dict`` is missing with several node types or does not match
+            the number of latent states, or if ``edge_index`` is missing for latent
+            states of different sizes.
+        TypeError
+            If the latent dimension differs between node types and ``x_or_data`` is not
+            a tensor.
         """
         if self.is_rectangular:
             assert self.node_types is not None
@@ -1485,22 +1429,22 @@ class RelGraphDecoder(BaseGNNModule):
 
 
 def _resolve_hgt_activation(name: ActivationName) -> nn.Module:
-    """Return a hidden activation for HGT stacks.
+    """Return the activation layer with the given name.
 
     Parameters
     ----------
     name : {"relu", "sigmoid", "tanh"}
-        Activation identifier.
+        Name of the activation function.
 
     Returns
     -------
     nn.Module
-        Instantiated activation.
+        The layer.
 
     Raises
     ------
     ValueError
-        If ``name`` is unsupported.
+        If the name is unknown.
     """
     if name == "relu":
         return nn.ReLU()
@@ -1513,12 +1457,12 @@ def _resolve_hgt_activation(name: ActivationName) -> nn.Module:
 
 
 def _validate_heads_divisible(channels: int, heads: int, *, argument: str) -> None:
-    """Require ``channels`` to be divisible by attention ``heads``.
+    """Raise an error unless a width is a multiple of the number of heads.
 
     Parameters
     ----------
     channels : int
-        Feature width consumed or produced by :class:`~torch_geometric.nn.HGTConv`.
+        Width to check.
     heads : int
         Number of attention heads.
     argument : str
@@ -1541,19 +1485,19 @@ def _validate_edge_types_cover_nodes(
     edge_types: Sequence[EdgeTypeTriple],
     node_types: Sequence[str],
 ) -> None:
-    """Require every edge endpoint to appear in ``node_types``.
+    """Raise an error if an edge type refers to an unknown node type.
 
     Parameters
     ----------
     edge_types : sequence of (src, rel, dst)
-        Ordered relation schema.
+        Edge types.
     node_types : sequence of str
-        Declared node-type names.
+        Known node types.
 
     Raises
     ------
     ValueError
-        If an edge endpoint is missing from ``node_types``.
+        If a source or target is not in ``node_types``.
     """
     node_set = set(node_types)
     for src, rel, dst in edge_types:
@@ -1574,32 +1518,32 @@ def build_hgt_convs(
     *,
     heads: int = 1,
 ) -> nn.ModuleList:
-    """Build a stack of PyG :class:`~torch_geometric.nn.HGTConv` layers.
+    """Create a stack of attention layers for several node and edge types.
 
     Parameters
     ----------
     in_channels : int
-        Shared input width (after per-type projections when used).
+        Number of input features per node.
     hidden_channels : int
-        Hidden width for intermediate layers.
+        Width between layers.
     out_channels : int
-        Output width for the final layer.
+        Number of output features per node.
     num_layers : int
-        Number of HGT convolution layers.
+        Number of layers.
     metadata : tuple
-        PyG hetero metadata ``(node_types, edge_types)``.
+        Pair of the list of node types and the list of edge types.
     heads : int, optional
-        Attention heads per layer. Default is ``1``.
+        Number of attention heads per layer. Default is ``1``.
 
     Returns
     -------
     nn.ModuleList
-        Ordered ``HGTConv`` modules.
+        The :class:`~torch_geometric.nn.HGTConv` layers, in order.
 
     Raises
     ------
     ValueError
-        If dimensions are invalid or widths are not divisible by ``heads``.
+        If a size is invalid or not a multiple of ``heads``.
     """
     validate_positive_dims(
         in_channels=in_channels,
@@ -1625,34 +1569,33 @@ def resolve_hgt_typed_inputs(
     node_types: Sequence[str],
     edge_types: Sequence[EdgeTypeTriple],
 ) -> tuple[dict[str, Tensor], dict[EdgeTypeTriple, Tensor], dict[str, int]]:
-    """Resolve typed features and type-local edge indices for HGT peers.
+    """Return features and edges for attention layers.
 
-    Unlike RelGraph banks, HGT uses PyG type-local numbering (not stacked
-    global offsets).
+    Edges number the nodes within each type, as PyTorch Geometric does.
 
     Parameters
     ----------
     x_or_data : HeteroData or mapping of str to Tensor
-        Typed hetero snapshot or per-type feature tensors.
+        Snapshot, or features per node type.
     edge_index : mapping or None, optional
-        Type-local ``(src, rel, dst) -> edge_index`` banks when features are a
-        mapping. Ignored for ``HeteroData``.
+        Edges per ``(source, relation, target)``, for a mapping. Ignored for
+        ``HeteroData``.
     node_types : sequence of str
-        Ordered node-type names (stacking order for the latent contract).
+        Node types, in the order in which they are stacked.
     edge_types : sequence of (src, rel, dst)
-        Explicit relation schema matching the module construction.
+        Edge types.
 
     Returns
     -------
     tuple
-        ``(feature_dict, edge_index_dict, num_nodes_dict)``.
+        ``(features, edges, num_nodes_dict)``.
 
     Raises
     ------
     ValueError
-        If types / edges are missing or malformed.
+        If a type is missing or a tensor has the wrong shape.
     TypeError
-        If ``x_or_data`` is neither ``HeteroData`` nor a feature mapping.
+        If ``x_or_data`` is neither ``HeteroData`` nor a mapping.
     """
     resolved_types = tuple(str(name) for name in node_types)
     ordered_edges = tuple(
@@ -1730,26 +1673,26 @@ def _lookup_typed_edge_index(
     *,
     expected_keys: Sequence[EdgeTypeTriple],
 ) -> Tensor:
-    """Fetch a type-local edge bank, normalizing mapping keys to triples.
+    """Return the edges of one edge type from a mapping.
 
     Parameters
     ----------
     edge_index : mapping
-        Caller-supplied edge banks.
+        Edges per edge type.
     edge_type : (src, rel, dst)
-        Desired relation key.
+        Edge type to look up.
     expected_keys : sequence of (src, rel, dst)
-        Full schema used in error messages.
+        All edge types, for the error message.
 
     Returns
     -------
     Tensor
-        Edge index with shape ``(2, num_edges)``.
+        Edges with shape ``(2, num_edges)``.
 
     Raises
     ------
     ValueError
-        If ``edge_type`` is missing from the mapping.
+        If the edge type is missing.
     """
     if edge_type in edge_index:
         return edge_index[edge_type]
@@ -1771,24 +1714,24 @@ def _stack_typed_latents(
     x_dict: Mapping[str, Tensor | None],
     node_types: Sequence[str],
 ) -> Tensor:
-    """Stack per-type HGT outputs into the RelGraph latent contract.
+    """Stack the states of all node types into one matrix.
 
     Parameters
     ----------
     x_dict : mapping of str to Tensor or None
-        Per-type embeddings from ``HGTConv``.
+        State per node type, as returned by ``HGTConv``.
     node_types : sequence of str
-        Stacking order.
+        Node types, in order.
 
     Returns
     -------
     Tensor
-        Stacked ``(N, d)`` block ordered by ``node_types``.
+        Matrix ``(N, d)`` in the order of ``node_types``.
 
     Raises
     ------
     ValueError
-        If any type is missing or ``None`` (no messages received).
+        If a type has no state, which happens when it receives no messages.
     """
     blocks: list[Tensor] = []
     for name in node_types:
@@ -1804,31 +1747,60 @@ def _stack_typed_latents(
     return torch.cat(blocks, dim=0)
 
 
+def _hgt_root_lins(node_types: Sequence[str], widths: Sequence[int]) -> nn.ModuleList:
+    """Create the linear maps of the nodes' own features, per layer and type.
+
+    Parameters
+    ----------
+    node_types : sequence of str
+        Node types.
+    widths : sequence of int
+        Width before each layer and after the last one.
+
+    Returns
+    -------
+    nn.ModuleList
+        One ``ModuleDict`` per layer.
+    """
+    return nn.ModuleList(
+        nn.ModuleDict(
+            {name: nn.Linear(width_in, width_out, bias=False) for name in node_types}
+        )
+        for width_in, width_out in pairwise(widths)
+    )
+
+
 def _hgt_message_passing(
     module: nn.Module,
     x_dict: dict[str, Tensor],
     edge_index_dict: dict[EdgeTypeTriple, Tensor],
 ) -> dict[str, Tensor]:
-    """Run stacked HGT layers with hidden activations between layers.
+    """Apply the attention layers of an encoder or decoder.
 
     Parameters
     ----------
     module : nn.Module
-        Module exposing ``convs``, ``activation``, and ``num_layers``.
+        Encoder or decoder that owns the layers.
     x_dict : dict of str to Tensor
-        Per-type features at the shared HGT width.
+        Features per node type.
     edge_index_dict : dict of (src, rel, dst) to Tensor
-        Type-local edge indices.
+        Edges per edge type, numbered within each type.
 
     Returns
     -------
     dict of str to Tensor
-        Final per-type embeddings (no trailing activation).
+        Features per node type after the last layer.
+
+    Raises
+    ------
+    ValueError
+        If a layer returns nothing for one of the node types.
     """
     hidden = x_dict
     for layer_idx, conv in enumerate(module.convs):
-        hidden = conv(hidden, edge_index_dict)
-        # Materialize None -> error early with a clear message.
+        previous = hidden
+        hidden = conv(previous, edge_index_dict)
+        # Stop early with a clear message if a type received no messages.
         for name in module.node_types:
             if hidden.get(name) is None:
                 msg = (
@@ -1836,6 +1808,12 @@ def _hgt_message_passing(
                     f"node type {name!r}"
                 )
                 raise ValueError(msg)
+        if module.root_weight:
+            roots = module.root_lins[layer_idx]
+            hidden = {
+                name: hidden[name] + roots[name](previous[name])
+                for name in module.node_types
+            }
         if layer_idx < module.num_layers - 1:
             hidden = {
                 name: module.activation(hidden[name]) for name in module.node_types
@@ -1844,36 +1822,34 @@ def _hgt_message_passing(
 
 
 class HGTEncoder(nn.Module):
-    """Optional typed Heterogeneous Graph Transformer encoder peer.
+    """Encoder with attention for graphs with several node and edge types.
 
-    Wraps PyTorch Geometric :class:`~torch_geometric.nn.HGTConv` (Hu et al.,
-    2020 — target-type queries, source-type keys/values, relation-specific
-    priors; not a full paper reproduction). Per-type input linears map
-    ``F_τ`` into a shared hidden width, HGT layers produce a shared latent
-    width ``d``, and outputs are stacked as ``(N, d)`` in ``node_types``
-    order — the same latent contract as typed :class:`RelGraphEncoder`.
+    Attention weights depend on the types of the two nodes and of the edge
+    (Heterogeneous Graph Transformer; Hu et al., 2020;
+    :class:`~torch_geometric.nn.HGTConv`). The output has the format of
+    :class:`~koopman_graph.nn.RelGraphEncoder`: latent states of all types, stacked in
+    the order of ``node_types``.
 
-    This peer is **optional** and is **not** required for hetero Koopman
-    support. Factory ``koopman="hetero_graph"`` continues to require
-    RelGraph peers; import HGT from :mod:`koopman_graph.nn` for custom
-    encode/decode stacks.
+    :class:`~koopman_graph.model.GraphKoopmanModel` accepts only the ``RelGraph`` pair
+    with ``koopman="hetero_graph"``, so use this class in your own encoding and decoding
+    code.
 
     Attributes
     ----------
     in_channels : dict of str to int
-        Per-type input feature widths.
+        Number of features per node type.
     hidden_channels : int
-        Shared HGT hidden width.
+        Width between layers.
     latent_dim : int
-        Shared output latent width ``d``.
+        Number of latent coordinates per node.
     node_types : tuple of str
-        Ordered node-type names (stacking order).
+        Node types, in order.
     edge_types : tuple of tuple of str
-        Ordered ``(src, rel, dst)`` relation schema.
+        ``(source, relation, target)`` triples, in order.
     num_relations : int
-        ``|R|`` (length of ``edge_types``).
+        Number of edge types.
     heads : int
-        Attention heads per HGT layer.
+        Number of attention heads per layer.
     """
 
     def __init__(
@@ -1887,33 +1863,38 @@ class HGTEncoder(nn.Module):
         num_layers: int = 2,
         heads: int = 1,
         activation: ActivationName = "relu",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the typed HGT encoder stack.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels : mapping of str to int
-            Per-type input widths ``F_τ``.
+            Number of features per node type.
         hidden_channels : int
-            Shared hidden width after per-type projections.
+            Width between layers.
         latent_dim : int
-            Shared latent width ``d``.
+            Number of latent coordinates per node.
         node_types : sequence of str
-            Ordered node-type names.
+            Node types, in order.
         edge_types : sequence of sequence of str
-            Ordered ``(src, rel, dst)`` triples.
+            ``(source, relation, target)`` triples, in order.
         num_layers : int, optional
-            Number of HGT layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         heads : int, optional
-            Attention heads (must divide ``hidden_channels`` and
-            ``latent_dim``). Default is ``1``.
+            Number of attention heads. It must divide ``hidden_channels`` and
+            ``latent_dim``. Default is ``1``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden activation between HGT layers. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
+        root_weight : bool, optional
+            Whether each layer adds a linear map of the node's own features. Default is
+            ``True``. ``HGTConv`` alone returns only what comes from the neighbors, so
+            most of a node's own signal would be lost.
 
         Raises
         ------
         ValueError
-            If typed metadata is inconsistent or widths are not divisible by
+            If node and edge types are inconsistent, or a width is not a multiple of
             ``heads``.
         """
         super().__init__()
@@ -1949,6 +1930,7 @@ class HGTEncoder(nn.Module):
         self.activation_name = activation
         self.activation = _resolve_hgt_activation(activation)
         self.is_typed = True
+        self.root_weight = bool(root_weight)
 
         metadata = (
             list(resolved_node_types),
@@ -1968,6 +1950,13 @@ class HGTEncoder(nn.Module):
             metadata,
             heads=heads,
         )
+        if self.root_weight:
+            self.root_lins = _hgt_root_lins(
+                self.node_types,
+                layer_channels(
+                    hidden_channels, hidden_channels, latent_dim, num_layers
+                ),
+            )
 
     def forward(
         self,
@@ -1975,25 +1964,24 @@ class HGTEncoder(nn.Module):
         edge_index: Mapping[object, Tensor] | None = None,
         edge_weight: Mapping[object, Tensor | None] | None = None,
     ) -> Tensor:
-        """Encode typed node features with HGT message passing.
+        """Map node features to latent coordinates.
 
         Parameters
         ----------
         x_or_data : HeteroData or mapping of str to Tensor
-            Typed snapshot or per-type feature tensors.
+            Snapshot, or features per node type.
         edge_index : mapping or None, optional
-            Type-local edge banks when features are a mapping. Ignored for
-            ``HeteroData``.
+            Edges per edge type, numbered within each type. Ignored for ``HeteroData``.
         edge_weight : mapping or None, optional
-            Ignored (HGTConv does not consume scalar edge weights here).
+            Ignored.
 
         Returns
         -------
         Tensor
-            Stacked latents with shape ``(N, latent_dim)`` ordered by
+            Latent coordinates ``(N, latent_dim)`` of all types, in the order of
             :attr:`node_types`.
         """
-        del edge_weight  # HGTConv path does not use scalar edge weights.
+        del edge_weight  # HGTConv has no edge weights.
         features, edge_index_dict, _ = resolve_hgt_typed_inputs(
             x_or_data,
             edge_index,
@@ -2009,32 +1997,27 @@ class HGTEncoder(nn.Module):
 
 
 class HGTDecoder(nn.Module):
-    """Optional typed Heterogeneous Graph Transformer decoder peer.
+    """Decoder with attention for graphs with several node and edge types.
 
-    Mirrors :class:`HGTEncoder`: stacked ``(N, d)`` latents are split by
-    ``node_types``, passed through :class:`~torch_geometric.nn.HGTConv`
-    layers to a shared hidden width, then mapped by per-type linear heads to
-    ``F_τ``. Returns ``dict[str, Tensor]`` like typed :class:`RelGraphDecoder`.
-
-    Optional only — not required for hetero Koopman support; not a factory
-    default. Citation honesty matches :class:`HGTEncoder` (Hu et al., 2020).
+    Counterpart of :class:`~koopman_graph.nn.HGTEncoder`. A linear layer per node type
+    produces its features.
 
     Attributes
     ----------
     latent_dim : int
-        Shared input latent width ``d``.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Shared HGT hidden width (and typed head input width).
+        Width between layers.
     out_channels : dict of str to int
-        Per-type physical feature widths.
+        Number of features per node type.
     node_types : tuple of str
-        Ordered node-type names.
+        Node types, in order.
     edge_types : tuple of tuple of str
-        Ordered ``(src, rel, dst)`` relation schema.
+        ``(source, relation, target)`` triples, in order.
     num_relations : int
-        ``|R|``.
+        Number of edge types.
     heads : int
-        Attention heads per HGT layer.
+        Number of attention heads per layer.
     """
 
     def __init__(
@@ -2048,34 +2031,38 @@ class HGTDecoder(nn.Module):
         num_layers: int = 2,
         heads: int = 1,
         activation: ActivationName = "relu",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the typed HGT decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Shared latent width ``d``.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Shared HGT hidden width.
+            Width between layers.
         out_channels : mapping of str to int
-            Per-type output widths ``F_τ``.
+            Number of features per node type.
         node_types : sequence of str
-            Ordered node-type names.
+            Node types, in order.
         edge_types : sequence of sequence of str
-            Ordered ``(src, rel, dst)`` triples.
+            ``(source, relation, target)`` triples, in order.
         num_layers : int, optional
-            Number of HGT layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         heads : int, optional
-            Attention heads (must divide ``latent_dim`` and
-            ``hidden_channels``). Default is ``1``.
+            Number of attention heads. It must divide ``latent_dim`` and
+            ``hidden_channels``. Default is ``1``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden activation between HGT layers and before typed heads.
-            Default is ``"relu"``.
+            Activation after each layer. Default is ``"relu"``.
+        root_weight : bool, optional
+            Whether each layer adds a linear map of the node's own features. Default is
+            ``True``. ``HGTConv`` alone returns only what comes from the neighbors, so
+            most of a node's own signal would be lost.
 
         Raises
         ------
         ValueError
-            If typed metadata is inconsistent or widths are not divisible by
+            If node and edge types are inconsistent, or a width is not a multiple of
             ``heads``.
         """
         super().__init__()
@@ -2111,6 +2098,7 @@ class HGTDecoder(nn.Module):
         self.activation_name = activation
         self.activation = _resolve_hgt_activation(activation)
         self.is_typed = True
+        self.root_weight = bool(root_weight)
 
         metadata = (
             list(resolved_node_types),
@@ -2124,6 +2112,13 @@ class HGTDecoder(nn.Module):
             metadata,
             heads=heads,
         )
+        if self.root_weight:
+            self.root_lins = _hgt_root_lins(
+                self.node_types,
+                layer_channels(
+                    latent_dim, hidden_channels, hidden_channels, num_layers
+                ),
+            )
         self.type_output = nn.ModuleDict(
             {
                 name: nn.Linear(hidden_channels, width)
@@ -2139,30 +2134,30 @@ class HGTDecoder(nn.Module):
         *,
         num_nodes_dict: Mapping[str, int] | None = None,
     ) -> dict[str, Tensor]:
-        """Decode stacked latents with HGT message passing.
+        """Map latent coordinates back to node features.
 
         Parameters
         ----------
         z : Tensor
-            Stacked latents ``(N, latent_dim)`` ordered by :attr:`node_types`.
+            Latent coordinates ``(N, latent_dim)`` of all types, in the order of
+            :attr:`node_types`.
         edge_index_or_data : HeteroData or mapping
-            Typed snapshot (topology only) or type-local
-            ``(src, rel, dst) -> edge_index`` mapping.
+            Snapshot that supplies the edges, or edges per edge type, numbered within
+            each type.
         edge_weight : mapping or None, optional
-            Ignored (HGTConv does not consume scalar edge weights here).
+            Ignored.
         num_nodes_dict : mapping of str to int or None, optional
-            Per-type node counts. Required when ``edge_index_or_data`` is a
-            mapping; inferred from ``HeteroData`` when omitted.
+            Number of nodes per type. Required if the second argument is a mapping.
 
         Returns
         -------
         dict of str to Tensor
-            Per-type reconstructions ``(N_τ, F_τ)``.
+            Features ``(N_τ, F_τ)`` of each node type.
 
         Raises
         ------
         ValueError
-            If ``num_nodes_dict`` is missing / inconsistent with ``z``.
+            If ``num_nodes_dict`` is missing or does not match ``z``.
         """
         del edge_weight
         if isinstance(edge_index_or_data, HeteroData):

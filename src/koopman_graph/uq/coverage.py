@@ -1,13 +1,10 @@
-"""Named coverage targets for forecast intervals.
+"""What a prediction interval is meant to cover.
 
-:class:`JointCoverageSpec` records the estimand. It does not itself
-compute intervals. Shipped conformal methods name
-``target="per_node_marginal"``; simultaneous and event targets are
-documented but not implemented (``Schlembach2025Conformal``).
-``dynamics_mode="stochastic"`` does not change this contract.
-
-This module must not import :mod:`koopman_graph.model` or
-:mod:`koopman_graph.operators`.
+A 90 percent interval can mean that each node is inside its interval 90 percent of the
+time, or that all nodes are inside at once. :class:`~koopman_graph.uq.JointCoverageSpec`
+records which one is meant. The conformal methods provide
+``target="per_node_marginal"``: each node, feature, and step on its own. Simultaneous
+intervals are the subject of recent work (``Schlembach2025Conformal``).
 """
 
 from __future__ import annotations
@@ -39,24 +36,26 @@ __all__ = [
 
 @dataclass(frozen=True)
 class JointCoverageSpec:
-    """Named coverage estimand for interval UQ.
+    """Record of what an interval covers.
 
     Attributes
     ----------
     target : {"per_node_marginal", "simultaneous_node_feature_horizon", "event"}
-        What the interval claims to cover. Default is
-        ``per_node_marginal``. Simultaneous node–feature–horizon
-        boxes and event coverage are named only.
+        ``"per_node_marginal"`` (default) covers each node, feature, and step on its
+        own. ``"simultaneous_node_feature_horizon"`` covers all of them at once, and
+        ``"event"`` covers a user-defined event. Only the first is computed by the
+        methods in this package.
     alpha : float
-        Miscoverage rate in ``(0, 1)``. Default ``0.1``.
+        Fraction of true values allowed outside, in ``(0, 1)``. Default is ``0.1``.
     block : {"none", "temporal", "graph"}
-        Dependence assumption attached to the claim. Default ``none``.
-        Temporal and graph blocks are named only.
+        Dependence between samples: ``"none"`` (default), ``"temporal"``, or
+        ``"graph"``. Only ``"none"`` is computed by the methods in this package.
 
     Notes
     -----
-    Coverage is assumption-dependent (exchangeability or a named block
-    model). This record does not certify joint graph UQ.
+    Coverage also depends on assumptions about the data. Conformal prediction needs
+    calibration and test sequences that are exchangeable, meaning that their order
+    carries no information.
     """
 
     target: CoverageTarget = DEFAULT_COVERAGE_TARGET
@@ -64,7 +63,7 @@ class JointCoverageSpec:
     block: CoverageBlock = DEFAULT_COVERAGE_BLOCK
 
     def __post_init__(self) -> None:
-        """Validate the named estimand.
+        """Check that ``target``, ``alpha``, and ``block`` are valid.
 
         Raises
         ------
@@ -94,34 +93,30 @@ class JointCoverageSpec:
 
 
 def require_shipped_coverage(spec: JointCoverageSpec) -> JointCoverageSpec:
-    """Refuse estimands that are named but not implemented.
+    """Check that a coverage type is one the package can compute.
 
     Parameters
     ----------
     spec : JointCoverageSpec
-        Caller coverage record.
+        Requested coverage.
 
     Returns
     -------
     JointCoverageSpec
-        The same spec when it is the shipped marginal / ``block="none"``
-        MVP.
+        The same record when it asks for per-node coverage without dependence.
 
     Raises
     ------
     ValueError
-        If ``target`` or ``block`` is not the shipped pair.
+        If ``target`` is not ``"per_node_marginal"`` or ``block`` is not ``"none"``.
     """
     if spec.target != SHIPPED_COVERAGE_TARGET:
         msg = (
-            "shipped coverage target is 'per_node_marginal'; "
-            f"{spec.target!r} is named but not implemented"
+            f"coverage target {spec.target!r} is not implemented; "
+            "use 'per_node_marginal'"
         )
         raise ValueError(msg)
     if spec.block != SHIPPED_COVERAGE_BLOCK:
-        msg = (
-            "shipped coverage block is 'none'; "
-            f"{spec.block!r} is named but not implemented"
-        )
+        msg = f"coverage block {spec.block!r} is not implemented; use 'none'"
         raise ValueError(msg)
     return spec

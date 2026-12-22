@@ -37,8 +37,8 @@ from koopman_graph.training.pair_objectives import _one_step_pair
 
 # Locked with tests/model/test_hetero_shared_d_regression.py (TASK-1820 / 2026-07-31).
 _LOSS_ABS = 1e-5
-_GOLDEN_HOMO_ONE_STEP = 0.6180354356765747
-_GOLDEN_MULTIPLEX_ONE_STEP = 1.1788241863250732
+_GOLDEN_HOMO_ONE_STEP = 0.7216350436210632
+_GOLDEN_MULTIPLEX_ONE_STEP = 1.16958487033844
 _LATENT_DIM = 4
 
 

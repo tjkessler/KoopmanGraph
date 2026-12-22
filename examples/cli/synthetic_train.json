@@ -4,19 +4,20 @@
     "in_channels": 3,
     "hidden_channels": 16,
     "latent_dim": 8,
-    "num_layers": 2,
-    "dynamics_mode": "discrete",
-    "time_step": 0.1
+    "num_layers": 1,
+    "time_step": 0.1,
+    "koopman": "graph",
+    "koopman_parameterization": "stable"
   },
   "data": {
     "kind": "synthetic_path",
     "num_nodes": 8,
-    "num_timesteps": 20,
+    "num_timesteps": 40,
     "seed": 0,
     "feature_dim": 3
   },
   "fit": {
-    "epochs": 3,
+    "epochs": 200,
     "lr": 0.01,
     "device": "cpu"
   },

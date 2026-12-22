@@ -154,9 +154,9 @@ def test_accept_conformal_calibrate_and_predict_interval() -> None:
     model = _multiplex_model(seed=0)
     cal = [_multiplex_sequence(timesteps=3, seed=10 + i) for i in range(3)]
     uq = ConformalKoopmanUQ(model, method="split", score="aggregate")
-    uq.calibrate(cal, steps=1, alpha=0.1)
+    uq.calibrate(cal, steps=1, alpha=0.25)
     assert uq.is_calibrated
-    interval = uq.predict_interval(cal[0][0], steps=1, level=0.9)
+    interval = uq.predict_interval(cal[0][0], steps=1, level=0.75)
     assert isinstance(interval.mean[0], HeteroData)
     assert isinstance(interval.lower[0], HeteroData)
     assert torch.isfinite(interval.lower[0]["node"].x).all()

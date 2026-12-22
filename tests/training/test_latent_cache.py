@@ -32,6 +32,7 @@ from koopman_graph.training.pair_objectives import (
     encode_at_timestep,
     teacher_forced_latent_window,
 )
+from koopman_graph.training.time_batching import StaticTopologyBatch
 
 # Float32 eval parity: model() vs encode→advance→decode can differ by a few
 # ulps on the n_delays==1 recon path; encode-path-only cases use exact match.
@@ -333,8 +334,8 @@ def test_compute_training_loss_encodes_once_for_pair_terms() -> None:
     finally:
         handle.remove()
     assert torch.isfinite(breakdown.total)
-    # One encode per timestep for the shared cache (T=4), not ~6*(T-1).
-    assert hits["count"] == sequence.num_timesteps
+    # Static graph: the trajectory is encoded in one time-batched call.
+    assert hits["count"] == 1
 
 
 def test_public_sequence_loss_without_cache_still_works() -> None:
@@ -398,10 +399,16 @@ def test_training_loss_parity_global_local_exact() -> None:
     _assert_pair_breakdown_close(cached, uncached, atol=0.0)
 
 
-def test_encoder_forward_count_pair_terms_is_t() -> None:
-    """With recon+forward+backward, encoder fires once per timestep."""
+def test_encoder_forward_count_pair_terms_is_t(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Encoder fires once per timestep, or once in all when batched."""
     model = _make_model(seed=13)
     sequence = _make_sequence(num_timesteps=6, seed=13)
+    assert _encoder_forward_count(model, sequence) == 1
+    monkeypatch.setattr(
+        StaticTopologyBatch, "build", classmethod(lambda cls, model, sequence: None)
+    )
     assert _encoder_forward_count(model, sequence) == sequence.num_timesteps
 
 
@@ -479,7 +486,7 @@ def _pde_extra_losses() -> ExtraLosses:
 
 
 def test_shared_predictions_decoder_count_recon_pde_worst_case() -> None:
-    """Recon + PDE + worst-case decode once per pair (TASK-1510 / G6)."""
+    """Recon + PDE + worst-case decode once per pair (time-batched)."""
     model = _make_model(seed=20)
     sequence = _make_sequence(num_timesteps=5, seed=20)
     weights = LossWeights(reconstruction=1.0, pde=1.0, worst_case=1.0)
@@ -499,8 +506,8 @@ def test_shared_predictions_decoder_count_recon_pde_worst_case() -> None:
     finally:
         handle.remove()
 
-    num_pairs = sequence.num_timesteps - 1
-    assert hits["count"] == num_pairs
+    # Static graph: every pair is decoded in one time-batched call.
+    assert hits["count"] == 1
     assert torch.isfinite(breakdown.total)
     assert torch.isfinite(breakdown.pde)
     assert torch.isfinite(breakdown.worst_case)
@@ -569,7 +576,8 @@ def test_pde_only_uses_latent_cache_encode_budget() -> None:
     finally:
         handle.remove()
 
-    assert hits["count"] == sequence.num_timesteps
+    # Static graph: the trajectory is encoded in one time-batched call.
+    assert hits["count"] == 1
     assert torch.isfinite(breakdown.pde)
 
 

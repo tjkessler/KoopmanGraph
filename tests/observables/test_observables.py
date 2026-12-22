@@ -373,57 +373,38 @@ def test_load_requires_custom_physics_fn_without_preset(
     assert loaded.physics_preset is None
 
 
-def test_physics_ablation_improves_advection_recovery() -> None:
-    """Hybrid Laplacian features should beat a pure GNN on advection dynamics."""
-    torch.manual_seed(7)
-    sequence = AnisotropicAdvectionGridBenchmark.generate(
+def test_hybrid_physics_model_learns_advection() -> None:
+    """A hybrid Laplacian lift trains to a useful one-step advection model.
+
+    An earlier version asserted that the hybrid beats a pure GNN on one seed.
+    Across seeds neither wins consistently, and on the raw data (variance 1e-4)
+    both lost to predicting the mean. Only skill on standardized data is
+    asserted here.
+    """
+    raw = AnisotropicAdvectionGridBenchmark.generate(
         num_rows=6,
         num_cols=6,
         num_timesteps=30,
         in_channels=3,
         seed=7,
     )
+    values = torch.stack([raw[t].x for t in range(raw.num_timesteps)])
+    scale = values[:21].std()
+    sequence = GraphSnapshotSequence.from_arrays(
+        (values - values[:21].mean()) / scale, raw.edge_index
+    )
     split = temporal_split(sequence, train_ratio=0.7, val_ratio=0.15, test_ratio=0.15)
-    in_channels = sequence[0].x.size(-1)
-    gnn_latent_dim = 12
-
-    pure_encoder = GNNEncoder(
-        in_channels=in_channels,
-        hidden_channels=24,
-        latent_dim=gnn_latent_dim,
-    )
-    pure_decoder = GNNDecoder(
-        latent_dim=gnn_latent_dim,
-        hidden_channels=24,
-        out_channels=in_channels,
-    )
-    pure_model = GraphKoopmanModel(
-        encoder=pure_encoder,
-        decoder=pure_decoder,
-        latent_dim=gnn_latent_dim,
-        time_step=0.1,
-    )
-
-    hybrid_model = _hybrid_model(
-        in_channels=in_channels,
-        gnn_latent_dim=gnn_latent_dim,
-        physics_dim=in_channels,
-    )
-
-    pure_history = pure_model.fit(
+    torch.manual_seed(7)
+    model = _hybrid_model(in_channels=3, gnn_latent_dim=12, physics_dim=3)
+    history = model.fit(
         split.train,
         validation_sequence=split.val,
         epochs=40,
         lr=5e-3,
     )
-    hybrid_history = hybrid_model.fit(
-        split.train,
-        validation_sequence=split.val,
-        epochs=40,
-        lr=5e-3,
-    )
-
-    assert hybrid_history.val_loss[-1] < pure_history.val_loss[-1]
+    held_out = torch.stack([split.val[t].x for t in range(split.val.num_timesteps)])
+    assert history.val_reconstruction_loss is not None
+    assert history.val_reconstruction_loss[-1] < 0.5 * float(held_out.var())
 
 
 def test_registered_physics_presets_include_graph_laplacian() -> None:

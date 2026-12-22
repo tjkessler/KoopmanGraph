@@ -1,14 +1,30 @@
-"""Shared argparse helpers for teaching-cache acquisition scripts.
-
-Power-user module used by ``scripts/download_*.py``. Prefer calling
-``ensure_*`` helpers from dataset modules; use these helpers only to keep
-CLI surfaces consistent across acquisition scripts.
-"""
+"""Command-line options shared by the ``scripts/download_*.py`` scripts."""
 
 from __future__ import annotations
 
 import argparse
+import warnings
 from pathlib import Path
+
+
+def warn_force_ignored(path: Path) -> None:
+    """Warn that ``force=True`` could not rebuild a cache.
+
+    Parameters
+    ----------
+    path : Path
+        Existing cache that is returned unchanged.
+
+    Warns
+    -----
+    UserWarning
+        Always.
+    """
+    warnings.warn(
+        f"force=True ignored: no raw files were given, so {path.name} was not rebuilt",
+        UserWarning,
+        stacklevel=3,
+    )
 
 
 def add_cache_dir_argument(

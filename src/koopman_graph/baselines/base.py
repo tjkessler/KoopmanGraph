@@ -1,18 +1,13 @@
-"""Shared scaffolding for classical DMD-family baselines.
+"""Least-squares solvers and the base class of the classical baselines.
 
-Module-level helpers (``require_static_topology``, ``flatten_snapshots``,
-``fit_row_operator``, ``fit_fb_row_operator``, ``fit_tls_row_operator``,
-``fit_opt_row_operator``, ``streaming_gram_init``, ``streaming_gram_update``,
-``streaming_gram_solve``,
-``fit_controlled_row_operator``, ``require_global_controls``,
-``transition_controls``, ``copy_topology``, ``check_initial_graph``,
-``optimal_hard_threshold_rank``) are documented non-private power-user
-symbols for classical and GNN baseline peers. They are not re-exported
-from package or root ``__all__``.
+The solvers work on matrices with one snapshot per row and return operators in the
+convention ``x_next = x @ K.T``.
 """
 
 from __future__ import annotations
 
+import math
+import warnings
 from abc import ABC, abstractmethod
 from typing import Literal
 
@@ -21,7 +16,12 @@ from torch import Tensor
 from torch_geometric.data import Data
 
 from koopman_graph.data import GraphSnapshotSequence
-from koopman_graph.data.validation import require_no_hyperedges
+from koopman_graph.data.validation import (
+    check_finite_features,
+    require_no_hyperedges,
+    warn_about_ignored_masks,
+    warn_about_uneven_time_steps,
+)
 from koopman_graph.graph_utils import snapshot_edge_weight
 
 RankSpec = int | None | Literal["auto"]
@@ -69,6 +69,8 @@ def flatten_snapshots(sequence: GraphSnapshotSequence) -> Tensor:
 
     Raises
     ------
+    ValueError
+        If ``sequence`` is empty.
     TypeError
         If node features are not floating-point tensors.
     """
@@ -131,7 +133,8 @@ def optimal_hard_threshold_rank(
     Implements the unknown-``σ`` rule ``τ̂* = ω(β) · y_med`` where
     ``y_med`` is the median empirical singular value and
     ``β = min(m, n) / max(m, n)`` (transpose convention so ``β ∈ (0, 1]``).
-    Singular values strictly above ``τ̂*`` are retained.
+    Singular values strictly above ``τ̂*``, and above the rounding level
+    ``max(m, n) * eps * y_max``, are retained.
 
     For the square case ``β = 1``, ``ω(1) ≈ 2.858``. The known-``σ``
     companion threshold is ``τ* = λ*(β) √n σ`` with
@@ -187,7 +190,13 @@ def optimal_hard_threshold_rank(
     y_med = float(torch.median(singular_values).item())
     if y_med <= 0.0:
         return 0
-    threshold = omega * y_med
+    # On noise-free low-rank data the median is itself rounding error.
+    rounding = (
+        max(num_rows, num_cols)
+        * torch.finfo(singular_values.dtype).eps
+        * float(singular_values.max().item())
+    )
+    threshold = max(omega * y_med, rounding)
     return int((singular_values > threshold).sum().item())
 
 
@@ -293,7 +302,11 @@ def fit_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
 
 
 def _principal_matrix_sqrt_aligned(matrix: Tensor, reference: Tensor) -> Tensor:
-    """Principal matrix square root with eigenvalue signs aligned to ``reference``.
+    """Matrix square root with the branch of each eigenvalue set by ``reference``.
+
+    ``matrix`` is approximately ``reference @ reference``, so in its own
+    eigenbasis the diagonal of ``reference`` approximates the wanted roots.
+    Each root takes the sign that is closer to that diagonal entry.
 
     Parameters
     ----------
@@ -308,28 +321,72 @@ def _principal_matrix_sqrt_aligned(matrix: Tensor, reference: Tensor) -> Tensor:
     Tensor
         Real square-root matrix with the same dtype as ``matrix``.
     """
-    working = matrix.to(dtype=torch.complex128)
-    eigenvalues, eigenvectors = torch.linalg.eig(working)
-    sqrt_eig = torch.sqrt(eigenvalues)
-    ref_eigs = torch.linalg.eigvals(reference.to(dtype=torch.complex128))
-    aligned = []
-    for value in sqrt_eig:
-        distance_pos = torch.min(torch.abs(value - ref_eigs))
-        distance_neg = torch.min(torch.abs(-value - ref_eigs))
-        aligned.append(value if distance_pos <= distance_neg else -value)
-    sqrt_matrix = (
-        eigenvectors @ torch.diag(torch.stack(aligned)) @ torch.linalg.inv(eigenvectors)
+    eigenvalues, eigenvectors = torch.linalg.eig(matrix.to(dtype=torch.complex128))
+    inverse = torch.linalg.inv(eigenvectors)
+    roots = torch.sqrt(eigenvalues)
+    expected = torch.diagonal(
+        inverse @ reference.to(dtype=torch.complex128) @ eigenvectors
     )
+    flip = (roots + expected).abs() < (roots - expected).abs()
+    roots = torch.where(flip, -roots, roots)
+    sqrt_matrix = (eigenvectors * roots) @ inverse
     return sqrt_matrix.real.to(dtype=matrix.dtype)
+
+
+def _pod_basis(left: Tensor, rank: int | None) -> Tensor:
+    """Leading right singular vectors of a snapshot matrix.
+
+    Parameters
+    ----------
+    left : Tensor
+        Snapshot rows with shape ``(num_samples, state_dim)``.
+    rank : int or None
+        Number of vectors, capped at the numerical rank. ``None`` keeps the
+        numerical rank.
+
+    Returns
+    -------
+    Tensor
+        Orthonormal basis with shape ``(state_dim, r)``.
+    """
+    _, singular_values, vh = torch.linalg.svd(left, full_matrices=False)
+    kept = _numerical_rank(singular_values, max(left.shape))
+    if rank is not None:
+        kept = min(kept, rank)
+    return vh[: max(kept, 1)].T
+
+
+def _numerical_rank(singular_values: Tensor, size: int) -> int:
+    """Count singular values above ``size * eps * s_max``.
+
+    Parameters
+    ----------
+    singular_values : Tensor
+        Non-increasing singular values.
+    size : int
+        Larger dimension of the decomposed matrix.
+
+    Returns
+    -------
+    int
+        Numerical rank.
+    """
+    if singular_values.numel() == 0:
+        return 0
+    cutoff = size * torch.finfo(singular_values.dtype).eps * singular_values[0]
+    return int((singular_values > cutoff).sum().item())
 
 
 def fit_fb_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
     """Fit a forward–backward DMD operator in the package row convention.
 
-    Fits forward and backward least-squares maps, forms
-    ``M = K_f @ inv(K_b)``, and returns a principal matrix square root of
-    ``M`` with eigenvalue signs aligned to ``K_f``. The result ``K``
-    satisfies ``x_next = x @ K.T``.
+    Projects both snapshot matrices onto the leading ``r`` POD modes of
+    ``left``, fits forward and backward least-squares maps in those coordinates, forms
+    ``M = K_f @ inv(K_b)``, takes the matrix square root aligned with ``K_f``, and lifts
+    the result back (Dawson et al., 2016).
+    The projection is what makes the inverse exist: a rank-``r`` backward map
+    in the full state space is singular. The result ``K`` satisfies
+    ``x_next = x @ K.T`` and vanishes on the discarded directions.
 
     Parameters
     ----------
@@ -338,8 +395,8 @@ def fit_fb_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
     right : Tensor
         Target states with shape ``(num_samples, state_dim)``.
     rank : int or None or {"auto"}
-        Truncation for each directional fit (same semantics as
-        :func:`fit_row_operator`).
+        Number of POD modes (same semantics as :func:`resolve_fit_rank`).
+        ``None`` keeps the numerical rank of ``left``.
 
     Returns
     -------
@@ -350,16 +407,27 @@ def fit_fb_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
     Raises
     ------
     ValueError
-        If ``rank`` is invalid or ``K_b`` is singular.
+        If ``rank`` is invalid or the projected backward map is singular.
+
+    References
+    ----------
+    Dawson, S. T. M., Hemati, M. S., Williams, M. O. & Rowley, C. W. (2016).
+    Characterizing and correcting for the effect of sensor noise in the
+    dynamic mode decomposition. *Experiments in Fluids*, 57(3), 42.
+    https://doi.org/10.1007/s00348-016-2127-7
     """
-    k_forward = fit_row_operator(left, right, rank)
-    k_backward = fit_row_operator(right, left, rank)
+    basis = _pod_basis(left, resolve_fit_rank(left, rank))
+    source = left @ basis
+    target = right @ basis
+    k_forward = fit_row_operator(source, target, None)
+    k_backward = fit_row_operator(target, source, None)
     try:
         composed = k_forward @ torch.linalg.inv(k_backward)
     except RuntimeError as exc:
         msg = "forward-backward DMD requires an invertible backward operator"
         raise ValueError(msg) from exc
-    return _principal_matrix_sqrt_aligned(composed, k_forward)
+    reduced = _principal_matrix_sqrt_aligned(composed, k_forward)
+    return basis @ reduced @ basis.T
 
 
 def fit_tls_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
@@ -369,6 +437,13 @@ def fit_tls_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
     joint matrix, and forms ``K = U_y @ pinv(U_x)`` so that
     ``x_next = x @ K.T``.
 
+    TLS is solvable only when every retained direction of ``left`` stands
+    above the noise in the joint matrix (Golub & Van Loan, 1980). A
+    direction that carries only noise gives a random, often unstable,
+    eigenvalue. With ``rank=None`` the truncation is therefore the largest
+    ``r <= state_dim`` that meets their condition
+    :math:`\\sigma_r(X) > \\sigma_{r+1}([X;Y])` above rounding.
+
     Parameters
     ----------
     left : Tensor
@@ -376,9 +451,10 @@ def fit_tls_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
     right : Tensor
         Target states with shape ``(num_samples, state_dim)``.
     rank : int or None or {"auto"}
-        Truncation rank for the joint SVD. ``None`` uses ``state_dim``
-        (signal subspace). ``"auto"`` / integers follow
-        :func:`resolve_fit_rank` on ``left``, clamped to ``state_dim``.
+        Truncation rank for the joint SVD. ``None`` uses the solvability
+        rule above and equals ``state_dim`` on well-excited data. ``"auto"``
+        / integers follow :func:`resolve_fit_rank` on ``left``, clamped to
+        ``state_dim`` and to the numerical rank of the joint matrix.
 
     Returns
     -------
@@ -390,6 +466,12 @@ def fit_tls_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
     ValueError
         If ``rank`` is invalid, shapes disagree, or the truncated
         ``U_x`` block is rank-deficient.
+
+    References
+    ----------
+    Golub, G. H. & Van Loan, C. F. (1980). An analysis of the total least
+    squares problem. *SIAM Journal on Numerical Analysis*, 17(6), 883–893.
+    https://doi.org/10.1137/0717073
     """
     if left.shape != right.shape:
         msg = (
@@ -414,7 +496,13 @@ def fit_tls_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
         msg = f"TLS DMD truncation rank must be >= 1, got {truncated_rank}"
         raise ValueError(msg)
 
-    u, _, _ = torch.linalg.svd(stacked, full_matrices=False)
+    u, joint_values, _ = torch.linalg.svd(stacked, full_matrices=False)
+    numerical_rank = max(1, _numerical_rank(joint_values, max(stacked.shape)))
+    truncated_rank = min(truncated_rank, numerical_rank)
+    if resolved is None:
+        truncated_rank = _solvable_tls_rank(
+            torch.linalg.svdvals(left), joint_values, truncated_rank
+        )
     u_r = u[:, :truncated_rank]
     u_x = u_r[:state_dim, :]
     u_y = u_r[state_dim:, :]
@@ -425,31 +513,78 @@ def fit_tls_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
         raise ValueError(msg) from exc
 
 
+def _solvable_tls_rank(
+    source_values: Tensor,
+    joint_values: Tensor,
+    max_rank: int,
+) -> int:
+    """Largest truncation for which total least squares is well posed.
+
+    Parameters
+    ----------
+    source_values : Tensor
+        Singular values of the source matrix, non-increasing.
+    joint_values : Tensor
+        Singular values of the stacked source / target matrix.
+    max_rank : int
+        Upper bound on the returned rank.
+
+    Returns
+    -------
+    int
+        Largest ``r <= max_rank`` with
+        ``source_values[r-1] > joint_values[r]``; ``1`` when no rank
+        qualifies.
+    """
+    for rank in range(min(max_rank, int(source_values.numel())), 1, -1):
+        noise = joint_values[rank] if rank < joint_values.numel() else 0.0
+        if float(source_values[rank - 1]) > float(noise):
+            return rank
+    return 1
+
+
 def fit_opt_row_operator(
     left: Tensor,
     right: Tensor,
     rank: RankSpec,
     *,
-    max_iter: int = 20,
+    max_iter: int = 100,
 ) -> Tensor:
-    """Fit an optimized-DMD operator via light variable projection.
+    """Fit an optimized-DMD operator by variable projection.
 
-    Initializes from :func:`fit_row_operator`, refines eigenvalues with a
-    damped amplitude-ratio update against a Vandermonde-in-time model, and
-    rebuilds ``K = Φ Λ pinv(Φ)`` in the package row convention. This is an
-    MVP solver for tiny sequences — not a full research-grade optDMD
-    implementation.
+    Fits the whole trajectory at once with a sum of exponentials,
+
+    .. math::
+
+        \\min_{\\alpha\\in\\mathbb{C}^{r},\\,B}
+        \\|X-\\Phi(\\alpha)B\\|_F,\\qquad
+        \\Phi_{tj}(\\alpha)=e^{\\alpha_j t},
+
+    eliminates ``B`` by linear least squares, and refines :math:`\\alpha`
+    with Levenberg–Marquardt on the projected residual (Askham & Kutz,
+    2018). Every snapshot is weighted equally, so sensor noise does not bias
+    the eigenvalues the way one-step regression does. The iteration starts
+    from the exact-DMD eigenvalues and only accepts steps that reduce the
+    residual, so the result never fits the trajectory worse than that start.
+    The minimum is local, and modes growing over the window more than 100
+    times faster than the start allows are refused. ``K`` is rebuilt as
+    :math:`B^{\\top}\\operatorname{diag}(e^{\\alpha})(B^{\\top})^{+}` in the
+    package row convention.
 
     Parameters
     ----------
     left : Tensor
-        Source states with shape ``(num_samples, state_dim)``.
+        Source states with shape ``(num_samples, state_dim)``. Together with
+        ``right`` they must be one contiguous, uniformly sampled trajectory
+        (``right[:-1] == left[1:]``).
     right : Tensor
         Target states with shape ``(num_samples, state_dim)``.
     rank : int or None or {"auto"}
-        Truncation for the exact-DMD initialization.
+        Number of exponentials. ``None`` uses the numerical rank of
+        ``left``.
     max_iter : int, optional
-        Maximum variable-projection refinement iterations. Default is ``20``.
+        Maximum Levenberg–Marquardt trial steps. The iteration stops earlier
+        once the residual stagnates. Default is ``100``.
 
     Returns
     -------
@@ -460,44 +595,148 @@ def fit_opt_row_operator(
     ------
     ValueError
         If ``rank`` / ``max_iter`` is invalid.
+
+    References
+    ----------
+    Askham, T. & Kutz, J. N. (2018). Variable projection methods for an
+    optimized dynamic mode decomposition. *SIAM Journal on Applied Dynamical
+    Systems*, 17(1), 380–416. https://doi.org/10.1137/M1124176
     """
     if max_iter < 1:
         msg = f"max_iter must be >= 1, got {max_iter}"
         raise ValueError(msg)
-    k0 = fit_row_operator(left, right, rank)
     resolved = resolve_fit_rank(left, rank)
-    states = torch.cat([left[:1], right], dim=0)
-    snapshot_matrix = states.T.contiguous()
-    state_dim, num_timesteps = snapshot_matrix.shape
-    truncation = state_dim if resolved is None else min(resolved, state_dim)
-    eigenvalues = torch.linalg.eigvals(k0.to(dtype=torch.complex128))
-    order = torch.argsort(eigenvalues.abs(), descending=True)
-    lam = eigenvalues[order[:truncation]].clone()
-    times = torch.arange(
-        num_timesteps,
-        dtype=torch.float64,
-        device=snapshot_matrix.device,
+    num_modes = int(_pod_basis(left, resolved).shape[1])
+    initial = torch.linalg.eigvals(
+        fit_row_operator(left, right, num_modes).to(dtype=torch.complex128)
     )
-    data = snapshot_matrix.to(dtype=torch.complex128)
-    for _ in range(max_iter):
-        vandermonde = lam.unsqueeze(1) ** times.to(dtype=lam.dtype).unsqueeze(0)
-        modes = data @ torch.linalg.pinv(vandermonde)
-        coefficients = torch.linalg.pinv(modes) @ data
-        updated = []
-        for index in range(lam.shape[0]):
-            previous = coefficients[index, :-1]
-            nxt = coefficients[index, 1:]
-            mask = previous.abs() > 1e-12
-            if bool(mask.any()):
-                updated.append((nxt[mask] / previous[mask]).mean())
-            else:
-                updated.append(lam[index])
-        lam = 0.5 * lam + 0.5 * torch.stack(updated)
+    initial = initial[torch.argsort(initial.abs(), descending=True)[:num_modes]]
 
-    vandermonde = lam.unsqueeze(1) ** times.to(dtype=lam.dtype).unsqueeze(0)
-    modes = data @ torch.linalg.pinv(vandermonde)
-    operator = modes @ torch.diag(lam) @ torch.linalg.pinv(modes)
+    data = torch.cat([left[:1], right], dim=0).to(dtype=torch.complex128)
+    eigenvalues, amplitudes = _variable_projection(data, initial, max_iter=max_iter)
+    modes = amplitudes.T
+    operator = (modes * eigenvalues) @ torch.linalg.pinv(modes)
     return operator.real.to(dtype=left.dtype)
+
+
+def _exponential_fit(
+    exponents: Tensor,
+    times: Tensor,
+    data: Tensor,
+) -> tuple[float, Tensor, Tensor, Tensor, Tensor]:
+    """Least-squares fit of ``data`` by fixed exponentials.
+
+    Parameters
+    ----------
+    exponents : Tensor
+        Complex exponents with shape ``(r,)``.
+    times : Tensor
+        Real sample times with shape ``(T,)``.
+    data : Tensor
+        Complex snapshots with shape ``(T, n)``.
+
+    Returns
+    -------
+    tuple
+        ``(objective, columns, basis, coefficients, residual)``: squared
+        Frobenius residual, unit-norm exponential columns ``(T, r)``, an
+        orthonormal basis of their span, coefficients ``(r, n)`` for the
+        unit-norm columns, and the residual ``(T, n)``.
+    """
+    phase = times.unsqueeze(1) * exponents.unsqueeze(0)
+    # Shift each column so growing modes cannot overflow; the span is unchanged.
+    columns = torch.exp(phase - phase.real.amax(dim=0))
+    columns = columns / torch.linalg.vector_norm(columns, dim=0)
+    basis, singular_values, vh = torch.linalg.svd(columns, full_matrices=False)
+    kept = max(1, _numerical_rank(singular_values, max(columns.shape)))
+    basis = basis[:, :kept]
+    projected = basis.mH @ data
+    coefficients = vh[:kept].mH @ (projected / singular_values[:kept].unsqueeze(1))
+    residual = data - basis @ projected
+    objective = float(residual.abs().square().sum())
+    return objective, columns, basis, coefficients, residual
+
+
+def _variable_projection(
+    data: Tensor,
+    initial: Tensor,
+    *,
+    max_iter: int,
+) -> tuple[Tensor, Tensor]:
+    """Levenberg–Marquardt on the variable-projection functional.
+
+    The Jacobian keeps the first Golub–Pereyra term (Kaufman's
+    simplification). The gradient is still exact because the dropped term is
+    orthogonal to the projected residual.
+
+    Parameters
+    ----------
+    data : Tensor
+        Complex snapshots with shape ``(T, n)``.
+    initial : Tensor
+        Starting discrete eigenvalues with shape ``(r,)``.
+    max_iter : int
+        Maximum number of trial steps.
+
+    Returns
+    -------
+    tuple of Tensor
+        Eigenvalues ``(r,)`` and amplitudes ``(r, n)`` with
+        ``data[t] ≈ Σ_j eigenvalues[j]**t * amplitudes[j]``.
+    """
+    num_times = int(data.shape[0])
+    # Unit time interval keeps exponents O(1); undone at the end.
+    span = float(max(num_times - 1, 1))
+    times = torch.arange(num_times, dtype=torch.float64, device=data.device) / span
+    # An eigenvalue at zero has no finite exponent.
+    magnitude = initial.abs().clamp_min(1e-8)
+    exponents = torch.complex(magnitude.log(), torch.angle(initial)) * span
+
+    compressed = data
+    if data.shape[1] > num_times:
+        # Right-orthogonal compression leaves every residual norm unchanged.
+        left, singular_values, _ = torch.linalg.svd(data, full_matrices=False)
+        compressed = left * singular_values
+    floor = (torch.finfo(torch.float64).eps ** 2) * float(data.abs().square().sum())
+    # A fast-growing exponential is a spike on the last snapshots and can
+    # absorb noise there. Growth over the window may exceed that of the DMD
+    # start by at most a factor of 100.
+    growth_cap = max(0.0, float(exponents.real.max())) + math.log(100.0)
+    objective, columns, basis, coefficients, residual = _exponential_fit(
+        exponents, times, compressed
+    )
+    damping = 1.0
+    for _ in range(max_iter):
+        if objective <= floor or damping > 1e12:
+            break
+        derivative = times.unsqueeze(1) * columns
+        derivative = derivative - basis @ (basis.mH @ derivative)
+        normal = (derivative.mH @ derivative) * (coefficients @ coefficients.mH).T
+        gradient = torch.einsum(
+            "tj,tn,jn->j", derivative.conj(), residual, coefficients.conj()
+        )
+        diagonal = torch.diagonal(normal).real
+        scale = diagonal.clamp_min(torch.finfo(torch.float64).eps * diagonal.max())
+        if float(diagonal.max()) <= 0.0:
+            break
+        step = torch.linalg.solve(
+            normal + damping * torch.diag(scale).to(normal.dtype), gradient
+        )
+        trial = _exponential_fit(exponents + step, times, compressed)
+        admissible = float((exponents + step).real.max()) <= growth_cap
+        if admissible and trial[0] < objective:
+            decrease = (objective - trial[0]) / objective
+            exponents = exponents + step
+            objective, columns, basis, coefficients, residual = trial
+            damping = max(damping / 5.0, 1e-12)
+            if decrease < 1e-12:
+                break
+        else:
+            damping *= 4.0
+
+    eigenvalues = torch.exp(exponents / span)
+    amplitudes = _exponential_fit(exponents, times, data)[3]
+    return eigenvalues, amplitudes
 
 
 def streaming_gram_init(
@@ -536,7 +775,9 @@ def streaming_gram_update(
     """Accumulate one transition into online least-squares Gram matrices.
 
     Maintains ``M = Σ x xᵀ`` and ``N = Σ x yᵀ`` for later
-    :func:`streaming_gram_solve`.
+    :func:`streaming_gram_solve`. Forming ``M`` squares the condition number
+    of the data; prefer :func:`streaming_qr_update` when states have mixed
+    scales.
 
     Parameters
     ----------
@@ -553,6 +794,11 @@ def streaming_gram_update(
     -------
     tuple of Tensor
         Updated ``(gram, cross)``.
+
+    Raises
+    ------
+    ValueError
+        If ``source`` or ``target`` is not one-dimensional.
     """
     if source.ndim != 1 or target.ndim != 1:
         msg = "source/target must be 1-D state vectors"
@@ -584,6 +830,41 @@ def streaming_gram_solve(gram: Tensor, cross: Tensor) -> Tensor:
     return operator_t.T
 
 
+def streaming_qr_update(
+    factor: Tensor,
+    cross: Tensor,
+    sources: Tensor,
+    targets: Tensor,
+) -> tuple[Tensor, Tensor]:
+    """Absorb transitions into an online QR least-squares factorization.
+
+    Keeps ``R`` and ``Z = Qᵀ Y`` of the QR factorization ``X = Q R`` of all
+    source rows seen so far. ``‖R A - Z‖`` and ``‖X A - Y‖`` have the same
+    minimizers, and ``R`` has the condition number of ``X`` rather than its
+    square.
+
+    Parameters
+    ----------
+    factor : Tensor
+        Current ``R`` with shape ``(k, state_dim)``; ``k = 0`` to start.
+    cross : Tensor
+        Current ``Z`` with shape ``(k, state_dim)``.
+    sources : Tensor
+        New source rows ``(num_new, state_dim)``.
+    targets : Tensor
+        New target rows with the same shape.
+
+    Returns
+    -------
+    tuple of Tensor
+        Updated ``(R, Z)`` with at most ``state_dim`` rows.
+    """
+    stacked_sources = torch.cat([factor, sources.to(factor)], dim=0)
+    stacked_targets = torch.cat([cross, targets.to(cross)], dim=0)
+    orthogonal, updated = torch.linalg.qr(stacked_sources)
+    return updated, orthogonal.T @ stacked_targets
+
+
 def fit_controlled_row_operator(
     left: Tensor,
     right: Tensor,
@@ -609,6 +890,12 @@ def fit_controlled_row_operator(
     tuple of Tensor
         ``(K, B)`` with shapes ``(state_dim, state_dim)`` and
         ``(control_dim, state_dim)``.
+
+    Raises
+    ------
+    ValueError
+        If ``controls`` is not two-dimensional or does not have one row per row of
+        ``left``.
     """
     if controls.ndim != 2:
         msg = (
@@ -738,14 +1025,58 @@ def check_initial_graph(
         raise ValueError(msg)
 
 
-class ClassicalBaseline(ABC):
-    """Shared scaffolding for classical DMD-family baselines.
+def check_training_data(
+    sequence: GraphSnapshotSequence,
+    *,
+    uses_controls: bool = False,
+    uses_masks: bool = False,
+    uses_edge_weights: bool = False,
+    stacklevel: int = 3,
+) -> None:
+    """Reject NaN, and warn about inputs, masks, or uneven time steps a fit ignores.
 
-    Holds common ``time_step`` / ``rank`` configuration, fitted graph metadata,
-    and fitted-state guards. Concrete baselines implement :meth:`_is_fitted` and
-    the :class:`~koopman_graph.protocols.ForecastModel` surface (``fit`` /
-    ``predict`` / ``spectrum``). The Protocol remains the typing façade; this
-    ABC is the implementation scaffold.
+    Parameters
+    ----------
+    sequence : GraphSnapshotSequence
+        Training trajectory.
+    uses_controls : bool, optional
+        Whether the baseline uses ``control_inputs``. Default is ``False``.
+    uses_masks : bool, optional
+        Whether the baseline leaves out missing readings. Default is ``False``.
+    uses_edge_weights : bool, optional
+        Whether the baseline uses ``edge_weight``. Default is ``False``.
+    stacklevel : int, optional
+        Stack level for the warnings. Default is ``3``.
+
+    Raises
+    ------
+    ValueError
+        If a feature, or a control or edge weight that the baseline uses, is NaN or
+        infinite.
+    """
+    check_finite_features(
+        [sequence], controls=uses_controls, edge_weights=uses_edge_weights
+    )
+    if sequence.has_controls and not uses_controls:
+        warnings.warn(
+            "This baseline ignores control_inputs and attributes their effect to the "
+            "state. Use DMDcBaseline, or GraphKoopmanModel with control_dim.",
+            UserWarning,
+            stacklevel=stacklevel,
+        )
+    if not uses_masks:
+        warn_about_ignored_masks(sequence, "This baseline", stacklevel=stacklevel + 1)
+    warn_about_uneven_time_steps([sequence], stacklevel=stacklevel + 1)
+
+
+class ClassicalBaseline(ABC):
+    """Base class of the baselines that flatten all nodes into one state vector.
+
+    ``observation_masks`` and ``presence_masks`` are ignored, with a warning: missing
+    readings are fitted as data. Fill them in first, or use
+    :class:`~koopman_graph.baselines.GraphDMDBaseline`, which leaves them out.
+
+    Subclasses implement :meth:`_is_fitted`, ``fit``, ``predict``, and ``spectrum``.
 
     Attributes
     ----------
@@ -755,12 +1086,12 @@ class ClassicalBaseline(ABC):
         Truncated-SVD rank request. ``None`` uses full least squares;
         ``"auto"`` selects the Gavish–Donoho hard threshold at fit time.
     selected_rank : int or None
-        Rank actually used by the last successful :meth:`fit`. ``None``
+        Rank actually used by the last successful ``fit``. ``None``
         before fit, or when ``rank is None`` (full least squares). After
         ``rank="auto"`` or an integer ``rank``, this is the positive
         truncation used.
     K : Tensor or None
-        Fitted Koopman matrix, or ``None`` before :meth:`fit`.
+        Fitted Koopman matrix, or ``None`` before ``fit``.
     num_nodes : int or None
         Node count recorded at fit time.
     in_channels : int or None

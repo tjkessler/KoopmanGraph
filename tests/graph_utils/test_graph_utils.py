@@ -443,6 +443,7 @@ _DOCUMENTED_GRAPH_UTILS_EXPORTS = (
     "snapshot_to_device",
     "snapshot_topology_at",
     "symmetric_normalized_adjacency_edge_weights",
+    "graph_laplacian_matvec",
     "symmetric_normalized_adjacency_matvec",
     "symmetric_normalized_laplacian_matvec",
     "validate_orbit_partition",

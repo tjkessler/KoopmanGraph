@@ -1,477 +1,543 @@
-Datasets and FAIR cards
-=======================
+Your data and the built-in datasets
+===================================
 
-KoopmanGraph ships synthetic generators and real-telemetry teaching caches.
-Oversized raw archives (over 50 MB, e.g. METR-LA HDF5) stay out of git and are
-rebuilt with the fetch scripts under SHA256 verification where digests are
-known. Smaller source files and ``*.pt`` teaching caches under
-``data/pems_bay/``, ``data/pems07/``, and ``data/contact_epidemic/`` are
-tracked. Loaders live under :mod:`koopman_graph.datasets` (not on the package
-root ``__all__``).
+Every model takes a *snapshot sequence*: the measurements at all nodes at
+successive times, together with the graph. This page shows how to build one from
+your own arrays, then lists the datasets you can load or generate.
 
-Acquisition scripts
+Bring your own data
 -------------------
 
-Shared helpers live in :mod:`koopman_graph.datasets.download` (HTTP + SHA256)
-and :mod:`koopman_graph.datasets.cache_cli` (common CLI flags). Each script
-supports ``--cache-dir``, ``--force``, and ``--print-acquisition``. Remote
-benchmarks use boolean ``--fetch`` to download into ``--cache-dir``.
-``--fetch`` for METR-LA and PEMS-BAY always verifies SHA256 against a pinned
-default-mirror digest (override with ``--expected-sha256`` when using a
-non-default ``--h5-url``). PEMS0X NPZ inputs should also supply
-``--expected-sha256``.
+The example below uses 12 sensors on a ring, read 200 times. The code blocks
+continue one another.
 
-* ``scripts/download_ieee118.py`` — IEEE 118-bus MATPOWER topology cache
-* ``scripts/download_metr_la.py`` — METR-LA teaching cache
-* ``scripts/download_pems.py`` — PEMS-BAY and PEMS03/04/07/08 teaching caches
-* ``scripts/download_contact_epidemic.py`` — SocioPatterns primary-school
-  contact teaching cache (CC-BY-NC-SA; rebuild + SHA256)
-* ``scripts/download_cylinder_wake.py`` — cylinder-wake Hopf surrogate cache
-  (generated locally; no remote download)
+.. code-block:: python
 
-Dataset card: SocioPatterns primary-school contacts
----------------------------------------------------
+   import numpy as np
+   import torch
+   from koopman_graph.data import GraphSnapshotSequence
 
-* **Scope:** Face-to-face proximity contacts among children and teachers in a
-  primary school (20-second resolution), used in infectious-disease contact
-  studies
-* **Size:** 242 individuals; default teaching cache stores ``24`` hourly bins
-  (``bin_seconds=3600``) of per-node contact intensity
-* **Format:** SocioPatterns TSV/GZ contacts + metadata →
-  ``data/contact_epidemic/contact.pt`` (``float32``, 1 channel, z-scored
-  intensities; undirected edges weighted by contact count in the teaching
-  window)
-* **Source:** SocioPatterns Primary School temporal network
-  (https://sociopatterns.org/datasets/primary-school-temporal-network-data/);
-  cite Gemmetto et al., BMC Infectious Diseases 14:695 (2014) and Stehlé et
-  al., PLoS ONE 6(8):e23176 (2011); acknowledge the SocioPatterns
-  collaboration
-* **License:** CC-BY-NC-SA — upstream non-commercial / ShareAlike terms apply
-  to the tracked raw contacts and derived teaching cache; commercial
-  redistribution of those files is not permitted under the upstream license
-* **Limitations:** Contact intensity is not SIR compartment state; the
-  teaching window is a short aggregate; class/gender metadata are attributes,
-  not dynamics; NC-SA restricts commercial redistribution of the upstream data
-* **Version:** ``contact_epidemic_v1`` teaching-cache schema
+   rng = np.random.default_rng(0)
+   readings = rng.normal(size=(200, 12, 1)).cumsum(axis=0)  # time, node, measurement
+   nodes = np.arange(12)
+   one_way = np.stack([nodes, np.roll(nodes, -1)])  # edge i -> i + 1
+   edge_index = np.concatenate([one_way, one_way[::-1]], axis=1)  # and back
 
-Loader: :class:`~koopman_graph.datasets.ContactEpidemicBenchmark`.
+   sequence = GraphSnapshotSequence.from_arrays(readings, edge_index)
+   print(sequence[0])
 
-Dataset card: PEMS-BAY
-----------------------
+.. code-block:: text
 
-* **Scope:** Bay Area highway loop-detector **speeds** (5-minute aggregation)
-* **Size:** 325 sensors; full DCRNN history ~52k steps; default teaching cache
-  stores one day (``288`` steps)
-* **Format:** DCRNN HDF5 speeds + distance CSV → ``data/pems_bay/traffic.pt``
-  (``float32``, 1 channel, z-scored)
-* **Source:** Caltrans PeMS; DCRNN release (`Li2018DCRNN`); sensor graph from
-  the DCRNN GitHub ``data/sensor_graph`` tree
-* **License:** Upstream Caltrans PeMS data-use terms; DCRNN code MIT — raw
-  HDF5 is not tracked (fetch + checksum); the teaching cache ``traffic.pt``
-  is shipped
-* **Limitations:** Zeros encode missing readings (imputed); teaching cache is a
-  short window; adjacency is a distance-kernel approximation
-* **Version:** ``pems_bay_v1`` teaching-cache schema
+   Data(x=[12, 1], edge_index=[2, 24])
 
-Loader: :class:`~koopman_graph.datasets.PemsBayTrafficBenchmark`.
+``from_arrays`` accepts NumPy arrays or tensors and stores ``float32`` values.
+``sequence[t]`` is a PyTorch Geometric ``Data`` object, ``len(sequence)`` is the
+number of snapshots, and ``sequence.slice(start, stop)`` cuts out a period. If you
+already have a list of ``Data`` objects, pass it to ``GraphSnapshotSequence``.
 
-Dataset card: PEMS03
---------------------
+Edges
+~~~~~
 
-* **Scope:** Caltrans PeMS District 03 highway **flow** (5-minute)
-* **Size:** 358 sensors; default teaching cache ``288`` steps
-* **Format:** community ``PEMS03.npz`` (``data`` channel 0) + dense adjacency
-  CSV → ``data/pems03/traffic.pt``
-* **Source:** Caltrans PeMS; community NPZ packaging as used by ASTGCN /
-  STFGNN-style releases (cite the archive you download — no invented DOI)
-* **License:** Upstream Caltrans PeMS terms; do not bundle raw NPZ
-* **Limitations:** Flow (not speed); static packaged adjacency; short teaching
-  window
-* **Version:** ``pems0x_v1`` teaching-cache schema
+``edge_index`` has one column per edge, source on top and target below. Give an
+undirected edge twice, once per direction;
+``torch_geometric.utils.to_undirected`` does it for you. From an adjacency
+matrix, take the nonzero entries, and pass their values as ``edge_weight``:
 
-Loader: :class:`~koopman_graph.datasets.PemsTrafficBenchmark` with
-``variant="03"``.
+.. code-block:: python
 
-Dataset card: PEMS04
---------------------
+   adjacency = np.zeros((12, 12))
+   adjacency[edge_index[0], edge_index[1]] = 0.5
+   edges = np.stack(np.nonzero(adjacency))
+   weighted = GraphSnapshotSequence.from_arrays(
+       readings, edges, edge_weight=adjacency[edges[0], edges[1]]
+   )
 
-* **Scope:** Caltrans PeMS District 04 highway **flow** (5-minute)
-* **Size:** 307 sensors; default teaching cache ``288`` steps
-* **Format:** community ``PEMS04.npz`` + adjacency CSV →
-  ``data/pems04/traffic.pt``
-* **Source:** Caltrans PeMS; community NPZ packaging (ASTGCN / STFGNN-style)
-* **License:** Upstream Caltrans PeMS terms; do not bundle raw NPZ
-* **Limitations:** Flow (not speed); static adjacency; short teaching window
-* **Version:** ``pems0x_v1`` teaching-cache schema
+Weights are strengths, not distances: a larger weight couples two nodes more.
+Convert distances first, for example with ``exp(-(d / s) ** 2)``. For one-way
+edges, see :ref:`directed graphs <faq-directed>`.
 
-Loader: :class:`~koopman_graph.datasets.PemsTrafficBenchmark` with
-``variant="04"``.
+Missing readings
+~~~~~~~~~~~~~~~~
 
-Dataset card: PEMS07
---------------------
+Mark what was measured with ``observation_masks``, one ``True`` or ``False`` per
+time and node, and fill the gaps:
 
-* **Scope:** Caltrans PeMS District 07 highway **flow** (5-minute)
-* **Size:** 883 sensors; default teaching cache ``288`` steps
-* **Format:** community ``PEMS07.npz`` + adjacency CSV →
-  ``data/pems07/traffic.pt`` (raw ``PEMS07.npz`` / adjacency under
-  ``data/pems07/raw/`` are tracked; each file is under 50 MB)
-* **Source:** Caltrans PeMS; community NPZ packaging (ASTGCN / STFGNN-style)
-* **License:** Upstream Caltrans PeMS data-use terms
-* **Limitations:** Larger graph (scale costs); flow only; short teaching window
-* **Version:** ``pems0x_v1`` teaching-cache schema
+.. code-block:: python
 
-Loader: :class:`~koopman_graph.datasets.PemsTrafficBenchmark` with
-``variant="07"``.
+   from koopman_graph.data import forward_fill
 
-Dataset card: PEMS08
---------------------
+   gappy = torch.from_numpy(readings).float()
+   gappy[40:60, 3] = float("nan")  # sensor 3 is silent for 20 steps
 
-* **Scope:** Caltrans PeMS District 08 highway **flow** (5-minute)
-* **Size:** 170 sensors; default teaching cache ``288`` steps
-* **Format:** community ``PEMS08.npz`` + adjacency CSV →
-  ``data/pems08/traffic.pt``
-* **Source:** Caltrans PeMS; community NPZ packaging (ASTGCN / STFGNN-style)
-* **License:** Upstream Caltrans PeMS terms; do not bundle raw NPZ
-* **Limitations:** Flow (not speed); static adjacency; short teaching window
-* **Version:** ``pems0x_v1`` teaching-cache schema
+   observed = torch.isfinite(gappy).all(dim=-1)
+   filled = forward_fill(gappy, observed)  # repeat the last reading of the node
+   sequence = GraphSnapshotSequence.from_arrays(
+       filled, edge_index, observation_masks=observed
+   )
+   print(f"{(~observed).sum()} of {observed.numel()} readings are missing")
 
-Loader: :class:`~koopman_graph.datasets.PemsTrafficBenchmark` with
-``variant="08"``.
+.. code-block:: text
 
-Dataset card: synthetic two-state molecular oracle
---------------------------------------------------
+   20 of 2400 readings are missing
 
-* **Scope:** Seeded two-state Markov teaching trajectory on a fixed
-  four-atom contact graph for GraphVAMP / implied-timescale CI oracles
-* **Size:** 4 nodes, 2 feature channels; default ``256`` snapshot steps
-  (procedural — no large binary in git)
-* **Format:** :class:`~koopman_graph.data.GraphSnapshotSequence` of PyG
-  ``Data`` (``float32`` node features, ``long`` contact ``edge_index``);
-  oracle constants in package resource
-  ``koopman_graph/datasets/molecular/data/synthetic_two_state_v1.json``
-* **Source / provenance:** In-repo generator
-  :func:`~koopman_graph.datasets.molecular.generate_synthetic_two_state`
-  (:mod:`koopman_graph.datasets.molecular.synthetic`); not experimental
-  molecular dynamics. Contact topology from fixed positions via
-  :func:`~koopman_graph.datasets.molecular.contact_edge_index` (cutoff
-  ``0.5`` nm)
-* **Citation:** No external publication — package teaching fixture
-  (``synthetic_two_state_v1``)
-* **License:** Apache-2.0 (same as the package)
-* **Units:** Positions and contact cutoff in **nm**; teaching timestep
-  ``1.0`` **ps** per snapshot; oracle slow timescale in **snapshot steps**
-  at lag ``1`` (closed form :math:`-1 / \ln(1 - 2p)` with default
-  ``p = 0.05`` → :math:`\lambda = 0.9`, timescale approximately ``9.49``
-  steps)
-* **Limitations:** Toy two-state switching with additive Gaussian feature
-  noise; not a biomolecule; not Folding@home-scale MD; not a PyEMMA
-  replacement. Optional ``[md]`` / ``load_md_trajectory`` plus
-  :func:`~koopman_graph.datasets.molecular.alanine_dipeptide_card` document
-  a public teaching fetch; they are not a production MD toolchain
-* **Version:** ``synthetic_two_state_v1``
+Training, scaling, and scoring skip the masked readings. The classical baselines, such
+as :class:`~koopman_graph.baselines.DMDBaseline`, and the calibration of prediction
+intervals do not: they use the filled values and warn. In least-squares fits and
+in every forecast, the neighbors of a masked node still see its filled value, so the fill
+matters. Neural training uses zeros instead. A gap at the very start has no
+earlier reading; fill it yourself, for example with the node's mean.
 
-Loader: :func:`~koopman_graph.datasets.molecular.generate_synthetic_two_state`
-(metadata:
-:func:`~koopman_graph.datasets.molecular.load_synthetic_two_state_metadata`).
-See ``examples/44_graphvamp_md.ipynb`` and :doc:`tutorials`.
+Fill every NaN before training. ``fit`` raises if one is left, because a single NaN would
+spread to every weight.
 
-Dataset card: alanine dipeptide (teaching fetch)
-------------------------------------------------
+Some archives write a missing reading as 0.
+:func:`~koopman_graph.data.missing_value_mask` builds the mask from such a code, and
+``evaluate_forecast(..., null_value=0.0)`` leaves those targets out of the score.
 
-* **Scope:** Packaged metadata for a public alanine-dipeptide trajectory
-  fetch consumed by ``[md]`` / :func:`~koopman_graph.datasets.molecular.load_md_trajectory`
-* **Size:** 22 atoms (card ``alanine_dipeptide_v1``)
-* **Format:** JSON card in the package; coordinates loaded via mdtraj
-  when a trajectory file is supplied
-* **Units:** Positions in **nanometres**
-* **Limitations:** Teaching fetch, not Folding@home-scale MD, not a
-  PyEMMA replacement
-* **Version:** ``alanine_dipeptide_v1``
+Graphs that change
+~~~~~~~~~~~~~~~~~~
 
-Loader metadata:
-:func:`~koopman_graph.datasets.molecular.alanine_dipeptide_card`.
+Give one edge array per snapshot. The nodes must stay the same:
 
-Reaction-network cards
-----------------------
+.. code-block:: python
 
-Six mass-action reaction-network datasets ship as JSON cards with
-:class:`~koopman_graph.datasets.ReactionNetworkBenchmark`
-(:meth:`~koopman_graph.datasets.ReactionNetworkBenchmark.load_card`). They
-are generated, not downloaded: there is no fetch script.
-:meth:`~koopman_graph.datasets.ReactionNetworkBenchmark.generate` draws
-seeded initial conditions inside the card's ranges and integrates every
-trajectory on its grid in ``float64``. Compact hashed payloads of three
-benchmark datasets (two derived from these cards with
-:meth:`~koopman_graph.datasets.ReactionNetworkBenchmark.generate_from_card`)
-are tracked under ``benchmarks/v0.16/`` with their own cards (see
-:doc:`benchmarks`). Every card shares these conventions:
+   closed = np.delete(edge_index, [0, 12], axis=1)  # drop the link 0 - 1, both ways
+   changing = GraphSnapshotSequence.from_dynamic_arrays(
+       readings, [edge_index if t < 100 else closed for t in range(200)]
+   )
+   print(changing.is_dynamic_topology)
 
-* **Format:** one species-node
-  :class:`~koopman_graph.GraphSnapshotSequence` per trajectory
-  (:meth:`~koopman_graph.datasets.reaction.ReactionDataset.sequence`),
-  ``float32`` features of shape ``(num_species, 1)``, timestamps, and
-  global ``control_inputs`` when the card has inputs. The raw ``float64``
-  concentrations stay on the
-  :class:`~koopman_graph.datasets.reaction.ReactionDataset`.
-* **Features:** :math:`\log \max(c, \varepsilon)` when the card's
-  ``transform`` is ``log_concentration`` (the floor :math:`\varepsilon` is
-  stored on the card), raw concentrations when it is ``null``.
-* **Oracle:** the ``oracle`` block holds the reference state, the
-  conservation laws, and the Jacobian eigenvalues there (slowest first)
-  with their timescales. See :doc:`reaction`.
-* **Stochastic variant:** ``simulator="ssa"`` with a ``volume`` replaces
-  the ODE trajectories by Gillespie realizations of the same network on
-  ``expm`` and ``rk4`` cards. The card is unchanged; the CSTR and Cantera
-  cards do not support it.
-* **License:** generated data and cards are Apache-2.0, like the package.
+.. code-block:: text
 
-Dataset card: linear first-order chain
---------------------------------------
+   True
 
-* **Scope:** Closed linear chain S0 → S1 → S2 → S3 with rates 1, 0.5 and
-  0.25. The exact-spectrum sanity check.
-* **Size:** 4 species, 3 reactions, one element ``M``. By default, 32
-  trajectories of 64 steps, :math:`\Delta t = 0.25` s
-* **Format:** exact matrix-exponential trajectories (``expm``); log
-  features with floor :math:`10^{-8}`; ``species_influence`` graph
-* **Units:** time in s, concentration in mol/L
-* **Oracle:** eigenvalues :math:`-0.25, -0.5, -1` (timescales 4, 2, 1 s)
-  plus one conservation zero mode
-* **Source:** in-repo generator
-  (:func:`~koopman_graph.datasets.reaction.first_order_chain`)
-* **License:** Apache-2.0
-* **Limitations:** Linear and closed, so every mode is a pure decay. Not
-  a nonlinear benchmark. In log coordinates the dynamics are no longer
-  exactly linear.
-* **Version:** ``reaction_chain_v1``
+When forecasting, a :class:`~koopman_graph.model.GraphKoopmanModel` keeps the graph
+of the starting snapshot unless you pass the later ones as ``future_topologies``;
+its ``evaluate`` takes them from the sequence.
+:class:`~koopman_graph.baselines.GraphDMDBaseline` always keeps the starting graph.
+To predict the graph itself, see :doc:`graph_dynamics`.
 
-Loader: :class:`~koopman_graph.datasets.ReactionNetworkBenchmark` with
-``"reaction_chain_v1"``.
+Nodes that come and go
+~~~~~~~~~~~~~~~~~~~~~~
 
-Dataset card: Michaelis-Menten
-------------------------------
+List every node that ever exists, and mark when it does:
 
-* **Scope:** Mass-action enzyme kinetics E + S ⇌ ES → E + P, with two
-  conservation laws (enzyme and substrate backbone)
-* **Size:** 4 species, 3 reactions. By default, 32 trajectories of 64
-  steps, :math:`\Delta t = 0.5` s
-* **Format:** RK4 with 50 substeps; log features with floor
-  :math:`10^{-8}`; ``reaction_hyperedge`` graph (one hyperedge per
-  reaction)
-* **Units:** time in s, concentration in mol/L
-* **Oracle:** boundary equilibrium with eigenvalues :math:`-0.25` and
-  :math:`-2.5` (timescales 4 and 0.4 s) and two conservation laws
-* **Source:** in-repo generator
-  (:func:`~koopman_graph.datasets.reaction.michaelis_menten`)
-* **License:** Apache-2.0
-* **Limitations:** The catalysis is irreversible, so trajectories end on
-  the boundary S = ES = 0, where log features saturate at the floor. The
-  oracle linearizes at that boundary only.
-* **Version:** ``reaction_michaelis_menten_v1``
+.. code-block:: python
 
-Loader: :class:`~koopman_graph.datasets.ReactionNetworkBenchmark` with
-``"reaction_michaelis_menten_v1"``.
+   present = np.ones((200, 12), dtype=bool)
+   present[150:, 11] = False  # node 11 leaves at step 150
+   churn = GraphSnapshotSequence.from_arrays(
+       readings, edge_index, presence_masks=present, allow_node_churn=True
+   )
 
-Dataset card: Brusselator
--------------------------
+Presence and observation are different things. An absent node does not exist; an
+unobserved node exists but was not measured. A sequence can carry both masks.
+Tutorial: `41, node churn
+<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/41_node_churn_presence_masks.ipynb>`_.
 
-* **Scope:** Open Brusselator (:math:`a = 1`, :math:`b = 3`) with an
-  unstable focus and a limit cycle: oscillatory dynamics that do not
-  decay
-* **Size:** 2 species, 4 reactions. By default, 32 trajectories of 128
-  steps, :math:`\Delta t = 0.1` s
-* **Format:** RK4 with 10 substeps; raw concentrations (no transform);
-  ``species_influence`` graph
-* **Units:** time in s, concentration in mol/L
-* **Oracle:** fixed-point eigenvalues :math:`0.5 \pm 0.866i` (growth, so
-  the stored timescales are negative); no conservation laws
-* **Source:** in-repo generator
-  (:func:`~koopman_graph.datasets.reaction.brusselator`)
-* **License:** Apache-2.0
-* **Limitations:** Open system. The fixed point is unstable, so its
-  spectrum describes departure from it, not the limit cycle. The cycle
-  period has no oracle.
-* **Version:** ``reaction_brusselator_v1``
+Known inputs
+~~~~~~~~~~~~
 
-Loader: :class:`~koopman_graph.datasets.ReactionNetworkBenchmark` with
-``"reaction_brusselator_v1"``.
+Pass what you applied to the system as ``control_inputs``, with shape ``(T, C)``
+for inputs shared by all nodes or ``(T, N, C)`` for one set per node. Row ``t`` acts
+between snapshots ``t`` and ``t + 1``. The model must know how many inputs to expect
+(``control_dim=C``).
 
-Dataset card: van de Vusse CSTR
--------------------------------
+Time of day is an input too.
+:func:`~koopman_graph.data.diurnal_control_features` turns times into sine and cosine
+columns:
 
-* **Scope:** Van de Vusse kinetics A → B → C, 2 A → D in a continuous
-  stirred-tank reactor. Seeded piecewise-constant reactor temperature
-  (380 to 400 K) and dilution rate (5 to 30 1/h), each held 10 steps,
-  are stored as global ``control_inputs``.
-* **Size:** 4 species, 3 reactions, 2 inputs. By default, 32
-  trajectories of 100 steps, :math:`\Delta t = 0.01` h
-* **Format:** CSTR integration with 20 substeps; raw concentrations (no
-  transform); ``species_influence`` graph
-* **Units:** time in h, concentration in mol/L, temperature in K,
-  dilution rate in 1/h
-* **Oracle:** the spectrum of :math:`J - D I` at the steady state for the
-  midpoint inputs (390 K, 17.5 1/h). Its eigenvalues are :math:`-17.5`
-  (twice), :math:`-35.0` and :math:`-46.6` 1/h.
-* **Source:** in-repo generator
-  (:func:`~koopman_graph.datasets.reaction.van_de_vusse_cstr`); kinetics
-  from Klatt and Engell, Comput. Chem. Eng. 22(4-5), 491-502 (1998);
-  operating point from Chen, Kremling and Allgöwer, Proc. 3rd ECC (1995)
-* **License:** Apache-2.0
-* **Limitations:** Reactor temperature is a direct input, with no energy
-  balance. The graph covers the reaction network only, not the feed. The
-  oracle describes one operating point.
-* **Version:** ``reaction_van_de_vusse_v1``
+.. code-block:: python
 
-Loader: :class:`~koopman_graph.datasets.ReactionNetworkBenchmark` with
-``"reaction_van_de_vusse_v1"``.
+   from koopman_graph.data import diurnal_control_features
 
-Dataset card: random mass-action network
-----------------------------------------
+   hours = torch.arange(200) * 0.5  # one snapshot every 30 minutes
+   clock = diurnal_control_features(hours, period=24.0)
+   driven = GraphSnapshotSequence.from_arrays(
+       readings, edge_index, control_inputs=clock
+   )
+   print(driven.control_dim)
 
-* **Scope:** A seeded, element-balanced random network (generator seed
-  0)
-* **Size:** 6 species, 2 elements, 8 reactions of order at most 2, with
-  rate constants log-uniform in :math:`[10^{-1}, 10^{1}]`. By default, 32
-  trajectories of 64 steps, :math:`\Delta t = 0.1` s
-* **Format:** RK4 with 20 substeps; log features with floor
-  :math:`10^{-8}`; ``species_influence`` graph
-* **Units:** time in s, concentration in mol/L
-* **Oracle:** the equilibrium reached from the range midpoints after a
-  200 s relaxation. Two conservation laws, one zero eigenvalue, and
-  timescales 1.22, 1.21 and 0.033 s.
-* **Source:** in-repo generator
-  (:func:`~koopman_graph.datasets.reaction.sample_random_network`)
-* **License:** Apache-2.0
-* **Limitations:** Synthetic chemistry with no physical species. The
-  rates are random draws, not measured kinetics.
-* **Version:** ``reaction_random_network_v1``
+.. code-block:: text
 
-Loader: :class:`~koopman_graph.datasets.ReactionNetworkBenchmark` with
-``"reaction_random_network_v1"``.
+   2
 
-Dataset card: H\ :sub:`2`/O\ :sub:`2` (Cantera)
------------------------------------------------
+See :doc:`time_conditioning` for this and for operators that depend on a known
+parameter.
 
-* **Scope:** Isothermal, constant-volume H\ :sub:`2`/O\ :sub:`2`/Ar
-  chemistry at 1200 K and 1 atm. Initial mole fractions are drawn from
-  H\ :sub:`2` 1 to 3, O\ :sub:`2` 0.5 to 1.5 and Ar 3 to 5 (relative).
-* **Size:** 10 species (H2, H, O, O2, OH, H2O, HO2, H2O2, AR, N2) and 29
-  mechanism reactions. The card's ``num_reactions`` (136) counts the
-  mass-action conversion, which splits reversible reactions into forward
-  and reverse and expands third-body reactions per collision partner. By
-  default, 16 trajectories of 50 steps, :math:`\Delta t = 2 \times
-  10^{-5}` s.
-* **Format:** exact Cantera ``ReactorNet`` integrations; log features
-  with floor :math:`10^{-12}`; ``species_influence`` graph from the
-  mass-action conversion (falloff frozen at the reference state). Needs
-  the optional ``[cantera]`` extra. The mechanism file's SHA-256 is
-  pinned on the card, and generation refuses a different file.
-* **Units:** time in s, concentration in mol/L
-* **Oracle:** the thermochemical (TV) equilibrium of the reference
-  mixture H2:2, O2:1, AR:4. Four conservation laws (O, H, Ar, N), and
-  timescales from about :math:`2 \times 10^{3}` s down to
-  :math:`2 \times 10^{-5}` s.
-* **Source:** Cantera 3.2.0's bundled ``h2o2.yaml``, a hydrogen-oxygen
-  submechanism of GRI-Mech 3.0 (version 3.0, 30 July 1999,
-  http://combustion.berkeley.edu/gri-mech/version30/text30.html) modified
-  to include N\ :sub:`2`. Cite Cantera (DOI 10.5281/zenodo.17620923) and
-  GRI-Mech 3.0.
-* **License:** card and generated data Apache-2.0; Cantera is
-  BSD-3-Clause
-* **Limitations:** Illustration only. In Cantera's words, its bundled
-  input files are not validated kinetic models for quantitative use. The
-  graph and oracle use the mass-action conversion with the falloff
-  reaction frozen at the reference state, while the trajectories come
-  from the full Cantera kinetics.
-* **Version:** ``reaction_cantera_h2o2_v1``
+Uneven sampling
+~~~~~~~~~~~~~~~
 
-Loader: :class:`~koopman_graph.datasets.ReactionNetworkBenchmark` with
-``"reaction_cantera_h2o2_v1"``.
+Pass ``timestamps`` in any unit, strictly increasing, and train with
+``dynamics_mode="continuous"``:
 
-Presence masks vs observation masks
------------------------------------
+.. code-block:: python
 
-Sequences may carry two independent boolean mask stacks. Do not conflate
-them:
+   times = np.cumsum(rng.uniform(0.5, 1.5, size=200))
+   uneven = GraphSnapshotSequence.from_arrays(
+       readings, edge_index, timestamps=times
+   )
 
-* **Observation masks** (``observation_masks``, shape ``(T, N)`` or typed
-  hetero equivalent) mark which nodes are **measured** at each timestep
-  (``True`` = observed). They support partial observability and imputation
-  workflows (e.g. notebook 17 / 25). A node may be present in the universe
-  but unobserved.
-* **Presence masks** (``presence_masks``, shape :math:`(T, N_{\max})`) mark
-  which entities are **active in the fixed union** at each timestep
-  (``True`` = present). Drops require ``allow_node_churn=True`` on
-  :class:`~koopman_graph.data.GraphSnapshotSequence` (or the typed hetero
-  peer). Inactive rows stay at capacity :math:`N_{\max}` (padded zeros is
-  conventional); losses ignore inactive nodes; operator matvecs still run
-  at full capacity. Opt-in
-  :func:`~koopman_graph.data.remap_node_features` /
-  :class:`~koopman_graph.data.EntityRemap` grow a larger union
-  from a user-supplied injective map; it is **not** entity resolution
-  (see :doc:`limitations`). Changing :math:`N` across snapshots without
-  that remap is refused.
+The default discrete models and the least-squares baselines assume equal steps.
+They warn when timestamps are uneven and then treat every step as equal, so resample
+first if you want to use them.
 
-Default sequences have neither stack (fully present and fully observed).
-Observation masks alone do **not** model entity drop-in/out; presence masks
-alone do **not** mark measurement gaps. See
-``examples/41_node_churn_presence_masks.ipynb``.
+Several recordings
+~~~~~~~~~~~~~~~~~~
 
-Regime parameters versus control
---------------------------------
+Wrap separate runs in :class:`~koopman_graph.data.MultiTrajectory`. Their lengths and,
+for operators that transfer, their graphs may differ:
 
-Homogeneous :class:`~koopman_graph.data.GraphSnapshotSequence` may carry
-an optional ``parameter_trajectory`` with shape :math:`(T, d_\\mu)`.
-Units are caller-defined (dimensionless if unspecified).
-:func:`~koopman_graph.data.conditioning_at` returns a frozen
-:class:`~koopman_graph.data.ConditioningContext` with time (caller
-timestamp unit), :math:`\\mu`, and the existing control layout. This is
-a data record. It does not select ``koopman="switched"`` or
-``"mixture"``. Opt-in ``koopman="parametric"`` evaluates
-:math:`K(\\mu)` from the stored coordinates
-(``Macesic2018Nonautonomous``). Heterogeneous sequences do not store
-parameters. Discrete uniform-:math:`\\Delta t` validation is unchanged.
+.. code-block:: python
 
-Time-of-day helpers are recipes on those existing fields, not a
-calendar serializer and not a checkpoint key.
-:func:`~koopman_graph.data.diurnal_control_features` returns Fourier
-sine/cosine columns in the same unit as the timestamps and
-``period``; pass them as ``control_inputs``.
-:func:`~koopman_graph.data.diurnal_phase_index` bins timestamps for a
-per-step switched ``phase_index``. Discrete ``fit`` / ``predict_at``
-still reject non-uniform increments. Use
-``dynamics_mode="continuous"`` for irregular sampling, or supply
-derivatives to :class:`~koopman_graph.baselines.GEDMDBaseline`
-(``Klus2020gEDMD``); irregular timestamps do not create :math:`L`.
+   from koopman_graph.baselines import GraphDMDBaseline
+   from koopman_graph.data import MultiTrajectory
 
-Protocol-locked smoke fixtures
-------------------------------
+   path = np.concatenate([one_way[:, :5], one_way[::-1, :5]], axis=1)  # 0 - 1 - ... - 5
+   runs = MultiTrajectory(
+       [
+           GraphSnapshotSequence.from_arrays(readings, edge_index),
+           GraphSnapshotSequence.from_arrays(readings[:50, :6], path),
+       ]
+   )
+   fitted = GraphDMDBaseline().fit(runs)
 
-Tracked YAML manifests under ``benchmarks/v0.15/`` cover three tracks
-(telemetry-like, multiphysics, topology transfer) with hashed UTF-8
-payloads, FAIR cards, and identity-bound ``summary.json`` files.
-Default CI runs ``koopman-graph benchmark verify`` on those stubs. It
-does **not** download METR-LA / PEMS HDF5, train a model, or invent
-MAE / RMSE. Cards:
+Do not join separate runs into one long sequence. The jump between them would look
+like dynamics.
 
-* ``benchmarks/v0.15/cards/smoke_telemetry.md`` — METR-LA/PEMS-style
-  split stand-in (12-step history, 0.7 / 0.1 / 0.2, z-score)
-* ``benchmarks/v0.15/cards/smoke_multiphysics.md`` — path-graph
-  Laplacian diffusion stand-in
-* ``benchmarks/v0.15/cards/smoke_topology_transfer.md`` — unseen-\(N\)
-  / rewire stand-in with ``hold_last``, ``pernode``, and ``joint_ls``
+Several kinds of nodes, edges, or groups
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-See :doc:`cli` and :doc:`benchmarks` for ``run`` / ``verify``.
+* Different node or edge types:
+  :class:`~koopman_graph.data.HeteroGraphSnapshotSequence` holds PyTorch Geometric
+  ``HeteroData`` snapshots for ``koopman="hetero_graph"``. Tutorial: `39, relational
+  operators
+  <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/39_heterogeneous_relational_koopman.ipynb>`_.
+* Interactions among more than two nodes: pass ``hyperedge_index`` to
+  ``from_arrays`` and use ``koopman="hypergraph"``. Tutorial: `27, hypergraphs
+  <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/27_hypergraph_koopman.ipynb>`_.
 
-Related pages
+.. _dataset-table:
+
+Datasets
+--------
+
+All of them are importable from :mod:`koopman_graph.datasets`. Sizes are the defaults,
+as nodes × snapshots × measurements.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 17 26 12 16 16 13
+
+   * - Dataset
+     - What it is
+     - Kind
+     - Size
+     - How to get it
+     - License
+   * - :class:`METR-LA <koopman_graph.datasets.MetrLaTrafficBenchmark>`
+     - Highway speeds, Los Angeles
+     - Measured
+     - 207 × 288 × 1 (one day)
+     - One day in ``data/``; full history by script
+     - Provider's terms
+   * - :class:`PEMS-BAY <koopman_graph.datasets.PemsBayTrafficBenchmark>`
+     - Highway speeds, San Francisco Bay Area
+     - Measured
+     - 325 × 288 × 1 (one day)
+     - One day in ``data/``; full history by script
+     - Caltrans PeMS terms
+   * - :class:`PEMS07 <koopman_graph.datasets.PemsTrafficBenchmark>`
+     - Highway flow, California district 7
+     - Measured
+     - 883 × 28,224 × 1 (98 days)
+     - Complete in ``data/``
+     - Caltrans PeMS terms
+   * - :class:`PEMS03, 04, 08 <koopman_graph.datasets.PemsTrafficBenchmark>`
+     - Highway flow, districts 3, 4, and 8
+     - Measured
+     - 358, 307, and 170 sensors
+     - Bring the archive
+     - Caltrans PeMS terms
+   * - :class:`School contacts <koopman_graph.datasets.ContactEpidemicBenchmark>`
+     - Face-to-face contacts in a primary school
+     - Measured
+     - 242 × 24 × 1
+     - In ``data/``
+     - CC BY-NC-SA
+   * - :class:`IEEE 118-bus <koopman_graph.datasets.IEEE118DynamicBenchmark>`
+     - Real transmission network, artificial dynamics
+     - Simulated
+     - 118 × 40 × 4
+     - Network in ``data/``; ``generate``
+     - Apache-2.0; network from MATPOWER
+   * - :class:`Epidemic <koopman_graph.datasets.EpidemicNetworkBenchmark>`
+     - Susceptible-infected-recovered model on a contact network
+     - Simulated
+     - 36 × 60 × 3
+     - ``generate``
+     - Apache-2.0
+   * - :class:`Lorenz-96 <koopman_graph.datasets.Lorenz96GraphBenchmark>`
+     - Chaotic ring of coupled variables
+     - Simulated
+     - 40 × 500 × 1
+     - ``generate``
+     - Apache-2.0
+   * - :class:`Kuramoto-Sivashinsky <koopman_graph.datasets.KuramotoSivashinskyBenchmark>`
+     - Chaotic partial differential equation on a line
+     - Simulated
+     - 64 × 400 × 1
+     - ``generate``
+     - Apache-2.0
+   * - :class:`Cylinder wake <koopman_graph.datasets.CylinderWakeBenchmark>`
+     - Oscillating flow behind a cylinder, reduced model
+     - Simulated
+     - 72 × 120 × 1
+     - In ``data/``, or built on first use
+     - Apache-2.0
+   * - :class:`Path or ring <koopman_graph.datasets.SyntheticDynamicGraphBenchmark>`
+     - Diffusion with decay
+     - Simulated
+     - 20 × 50 × 3
+     - ``generate``
+     - Apache-2.0
+   * - :class:`Grid <koopman_graph.datasets.GridDynamicGraphBenchmark>`
+     - Diffusion with decay on a 10 by 10 grid
+     - Simulated
+     - 100 × 40 × 3
+     - ``generate``
+     - Apache-2.0
+   * - :class:`Advection <koopman_graph.datasets.AnisotropicAdvectionGridBenchmark>`
+     - Transport in one direction on an 8 by 8 grid
+     - Simulated
+     - 64 × 40 × 3
+     - ``generate``
+     - Apache-2.0
+   * - :class:`Reaction networks <koopman_graph.datasets.ReactionNetworkBenchmark>`
+     - Six chemical systems with known time scales
+     - Simulated
+     - 2 to 10 species, 16 or 32 runs
+     - ``generate``
+     - Apache-2.0
+   * - :func:`Two-state molecule <koopman_graph.datasets.molecular.generate_synthetic_two_state>`
+     - Random switching between two states, known time scale
+     - Simulated
+     - 4 × 256 × 2
+     - Call the function
+     - Apache-2.0
+
+Datasets marked ``generate`` have that method. Pass ``seed`` to repeat a run:
+
+.. code-block:: python
+
+   from koopman_graph.datasets import EpidemicNetworkBenchmark
+
+   outbreak = EpidemicNetworkBenchmark.generate(seed=0)
+   print(outbreak.num_nodes, outbreak.num_timesteps, outbreak.in_channels)
+
+.. code-block:: text
+
+   36 60 3
+
+The ``data/`` folder is in the `repository
+<https://github.com/tjkessler/KoopmanGraph>`_, not in the package on PyPI. With a clone
+installed by ``pip install -e .``, the loaders find it. Otherwise pass
+``cache_dir``, the ``pathlib.Path`` of the folder that holds the ``.pt`` file.
+
+.. code-block:: python
+
+   from koopman_graph.datasets import PemsBayTrafficBenchmark
+
+   traffic = PemsBayTrafficBenchmark.load_split()
+   print(len(traffic.train), len(traffic.val), len(traffic.test))
+
+.. code-block:: text
+
+   201 28 59
+
+``load_split`` returns training, validation, and test parts, scaled on the training
+part. ``load_sequence`` returns one sequence, scaled on its first 70%.
+
+.. _full-traffic-data:
+
+Full traffic histories
+~~~~~~~~~~~~~~~~~~~~~~
+
+The traffic and school-contact files hold a short sample in standardized units, and
+the loaders warn about that. Use them to try things out, not to report errors. For
+results in real units:
+
+* **PEMS07** needs no download. ``load_raw_sequence`` reads the full archive in
+  vehicles per five minutes and marks missing readings:
+
+  .. code-block:: python
+
+     from koopman_graph.datasets import PemsTrafficBenchmark
+
+     week = PemsTrafficBenchmark.load_raw_sequence("07", num_timesteps=7 * 288)
+     print(week.num_nodes, week.num_timesteps)
+
+  .. code-block:: text
+
+     883 2016
+
+* **METR-LA and PEMS-BAY** are downloaded and checked against a known SHA-256 hash.
+  Reading them needs ``pip install h5py``. These commands build four weeks of
+  five-minute readings:
+
+  .. code-block:: bash
+
+     python scripts/download_metr_la.py --fetch --num-timesteps 8064 --offset 0 \
+         --cache-dir metr_la_4_weeks
+     python scripts/download_pems.py --benchmark bay --fetch --num-timesteps 8064 \
+         --offset 0 --cache-dir pems_bay_4_weeks
+
+  Then call ``MetrLaTrafficBenchmark.load_split(cache_dir=Path("metr_la_4_weeks"))``.
+
+* **PEMS03, 04, and 08** need the archive and adjacency file from a source you trust:
+
+  .. code-block:: bash
+
+     python scripts/download_pems.py --benchmark 04 --npz-path PEMS04.npz \
+         --adj-csv PEMS04.csv --expected-sha256 HASH --cache-dir pems04
+
+Every script lists its sources with ``--print-acquisition``.
+
+Dataset cards
 -------------
 
-* :doc:`capabilities` — benchmark inventory table
-* :doc:`reaction` — reaction-network oracles, workflow, and limitations
-* :doc:`limitations` — churn / MD honesty boundaries
-* :doc:`tutorials` — notebook gallery (including molecular / churn demos)
-* :doc:`api` — dataset module reference
-* :doc:`architecture` — simulated vs real-telemetry factory idioms
-* :doc:`benchmarks` — identity-bound manifests (not trained scores)
-* :doc:`time_conditioning` — :math:`(\\mu, t, u)` records and calendar recipes
-* :doc:`graph_dynamics` — predicted topology and fixed-union remap
+Traffic: METR-LA, PEMS-BAY, PEMS03, 04, 07, 08
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **What:** road sensors read every five minutes. METR-LA and PEMS-BAY give speed in
+  miles per hour, the numbered PEMS sets give flow in vehicles per five minutes.
+* **Graph:** for METR-LA and PEMS-BAY, a Gaussian kernel of road distance between
+  sensors, as in the diffusion convolutional network (DCRNN) release. The numbered
+  sets come with their own adjacency file; in PEMS07 the road links are one-way.
+* **Missing readings:** stored as 0 in the archives. The loaders fill them and mark
+  them in ``observation_masks``. In the METR-LA sample all sensors are silent for 59 of
+  288 steps.
+* **Keep in mind:** a daily and weekly rhythm explains much of the signal, so compare
+  against a weekly average as well as hold-last. Published tables use other splits and
+  the full history; for those, use LibCity or BasicTS.
+* **Source:** Caltrans Performance Measurement System (PEMS sets). METR-LA and PEMS-BAY
+  as released with Li et al., *Diffusion Convolutional Recurrent Neural Network*, ICLR
+  2018. The numbered sets use the packaging common in papers on spatiotemporal graph
+  networks.
+* **License:** the providers' terms apply to the data.
+
+School contacts
+~~~~~~~~~~~~~~~
+
+* **What:** face-to-face contacts among 242 children and teachers, recorded by wearable
+  sensors every 20 seconds. The file holds contact counts per person in 24 one-hour
+  bins, and edges weighted by the number of contacts.
+* **Keep in mind:** contact activity is not infection. Twenty-four steps are enough for
+  a demonstration only. ``scripts/download_contact_epidemic.py`` builds finer bins.
+* **Source:** SocioPatterns, `primary school temporal network
+  <https://sociopatterns.org/datasets/primary-school-temporal-network-data/>`_. Cite
+  Stehlé et al., *PLoS ONE* 6(8):e23176 (2011) and Gemmetto et al., *BMC Infectious
+  Diseases* 14:695 (2014), and acknowledge the SocioPatterns collaboration.
+* **License:** CC BY-NC-SA, also for files derived from it. No commercial use.
+
+IEEE 118-bus
+~~~~~~~~~~~~
+
+* **What:** the network and starting values of the IEEE 118-bus test case. Each bus has
+  a voltage magnitude, a voltage angle, and active and reactive load.
+* **Dynamics:** artificial. Voltages diffuse over the network and loads follow a slow
+  sine wave. The loads do not affect the voltages.
+* **Keep in mind:** this is a real topology for testing methods. It does not solve the
+  power-flow equations and says nothing about how a grid behaves.
+* **Typed version:** ``generate_typed`` separates generator, load, and slack buses.
+* **Source:** MATPOWER ``case118``.
+
+Epidemic, Lorenz-96, and Kuramoto-Sivashinsky
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* **Epidemic:** each node carries susceptible, infected, and recovered fractions that
+  sum to 1. Set the infection rate ``beta``, the recovery rate ``gamma``, and the
+  network. ``expose_intervention_control=True`` adds a contact-reduction input.
+* **Lorenz-96:** a chaotic ring with forcing 8, sampled every 0.01 time units.
+  ``forcing`` and ``dt`` change that.
+* **Kuramoto-Sivashinsky:** a chaotic field on a periodic domain of length 22, sampled
+  every 0.25 time units.
+* **Keep in mind:** in the chaotic systems, nearby states separate exponentially. No
+  model can forecast single trajectories far ahead.
+
+Cylinder wake
+~~~~~~~~~~~~~
+
+* **What:** one velocity-like value at 72 points behind a cylinder, sampled every 0.15
+  time units. The oscillation, with angular frequency 0.8, grows toward a constant
+  amplitude.
+* **Keep in mind:** the data come from a normal-form equation (Stuart-Landau) that
+  modulates fixed spatial patterns. It is not a flow simulation.
+
+Two-state molecule
+~~~~~~~~~~~~~~~~~~
+
+* **What:** four atoms whose features switch at random between two states, plus noise.
+  The probability of switching is 0.05 per step, so the slow eigenvalue is 0.9 and the
+  slow time scale 9.49 steps. It tests whether a method recovers a known time scale.
+* **Call:** ``generate_synthetic_two_state().sequence``. The returned object also holds
+  the true states and time scale.
+* **Real trajectories:** :func:`~koopman_graph.datasets.molecular.load_md_trajectory`
+  reads your own files (needs the ``md`` extra). The package contains no molecular
+  dynamics data. Tutorial: `44, molecular dynamics
+  <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/44_graphvamp_md.ipynb>`_.
+
+.. _reaction-cards:
+
+Reaction networks
+~~~~~~~~~~~~~~~~~
+
+Six mass-action systems with a known equilibrium, known conservation laws, and known
+time scales, for checking whether a model recovers them.
+``ReactionNetworkBenchmark.generate(name)`` integrates them from random starting
+concentrations and returns a dataset; ``.sequence(i)`` gives run ``i`` with
+timestamps. Nodes are chemical species. The value is a concentration in mol/L, or its
+logarithm where the table says so.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 27 25 18 30
+
+   * - Name
+     - System
+     - Runs × steps, spacing
+     - Known time scales, and what to watch for
+   * - ``reaction_chain_v1``
+     - Linear chain of 4 species
+     - 32 × 64, 0.25 s
+     - 4, 2, and 1 s. Logarithm: no longer exactly linear.
+   * - ``reaction_michaelis_menten_v1``
+     - Enzyme kinetics, 4 species
+     - 32 × 64, 0.5 s
+     - 4 and 0.4 s. Logarithm, cut off at 10\ :sup:`-8` when the substrate runs out.
+   * - ``reaction_brusselator_v1``
+     - Chemical oscillator, 2 species
+     - 32 × 128, 0.1 s
+     - The known eigenvalues (0.5 ± 0.866i per second) describe the unstable fixed
+       point, not the oscillation the runs settle on.
+   * - ``reaction_van_de_vusse_v1``
+     - Stirred tank reactor, 4 species, 2 inputs (temperature, dilution rate)
+     - 32 × 100, 0.01 h
+     - 0.057, 0.029, and 0.021 h at the middle of the input range. Temperature is set
+       directly; there is no energy balance.
+   * - ``reaction_random_network_v1``
+     - Random network, 6 species
+     - 32 × 64, 0.1 s
+     - 1.22, 1.21, and 0.033 s. Logarithm. The rates are random, not measured.
+   * - ``reaction_cantera_h2o2_v1``
+     - Hydrogen and oxygen in argon at 1200 K, 10 species
+     - 16 × 50, 0.02 ms
+     - From 2 × 10\ :sup:`-5` to 2 × 10\ :sup:`3` s. Logarithm. Needs the ``cantera``
+       extra. Not validated for quantitative use.
+
+``ReactionNetworkBenchmark.load_card(name)`` returns the full record: units, rates,
+equilibrium, conservation laws, source, and limitations. Sources beyond this
+repository: Klatt and Engell, *Computers & Chemical Engineering* 22(4-5):491-502 (1998)
+and Chen, Kremling, and Allgöwer, *Proc. 3rd European Control Conference* (1995) for the
+stirred tank; Cantera 3.2.0 (doi:10.5281/zenodo.17620923) and GRI-Mech 3.0 for hydrogen
+and oxygen. :doc:`reaction` shows a complete analysis.

@@ -93,8 +93,7 @@ def _symmetric_group_projectors(num_nodes: int) -> tuple[torch.Tensor, ...]:
 
         P_triv = (1/n) 11^T ,   P_std = I − P_triv .
 
-    The MVP reports ``multiplicities`` equal to these ranks (dimension of each
-    isotypic component), not a separate irrep-multiplicity table.
+    ``multiplicities`` is therefore one for both.
     """
     eye = torch.eye(num_nodes, dtype=torch.float64)
     trivial = torch.full(
@@ -170,8 +169,7 @@ def test_complete_graph_textbook_sn_decomposition(num_nodes: int) -> None:
     assert report.dimensions == tuple(
         int(round(float(torch.trace(p).item()))) for p in expected
     )
-    # MVP multiplicity metadata equals isotypic dimensions for these fixtures.
-    assert report.multiplicities == report.dimensions
+    assert set(report.multiplicities) == {1}
     assert len(report.projectors) == len(expected)
     for computed, reference in zip(report.projectors, expected, strict=True):
         assert torch.allclose(computed, reference, atol=_CLOSED_FORM_ATOL)
@@ -207,7 +205,7 @@ def test_cycle_graph_textbook_dihedral_ranks(num_nodes: int) -> None:
     assert report.method == "automorphism"
     assert report.group_order == oracle.group_order
     assert report.dimensions == oracle.dimensions
-    assert report.multiplicities == report.dimensions
+    assert set(report.multiplicities) == {1}
     _assert_projector_algebra(report)
 
 
@@ -229,8 +227,8 @@ def test_wl_method_refused() -> None:
         compute_isotypic_decomposition(edges, 4, method="auto")
 
 
-def test_mvp_node_ceiling() -> None:
-    """``N > 20`` raises naming the MVP ceiling."""
+def test_node_limit() -> None:
+    """More than 20 nodes raise an error that names the limit."""
     n = MAX_ISOTYPIC_NODES + 1
     edges = torch.empty((2, 0), dtype=torch.long)
     with pytest.raises(ValueError, match=str(MAX_ISOTYPIC_NODES)):

@@ -1,13 +1,9 @@
-"""Optional Lightning ``LightningModule`` façade for KoopmanGraph.
+"""Wrap a model for a Lightning ``Trainer``.
 
-Composes a :class:`~koopman_graph.model.GraphKoopmanModel` (does not subclass
-it). Trainer usage is sugar for users who standardize on Lightning; prefer
-:func:`~koopman_graph.distributed.run_ddp_fit_loop` or
-:func:`~koopman_graph.distributed.fit_with_fabric` when you need full loss
-schedules, rank-aware window sampling, or the shared epoch driver.
-
-Lightning is imported lazily so :mod:`koopman_graph.distributed` remains
-importable without the ``[lightning]`` extra until this submodule is loaded.
+Use it when your project already trains with Lightning.
+:func:`~koopman_graph.distributed.run_ddp_fit_loop` and
+:func:`~koopman_graph.distributed.fit_with_fabric` also offer loss schedules and divide
+windows over processes.
 """
 
 from __future__ import annotations
@@ -15,7 +11,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from torch.optim import Optimizer
@@ -28,10 +24,12 @@ from koopman_graph.data import (
 )
 from koopman_graph.protocols import TrainableKoopmanModel
 from koopman_graph.training import (
+    DEFAULT_ROLLOUT_HORIZON,
     ExtraLosses,
     LossWeights,
     LRSchedulerFactory,
     compute_training_loss,
+    default_loss_weights,
     mean_training_loss_breakdown,
 )
 
@@ -43,7 +41,7 @@ _SNAPSHOT_SEQUENCE_TYPES = (GraphSnapshotSequence, HeteroGraphSnapshotSequence)
 
 
 def _import_lightning() -> Any:
-    """Import the ``lightning`` package with an actionable install hint.
+    """Import ``lightning`` or explain how to install it.
 
     Returns
     -------
@@ -68,23 +66,24 @@ def _import_lightning() -> Any:
 def _as_sequence_batch(
     batch: SnapshotSequence | Sequence[SnapshotSequence],
 ) -> list[SnapshotSequence]:
-    """Normalize a Trainer batch to a list of snapshot sequences.
+    """Convert a batch to a list of snapshot sequences.
 
     Parameters
     ----------
     batch : SnapshotSequence or sequence of SnapshotSequence
-        Collated batch from a DataLoader (single window or list of windows).
-        Accepts homogeneous or multiplex trajectories.
+        One window or a list of windows, as collated by a data loader.
 
     Returns
     -------
     list of SnapshotSequence
-        Batch as a concrete list.
+        The windows.
 
     Raises
     ------
     TypeError
-        If ``batch`` is not a sequence container of snapshot sequences.
+        If ``batch`` contains anything but snapshot sequences.
+    ValueError
+        If ``batch`` is an empty list.
     """
     if isinstance(batch, _SNAPSHOT_SEQUENCE_TYPES):
         return [batch]
@@ -111,22 +110,20 @@ def _as_sequence_batch(
 
 
 def _build_koopman_lightning_module() -> type[Any]:
-    """Construct the LightningModule subclass once Lightning is available.
+    """Create the ``KoopmanLightningModule`` class once Lightning is imported.
 
     Returns
     -------
     type
-        ``KoopmanLightningModule`` class bound to the installed Lightning API.
+        The class.
     """
     lightning = _import_lightning()
 
     class KoopmanLightningModule(lightning.LightningModule):
-        """Thin Lightning façade around a composed GraphKoopman model.
+        """Lightning module around a Koopman model.
 
-        Notes
-        -----
-        Constructor parameters are documented on :meth:`__init__`. Prefer
-        Fabric / native DDP for full loss schedules and rank-aware sampling.
+        The batches of the data loader are snapshot sequences, or lists of them. After
+        training, use ``module.model`` or :meth:`export_format1_checkpoint`.
         """
 
         def __init__(
@@ -139,38 +136,49 @@ def _build_koopman_lightning_module() -> type[Any]:
             optimizer: Callable[..., Optimizer] = torch.optim.Adam,
             lr_scheduler: LRSchedulerFactory | None = None,
             rollout_horizon: int | None = None,
-            rollout_start_indices: Sequence[int] | None = None,
+            rollout_start_indices: Sequence[int] | Literal["tiled"] | None = None,
             **optimizer_kwargs: Any,
         ) -> None:
-            """Store a composed model and static training configuration.
+            """Store the model and the training settings.
 
             Parameters
             ----------
             model : TrainableKoopmanModel
-                Trainable Koopman façade held by composition (not subclassed).
+                Model to train.
             loss_weights : LossWeights or None, optional
-                Static loss weights. Default is reconstruction-only when
-                ``None``.
+                Weights of the loss terms. ``None`` uses
+                :func:`~koopman_graph.training.default_loss_weights`.
             extra_losses : ExtraLosses or None, optional
-                Fit-time Lie / PDE callables.
+                Known equations for the ``lie`` and ``pde`` loss terms.
             lr : float, optional
                 Learning rate. Default is ``1e-3``.
             optimizer : callable, optional
                 Optimizer class. Default is :class:`torch.optim.Adam`.
-            lr_scheduler : LRScheduler factory or None, optional
-                Optional ``optimizer -> scheduler`` factory.
+            lr_scheduler : callable or None, optional
+                Function that builds a learning-rate scheduler from the optimizer.
             rollout_horizon : int or None, optional
-                Autoregressive rollout horizon for the training loss.
-            rollout_start_indices : sequence of int or None, optional
-                Rollout origins (default ``[0]`` inside
-                ``compute_training_loss``).
-            optimizer_kwargs
-                Extra optimizer constructor kwargs.
+                Steps per forecast in the rollout term. ``None`` means at most
+                :data:`~koopman_graph.training.DEFAULT_ROLLOUT_HORIZON` with the default
+                loss, and the full window otherwise.
+            rollout_start_indices : sequence of int, "tiled", or None, optional
+                Snapshots at which these forecasts start. ``None`` covers the window
+                with consecutive forecasts under the default loss, and starts at the
+                first snapshot only otherwise.
+            **optimizer_kwargs
+                More arguments for the optimizer.
             """
             super().__init__()
             self.model = model
+            if (
+                loss_weights is None
+                and rollout_horizon is None
+                and rollout_start_indices is None
+            ):
+                # Same rollout plan as GraphKoopmanModel.fit.
+                rollout_horizon = DEFAULT_ROLLOUT_HORIZON
+                rollout_start_indices = "tiled"
             self.loss_weights = (
-                loss_weights if loss_weights is not None else LossWeights()
+                loss_weights if loss_weights is not None else default_loss_weights()
             )
             self.extra_losses = extra_losses
             self.lr = float(lr)
@@ -184,20 +192,19 @@ def _build_koopman_lightning_module() -> type[Any]:
             self,
             batch: SnapshotSequence | Sequence[SnapshotSequence],
         ) -> tuple[torch.Tensor, int]:
-            """Compute mean training loss over a batch of windows.
+            """Compute the mean loss of a batch.
 
             Parameters
             ----------
             batch : SnapshotSequence or sequence of SnapshotSequence
-                Trainer batch to evaluate (homogeneous or multiplex).
+                One window or a list of windows.
 
             Returns
             -------
             loss : Tensor
-                Mean ``compute_training_loss(...).total`` over the batch.
+                Total training loss, averaged over the windows.
             batch_size : int
-                Number of sequences in the batch (for Lightning logging;
-                avoids ``HeteroData`` batch-size inference).
+                Number of windows, passed to Lightning for logging.
             """
             sequences = _as_sequence_batch(batch)
             breakdowns = [
@@ -218,19 +225,19 @@ def _build_koopman_lightning_module() -> type[Any]:
             batch: SnapshotSequence | Sequence[SnapshotSequence],
             batch_idx: int,
         ) -> torch.Tensor:
-            """Lightning training step on window / trajectory batches.
+            """Compute the training loss of a batch.
 
             Parameters
             ----------
             batch : SnapshotSequence or sequence of SnapshotSequence
-                Collated training batch (homogeneous or multiplex).
+                One window or a list of windows.
             batch_idx : int
-                Batch index (unused).
+                Not used.
 
             Returns
             -------
             Tensor
-                Scalar training loss for automatic optimization.
+                Loss for the optimizer.
             """
             del batch_idx
             loss, batch_size = self._step_loss(batch)
@@ -249,19 +256,19 @@ def _build_koopman_lightning_module() -> type[Any]:
             batch: SnapshotSequence | Sequence[SnapshotSequence],
             batch_idx: int,
         ) -> torch.Tensor:
-            """Lightning validation step on window / trajectory batches.
+            """Compute the validation loss of a batch.
 
             Parameters
             ----------
             batch : SnapshotSequence or sequence of SnapshotSequence
-                Collated validation batch (homogeneous or multiplex).
+                One window or a list of windows.
             batch_idx : int
-                Batch index (unused).
+                Not used.
 
             Returns
             -------
             Tensor
-                Scalar validation loss.
+                Validation loss.
             """
             del batch_idx
             loss, batch_size = self._step_loss(batch)
@@ -276,14 +283,35 @@ def _build_koopman_lightning_module() -> type[Any]:
             return loss
 
         def configure_optimizers(self) -> Optimizer | dict[str, Any]:
-            """Build the optimizer (and optional epoch scheduler).
+            """Create the optimizer and, if requested, the scheduler.
 
             Returns
             -------
             Optimizer or dict
-                Optimizer alone, or Lightning scheduler mapping when a
-                factory is configured.
+                The optimizer, or a dictionary with optimizer and scheduler in the form
+                that Lightning expects.
+
+            Raises
+            ------
+            RuntimeError
+                If the model still lacks parameters that depend on the graph. The
+                optimizer would not train them.
+            TypeError
+                If the scheduler factory does not return a PyTorch scheduler.
             """
+            koopman = getattr(self.model, "koopman", None)
+            adaptive = getattr(self.model, "adaptive_topology", None)
+            if (adaptive is not None and adaptive.source_embedding is None) or (
+                getattr(koopman, "auto_orbits", False)
+                and getattr(koopman, "orbit_partition", None) is None
+            ):
+                msg = (
+                    "Models with learn_topology or koopman_auto_orbits create some "
+                    "parameters for the first graph they see. Call "
+                    "koopman_graph.training.loop.bind_pending_orbit_ties(model, "
+                    "[sequence]) before training, or the optimizer misses them."
+                )
+                raise RuntimeError(msg)
             optim = self._optimizer_cls(
                 self.model.parameters(),
                 lr=self.lr,
@@ -304,40 +332,39 @@ def _build_koopman_lightning_module() -> type[Any]:
             }
 
         def export_format1_checkpoint(self, path: str | Path) -> None:
-            """Write a format-1 KoopmanGraph checkpoint from the composed model.
+            """Save the model as a KoopmanGraph checkpoint.
 
             Parameters
             ----------
             path : str or Path
-                Destination ``.pt`` path. Uses the unwrapped composed
-                :class:`~koopman_graph.model.GraphKoopmanModel` (no Lightning
-                ``module.`` prefix).
+                File to write. Load it with
+                :meth:`~koopman_graph.model.GraphKoopmanModel.load`.
             """
             from koopman_graph.serialization import save_checkpoint
 
-            # Keep format-1 .pt export as a single pickle file for Trainer hooks.
+            # A single .pt file is easier to handle in Trainer hooks than a directory.
             save_checkpoint(self.model, path, format="legacy_pt")
 
     return KoopmanLightningModule
 
 
 def __getattr__(name: str) -> Any:
-    """Lazy-build ``KoopmanLightningModule`` when Lightning is first needed.
+    """Create ``KoopmanLightningModule`` on first use.
 
     Parameters
     ----------
     name : str
-        Attribute name requested on this module.
+        Name requested from this module.
 
     Returns
     -------
     object
-        Lazily constructed ``KoopmanLightningModule`` class.
+        The class.
 
     Raises
     ------
     AttributeError
-        If ``name`` is not ``KoopmanLightningModule``.
+        If ``name`` is another name.
     """
     global _MODULE_CLS
     if name == "KoopmanLightningModule":
@@ -349,11 +376,11 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    """Return module attributes including the lazy Lightning class.
+    """Return the names in this module.
 
     Returns
     -------
     list of str
-        Sorted attribute names, including lazy ``__all__`` exports.
+        Sorted names, including ``KoopmanLightningModule``.
     """
     return sorted({*globals().keys(), *__all__})

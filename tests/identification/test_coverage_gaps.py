@@ -35,8 +35,8 @@ from koopman_graph.identification import (
 )
 from koopman_graph.identification.solvers import (
     _fit_ridge_row_operator,
+    _fit_stable_row_operator,
     _fit_tls_row_operator,
-    _scale_spectral_radius,
 )
 from koopman_graph.identification.sparse_factors import (
     _group_masks,
@@ -383,14 +383,14 @@ def test_identify_operator_rejects_flat_empty_and_underdetermined() -> None:
 def test_identify_operator_tls_and_ridge_internal_shape_guards() -> None:
     """TLS empty snapshots and mismatched private helper inputs raise."""
     empty_pairs = torch.zeros(0, 2, dtype=torch.float64)
-    with pytest.raises(ValueError, match="TLS truncation rank must be >= 1"):
+    with pytest.raises(ValueError, match="truncation rank must be >= 1"):
         _fit_tls_row_operator(empty_pairs, empty_pairs)
     left = torch.ones(4, 2)
     with pytest.raises(ValueError, match="ridge left/right must share shape"):
         _fit_ridge_row_operator(left, torch.ones(3, 2), ridge=0.0)
-    with pytest.raises(ValueError, match="TLS left/right must share shape"):
+    with pytest.raises(ValueError, match="left and right must share shape"):
         _fit_tls_row_operator(left, torch.ones(3, 2))
-    with pytest.raises(ValueError, match="TLS left/right must be 2-D"):
+    with pytest.raises(ValueError, match="left/right must be 2-D"):
         _fit_tls_row_operator(torch.ones(2, 2, 2), torch.ones(2, 2, 2))
 
 
@@ -410,7 +410,7 @@ def test_identify_operator_tls_wraps_rank_deficient_pinv() -> None:
 
 
 def test_constrained_ls_leaves_contractive_maps_and_rejects_nonfinite() -> None:
-    """Unit-disk projection is a no-op when ``ρ≤1`` and refuses NaN radii."""
+    """The constraint is inactive when ``ρ≤1``; non-finite fits are refused."""
     true_k = torch.diag(torch.tensor([0.5, 0.2], dtype=torch.float64))
     pairs = _linear_pairs(true_k)
     snapshot = identify_operator(
@@ -419,11 +419,15 @@ def test_constrained_ls_leaves_contractive_maps_and_rejects_nonfinite() -> None:
     assert snapshot.matrix is not None
     rho = float(torch.linalg.eigvals(snapshot.matrix).abs().max().real)
     assert rho == pytest.approx(0.5, rel=1e-6, abs=1e-8)
-    with pytest.raises(ValueError, match="spectral radius is non-finite"):
-        _scale_spectral_radius(
-            torch.tensor([[float("nan")]], dtype=torch.float64),
-            1.0,
-        )
+    nan_fit = torch.full((2, 2), float("nan"), dtype=torch.float64)
+    with (
+        patch(
+            "koopman_graph.identification.solvers._fit_ridge_row_operator",
+            return_value=nan_fit,
+        ),
+        pytest.raises(ValueError, match="unconstrained fit is non-finite"),
+    ):
+        _fit_stable_row_operator(pairs.z_t, pairs.z_next, 0.0)
 
 
 def test_identify_operator_rejects_unknown_solver_via_mutated_config() -> None:
@@ -525,13 +529,13 @@ def test_build_identification_report_rejects_nonfinite_resdmd_residual() -> None
     true_k = torch.diag(torch.tensor([0.5, 0.25], dtype=torch.float64))
     pairs = _linear_pairs(true_k, n_samples=10)
     snapshot = identify_operator(pairs, IdentificationConfig(solver="ridge", ridge=0.0))
-    fake = SimpleNamespace(residuals=torch.tensor([float("nan")]))
+    fake = SimpleNamespace(residuals=torch.tensor([float("nan")]), vacuous=False)
     with (
         patch.object(_RESDMD_MODULE, "resdmd", return_value=fake),
         pytest.raises(ValueError, match="residual_max must be a finite"),
     ):
         build_identification_report(pairs, snapshot, gate_resdmd=True)
-    fake_neg = SimpleNamespace(residuals=torch.tensor([-0.1]))
+    fake_neg = SimpleNamespace(residuals=torch.tensor([-0.1]), vacuous=False)
     with (
         patch.object(_RESDMD_MODULE, "resdmd", return_value=fake_neg),
         pytest.raises(ValueError, match="residual_max must be a finite"),

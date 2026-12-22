@@ -6,13 +6,10 @@ import importlib
 
 import pytest
 import torch
-from tests.helpers import REPO_ROOT
 from torch_geometric.data import Data
 
 from koopman_graph import distributed as distributed_pkg
 from koopman_graph.data import GraphSnapshotSequence, build_window_index_list
-
-_MODULE_PATH = REPO_ROOT / "src" / "koopman_graph" / "distributed" / "dask_prep.py"
 
 
 def _tiny_sequence(*, timesteps: int = 5) -> GraphSnapshotSequence:
@@ -154,12 +151,3 @@ def test_window_origins_for_sequence_covers_valid_starts() -> None:
         (2, 1),
         (2, 2),
     ]
-
-
-def test_dask_prep_honesty_docs() -> None:
-    """Module docs state sole Dask API and not a training loop."""
-    source = _MODULE_PATH.read_text(encoding="utf-8").lower()
-    assert "sole" in source
-    assert "training loop" in source
-    assert "not" in source
-    assert "run_fit_loop" in source or "fit" in source

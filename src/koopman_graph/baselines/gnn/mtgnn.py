@@ -1,22 +1,16 @@
-"""MTGNN-style learned-graph dilated temporal forecaster baseline.
+"""MTGNN: temporal convolution with a learned directed graph.
 
-Teaching-scale port of Wu et al., KDD 2020 ("Connecting the Dots: Multivariate
-Time Series Forecasting with Graph Neural Networks"): asymmetric graph learning
-from node embeddings plus dilated temporal convolution. Not a drop-in
-replacement for LibCity / the authors' training scripts.
+Compact version of Wu et al., KDD 2020 ("Connecting the Dots: Multivariate Time Series
+Forecasting with Graph Neural Networks").
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 import torch
 from torch import Tensor, nn
-from torch_geometric.data import Data
 
 from koopman_graph.baselines.gnn.base import GNNForecasterBaseline
 from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
-from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
 
 
 def _learned_adjacency(source: Tensor, target: Tensor) -> Tensor:
@@ -80,22 +74,17 @@ class _DilatedTemporalConv(nn.Module):
             Output with shape ``(batch, channels, num_nodes, time)``.
         """
         x = nn.functional.pad(x, (self.dilation, 0))
-        """One teaching MTGNN block: dilated TCN then learned-graph spatial mix.
-
-Notes
------
-See class definition.
-        """
         filter_gate, gate = self.conv(x).chunk(2, dim=1)
         return torch.tanh(filter_gate) * torch.sigmoid(gate)
 
 
 class _MTGNNLayer(nn.Module):
-    """One teaching MTGNN block: dilated TCN then learned-graph spatial mix.
+    """One block: dilated temporal convolution, then mixing on the learned graph.
 
     Notes
     -----
-    See class definition."""
+    See class definition.
+    """
 
     def __init__(self, channels: int, dilation: int) -> None:
         """Initialize temporal and spatial projections.
@@ -136,16 +125,13 @@ class _MTGNNLayer(nn.Module):
 
 
 class MTGNNBaseline(GNNForecasterBaseline):
-    """Lightweight MTGNN-style forecaster (Wu et al., KDD 2020).
+    """MTGNN forecaster with a learned directed graph (Wu et al., KDD 2020).
 
-    Combines asymmetric graph learning from dual node embeddings with a short
-    stack of dilated temporal convolutions and single-hop spatial mixing. Sized
-    for in-repo teaching comparisons with
-    :class:`~koopman_graph.model.GraphKoopmanModel` — not a substitute for the
-    authors' / LibCity training stacks.
+    A compact version: a directed adjacency from two sets of node embeddings, a short
+    stack of dilated temporal convolutions, and one-hop mixing. The model is tied to the
+    nodes it was trained on.
 
-    Fitted ``edge_index`` is accepted for contract parity with other GNN
-    baselines but spatial mixing uses the learned adjacency.
+    ``edge_index`` is accepted but not used.
 
     :meth:`spectrum` raises :class:`RuntimeError` (no linear Koopman operator).
 
@@ -166,7 +152,7 @@ class MTGNNBaseline(GNNForecasterBaseline):
         time_step: float = 1.0,
         num_nodes: int | None = None,
     ) -> None:
-        """Initialize the MTGNN teaching baseline.
+        """Create the network.
 
         Parameters
         ----------
@@ -187,6 +173,11 @@ class MTGNNBaseline(GNNForecasterBaseline):
         num_nodes : int or None, optional
             Optional node count to preallocate embeddings; otherwise allocated
             on the first :meth:`fit` / :meth:`predict_next` call.
+
+        Raises
+        ------
+        ValueError
+            If ``embed_dim`` or ``num_layers`` is below 1.
         """
         super().__init__(
             in_channels,
@@ -255,13 +246,12 @@ class MTGNNBaseline(GNNForecasterBaseline):
         )
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the MTGNN teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Lookback, claimed evaluation horizon, split ratios, and deviations
-            versus Wu et al. / LibCity-style MTGNN scripts.
+            Lookback, horizon, split, metric, and differences from Wu et al.
         """
         return self._teaching_protocol(
             name="mtgnn",
@@ -276,44 +266,15 @@ class MTGNNBaseline(GNNForecasterBaseline):
             ),
         )
 
-    def fit(
-        self,
-        sequence: GraphSnapshotSequence | Sequence[Data],
-        *,
-        epochs: int = 40,
-        lr: float = 1e-3,
-        batch_size: int | None = None,
-        device: torch.device | str | None = None,
-    ) -> MTGNNBaseline:
-        """Fit after allocating graph-learning embeddings for the graph size.
+    def _allocate_nodes(self, num_nodes: int) -> None:
+        """Allocate node embeddings for the training graph.
 
         Parameters
         ----------
-        sequence : GraphSnapshotSequence or sequence of Data
-            Training snapshots with fixed topology.
-        epochs : int, optional
-            Number of Adam epochs. Default is ``40``.
-        lr : float, optional
-            Adam learning rate. Default is ``1e-3``.
-        batch_size : int or None, optional
-            Mini-batch size over sliding windows.
-        device : torch.device, str, or None, optional
-            Training device.
-
-        Returns
-        -------
-        MTGNNBaseline
-            ``self`` for sklearn-style chaining.
+        num_nodes : int
+            Node count of the training graph.
         """
-        resolved = resolve_sequence(sequence)
-        self.set_num_nodes(resolved.num_nodes)
-        return super().fit(
-            resolved,
-            epochs=epochs,
-            lr=lr,
-            batch_size=batch_size,
-            device=device,
-        )
+        self.set_num_nodes(num_nodes)
 
     def predict_next(
         self,
@@ -321,7 +282,7 @@ class MTGNNBaseline(GNNForecasterBaseline):
         edge_index: Tensor,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Predict the next frame with dilated TCN and learned-graph mixing.
+        """Predict the next frame from a history window.
 
         Parameters
         ----------
@@ -329,17 +290,22 @@ class MTGNNBaseline(GNNForecasterBaseline):
             History with shape ``(history_len, num_nodes, in_channels)`` or
             ``(batch, history_len, num_nodes, in_channels)``.
         edge_index : Tensor
-            Accepted for API parity; unused (learned adjacency from embeddings).
+            Not used; the adjacency is learned.
         edge_weight : Tensor or None, optional
-            Accepted for API parity; unused.
+            Not used.
 
         Returns
         -------
         Tensor
             Next-step features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)`` when ``history`` is batched.
+
+        Raises
+        ------
+        ValueError
+            If ``history`` is not three- or four-dimensional.
         """
-        del edge_index, edge_weight  # learned graph; contract parity only
+        del edge_index, edge_weight  # the graph is learned
         squeeze = history.dim() == 3
         if squeeze:
             history = history.unsqueeze(0)

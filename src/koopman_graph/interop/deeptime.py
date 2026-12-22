@@ -1,12 +1,7 @@
-"""Lazy ``[msm]`` deeptime trajectory-feature conversion helpers.
+"""Convert trajectories to and from deeptime (``msm`` extra).
 
-Importing this module does **not** import deeptime. Call
-:func:`require_deeptime` (or the conversion helpers below) at use sites so
-core ``import koopman_graph`` stays free of the optional extra.
-
-These helpers are a **diagnostic / teaching** bridge for MSM-adjacent
-oracles (implied timescales, rank-order checks). They are not a PyEMMA
-replacement and do not fit MSMs.
+Use this to compare implied timescales with a Markov state model fitted in deeptime.
+deeptime is imported when a function needs it.
 """
 
 from __future__ import annotations
@@ -23,7 +18,7 @@ _DEEPTIME_INSTALL_HINT = (
 
 
 def require_deeptime() -> ModuleType:
-    """Import ``deeptime`` or raise a guided ``ImportError``.
+    """Import ``deeptime``, or explain how to install it.
 
     Returns
     -------
@@ -47,7 +42,7 @@ def trajectory_features_to_deeptime(
     *,
     lag: int = 1,
 ) -> Any:
-    """Wrap ``(T, F)`` trajectory features as a deeptime ``TrajectoryDataset``.
+    """Convert a ``(T, F)`` feature matrix to a deeptime ``TrajectoryDataset``.
 
     Parameters
     ----------
@@ -55,8 +50,7 @@ def trajectory_features_to_deeptime(
         Feature matrix with shape ``(num_timesteps, num_features)``. Torch
         tensors are detached and moved to CPU before conversion.
     lag : int, optional
-        Positive lag in **frames** (integer steps) forwarded to
-        :class:`deeptime.util.data.TrajectoryDataset`. Default is ``1``.
+        Lag in frames. Default is ``1``.
 
     Returns
     -------
@@ -85,11 +79,11 @@ def trajectory_features_to_deeptime(
 
 
 def trajectory_features_from_deeptime(dataset: Any) -> Any:
-    """Extract a ``(T, F)`` NumPy feature matrix from a deeptime trajectory.
+    """Convert a deeptime trajectory to a ``(T, F)`` NumPy array.
 
     Parameters
     ----------
-    dataset : TrajectoryDataset or TrajectoriesDataset or array-like
+    dataset : deeptime.util.data.TrajectoryDataset or array-like
         A :class:`deeptime.util.data.TrajectoryDataset` (preferred), a
         single-trajectory :class:`~deeptime.util.data.TrajectoriesDataset`,
         or an array-like already shaped ``(T, F)``.
@@ -131,16 +125,21 @@ def trajectory_features_from_deeptime(dataset: Any) -> Any:
 
 
 def _as_feature_ndarray(features: Tensor | Any) -> Any:
-    """Normalize features to a contiguous 2-D floating NumPy array.
+    """Convert features to a contiguous 2-D floating-point NumPy array.
 
     Parameters
     ----------
-    features
-        See signature.
+    features : Tensor or array-like
+        Feature matrix.
 
     Returns
     -------
-        See signature.
+        Array with shape ``(num_timesteps, num_features)``.
+
+    Raises
+    ------
+    ValueError
+        If ``features`` is not two-dimensional or is empty.
     """
     import numpy as np
 

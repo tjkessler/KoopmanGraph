@@ -22,6 +22,9 @@ _LOSS_TERM_KEYS: tuple[str, ...] = (
     "sparsity",
     "worst_case",
     "vamp2",
+    "topology",
+    "presence",
+    "autoencoding",
 )
 
 CSV_FIT_FIELDNAMES: tuple[str, ...] = (
@@ -56,7 +59,7 @@ def _breakdown_row(
 
 
 class CsvFitLogger:
-    """Write per-epoch train/val loss terms to a CSV file.
+    """Write every loss term of every epoch to a CSV file.
 
     Implements :class:`~koopman_graph.training.FitCallback`. Opens the file on
     ``on_fit_start``, appends one row per ``on_epoch_end``, and closes on
@@ -67,9 +70,9 @@ class CsvFitLogger:
     path : str or Path
         Destination CSV path. Parent directories are created when missing.
     overwrite : bool, optional
-        When ``True`` (default), truncate an existing file. When ``False``,
-        append without rewriting the header (caller must ensure the file
-        already has a compatible header).
+        When ``True`` (default), replace an existing file. When ``False``, append to it.
+        The header is then written only if the file is new or empty, so an existing file
+        must have the same columns.
 
     Notes
     -----
@@ -85,7 +88,7 @@ class CsvFitLogger:
         path : str or Path
             Destination CSV path.
         overwrite : bool, optional
-            Truncate on start when ``True`` (default).
+            Replace an existing file when ``True`` (default), append when ``False``.
         """
         self.path = Path(path)
         self.overwrite = overwrite
@@ -101,9 +104,21 @@ class CsvFitLogger:
             Unused model reference (observe-only).
         fit_kwargs : Mapping[str, Any]
             Unused fit keyword arguments.
+
+        Raises
+        ------
+        ValueError
+            If ``overwrite=False`` and the file has other columns, for example because
+            an older version wrote it.
         """
         del model, fit_kwargs
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.overwrite and self.path.is_file() and self.path.stat().st_size:
+            with self.path.open(newline="", encoding="utf-8") as existing:
+                header = next(csv.reader(existing), [])
+            if header != list(CSV_FIT_FIELDNAMES):
+                msg = f"{self.path} has other columns; use a new file or overwrite=True"
+                raise ValueError(msg)
         mode = "w" if self.overwrite else "a"
         self._file = self.path.open(mode, newline="", encoding="utf-8")
         self._writer = csv.DictWriter(
@@ -135,6 +150,11 @@ class CsvFitLogger:
             Mean validation loss terms when validation is enabled.
         history_so_far : FitHistory or None
             Unused partial history.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`on_fit_start` has not been called yet.
         """
         del history_so_far
         if self._writer is None or self._file is None:

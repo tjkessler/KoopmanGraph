@@ -9,8 +9,6 @@ below the floor do not round-trip: ``inverse(forward(c)) == max(c, floor)``.
 :func:`element_balance_violation` measures how far predicted
 concentrations drift from the element totals of a reference state, the
 conservation check a learned operator should pass on a closed system.
-
-Pure PyTorch; importing this module does not import scipy or cantera.
 """
 
 from __future__ import annotations
@@ -35,7 +33,7 @@ _TRANSFORM_KIND = "log_concentration"
 
 @dataclass(frozen=True)
 class LogConcentrationTransform:
-    """Elementwise ``z = log(max(c, floor))`` with exact inverse ``c = exp(z)``.
+    """Take the logarithm of concentrations, with a floor for small values.
 
     Attributes
     ----------
@@ -75,6 +73,8 @@ class LogConcentrationTransform:
 
         Raises
         ------
+        TypeError
+            If the input is not a floating tensor.
         ValueError
             If ``floor`` is below the smallest normal number of the input
             dtype (e.g. the default ``1e-12`` in ``float16``).
@@ -93,7 +93,13 @@ class LogConcentrationTransform:
         Returns
         -------
         Tensor
-            ``exp(z)`` with the input's shape and dtype (always positive).
+            ``exp(z)`` with the input's shape and dtype. Never negative, and zero only
+            where the dtype cannot hold the value.
+
+        Raises
+        ------
+        TypeError
+            If the input is not a floating tensor.
         """
         z = _floating_tensor(log_concentrations, "log_concentrations")
         return torch.exp(z)
@@ -125,12 +131,19 @@ class LogConcentrationTransform:
 
         Parameters
         ----------
-        concentrations
-            See signature.
+        concentrations : Tensor
+            Concentrations to check.
 
         Returns
         -------
-            See signature."""
+        Tensor
+            The checked concentrations.
+
+        Raises
+        ------
+        ValueError
+            If ``floor`` is too small for the data type of ``concentrations``.
+        """
         c = _floating_tensor(concentrations, "concentrations")
         if self.floor < torch.finfo(c.dtype).tiny:
             msg = (
@@ -184,7 +197,7 @@ def element_balance_violation(
     reference: Tensor,
     composition: ReactionSystem | Tensor,
 ) -> Tensor:
-    """Return the signed element-total drift ``E (c - c_ref)``.
+    """Return how far concentrations drift from the element totals of a reference.
 
     Parameters
     ----------
@@ -201,9 +214,9 @@ def element_balance_violation(
     Returns
     -------
     Tensor
-        Violation with shape ``(..., num_elements)``. Zero for an exact
-        closed-system trajectory; take ``.abs().amax(-1)`` for a scalar per
-        state.
+        Element totals of ``concentrations`` minus those of ``reference``, with shape
+        ``(..., num_elements)``. Zero for an exact closed-system trajectory; take
+        ``.abs().amax(-1)`` for a scalar per state.
 
     Raises
     ------

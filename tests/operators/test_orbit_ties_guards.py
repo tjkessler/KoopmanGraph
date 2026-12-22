@@ -193,7 +193,7 @@ def test_orbit_ties_isotypic_bind_mismatch_and_symmetry_config() -> None:
         ),
         pytest.raises(ValueError, match="does not match the current topology"),
     ):
-        op.ensure_orbit_binding(2, edge_index=edge)
+        op.ensure_orbit_binding(2, edge_index=edge.flip(0))
 
     # Hyperedge 2-section path when only hyperedge_index is supplied.
     pending = GraphKoopmanOperator(2, init_mode="identity", auto_orbits=True)

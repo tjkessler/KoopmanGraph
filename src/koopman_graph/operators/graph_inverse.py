@@ -1,15 +1,7 @@
-"""Block-diagonal approximate inverse helpers for networked operators.
+"""Approximate inverse steps for ``sparsity="block_diagonal"``.
 
-Used by :class:`~koopman_graph.operators.GraphKoopmanOperator` and
-:class:`~koopman_graph.operators.HypergraphKoopmanOperator` when
-``sparsity="block_diagonal"``. Forward advance stays the sparse (or
-hyperedge) message-passing matvec; this module only approximates
-``inverse_advance`` with per-node ``d×d`` solves (one Jacobi step). Exact
-whole-network inversion remains the ``sparsity="dense"`` path.
-
-:class:`~koopman_graph.operators.HeteroGraphKoopmanOperator` reuses
-:func:`apply_self_inverse` for its self-dominated block-diagonal path
-(relation terms ignored; not a Jacobi subtract over relations).
+One small system is solved per node instead of one large system for the network. For the
+exact inverse use ``sparsity="dense"``.
 """
 
 from __future__ import annotations
@@ -26,19 +18,18 @@ from koopman_graph.operators.graph_types import GraphAdjacency
 
 
 def _invert_square(matrix: Tensor) -> Tensor:
-    """Invert a square matrix, falling back to a pseudoinverse if singular.
+    """Invert a matrix, or return the pseudo-inverse if it is singular.
 
     Parameters
     ----------
-
     matrix : Tensor
-        See the function signature / summary for ``matrix``.
+        Square matrix.
 
     Returns
     -------
-
     Tensor
-        See summary line."""
+        Inverse with the shape of ``matrix``.
+    """
     try:
         return torch.linalg.inv(matrix)
     except RuntimeError:
@@ -51,30 +42,27 @@ def apply_self_inverse(
     k_self: Tensor | None = None,
     k_self_blocks: Tensor | None = None,
 ) -> Tensor:
-    """Apply per-node self-term inverses to row-stacked latents.
-
-    Solves ``Z @ K.T = R`` for each node (shared ``K`` or per-node blocks).
+    """Solve ``Z @ K.T = R`` for ``Z``, node by node.
 
     Parameters
     ----------
     rhs : Tensor
-        Right-hand side with shape ``(num_nodes, latent_dim)``.
+        Right-hand side ``R`` with shape ``(num_nodes, latent_dim)``.
     k_self : Tensor or None, optional
-        Shared self matrix with shape ``(latent_dim, latent_dim)``.
+        Matrix ``K`` shared by all nodes, with shape ``(latent_dim, latent_dim)``.
     k_self_blocks : Tensor or None, optional
-        Per-node self matrices with shape
-        ``(num_nodes, latent_dim, latent_dim)``.
+        One matrix per node, with shape ``(num_nodes, latent_dim, latent_dim)``.
 
     Returns
     -------
     Tensor
-        Recovered latents with the same shape as ``rhs``.
+        Solution ``Z`` with the shape of ``rhs``.
 
     Raises
     ------
     ValueError
-        If neither or both of ``k_self`` / ``k_self_blocks`` are provided, or
-        shapes are inconsistent.
+        If both or neither of ``k_self`` and ``k_self_blocks`` are given, or a shape is
+        wrong.
     """
     if (k_self is None) == (k_self_blocks is None):
         msg = "provide exactly one of k_self or k_self_blocks"
@@ -101,7 +89,7 @@ def apply_self_inverse(
             f"got {tuple(k_self_blocks.shape)}"
         )
         raise ValueError(msg)
-    # K_i @ z_i.T = r_i.T  ⇒  batched solve on column right-hand sides.
+    # K_i z_i = r_i, solved for all nodes at once.
     try:
         return torch.linalg.solve(k_self_blocks, rhs.unsqueeze(-1)).squeeze(-1)
     except RuntimeError:
@@ -111,6 +99,26 @@ def apply_self_inverse(
                 for index in range(num_nodes)
             ]
         )
+
+
+def _apply_factor(mixed: Tensor, factor: Tensor) -> Tensor:
+    """Multiply node states by one matrix, or by one matrix per node.
+
+    Parameters
+    ----------
+    mixed : Tensor
+        Node states with shape ``(N, d)``.
+    factor : Tensor
+        Matrix with shape ``(d, d)``, or matrices with shape ``(N, d, d)``.
+
+    Returns
+    -------
+    Tensor
+        Node states with shape ``(N, d)``.
+    """
+    if factor.ndim == 2:
+        return mixed @ factor.T
+    return torch.einsum("nab,nb->na", factor, mixed)
 
 
 def block_diagonal_graph_inverse_advance(
@@ -124,52 +132,42 @@ def block_diagonal_graph_inverse_advance(
     adjacency: GraphAdjacency = "symmetric",
     k_bwd: Tensor | None = None,
 ) -> Tensor:
-    """Approximate networked inverse via one Jacobi / block-diagonal step.
+    """Recover the previous state of a graph operator approximately.
 
-    Forward advance (plus control, already removed into ``z_adjusted``) is
-    mode-dependent:
-
-    * ``symmetric``: ``Z_next = Z K_self.T + (Â_sym Z) K_nbr.T``
-    * ``random_walk``: ``Z_next = Z K_self.T + (Â_f Z) K_nbr.T``
-    * ``dual_random_walk``:
-      ``Z_next = Z K_self.T + (Â_f Z) K_nbr.T + (Â_b Z) K_bwd.T``
-
-    This helper subtracts the neighbor contribution(s) evaluated at
-    ``Z_adj`` and solves the self-term (shared or per-node blocks). The step
-    is **exact** when neighbor factors are zero or the graph has no edges,
-    and otherwise an approximation of the dense ``N·d`` inverse for **all**
-    adjacency modes.
+    Subtracts the neighbor coupling evaluated at the later state, then inverts the self
+    matrix of each node. This is one step of Jacobi iteration. It is exact when the
+    graph has no edges or the neighbor matrices are zero, and accurate when they are
+    small.
 
     Parameters
     ----------
     z_adjusted : Tensor
-        Control-adjusted latents at ``t+1`` with shape
+        Latent states after the forward step, minus the control term, with shape
         ``(num_nodes, latent_dim)``.
     k_self : Tensor
-        Shared self factor (ignored when ``k_self_blocks`` is provided).
+        Self matrix shared by all nodes. Ignored when ``k_self_blocks`` is given.
     k_nbr : Tensor
-        Forward / sole neighbor factor with shape ``(latent_dim, latent_dim)``.
+        Neighbor matrix with shape ``(latent_dim, latent_dim)``, or one per node.
     edge_index : Tensor
-        Graph topology ``(2, num_edges)``.
+        Edge index with shape ``(2, num_edges)``.
     edge_weight : Tensor or None, optional
-        Optional edge weights.
+        Edge weights with shape ``(num_edges,)``.
     k_self_blocks : Tensor or None, optional
-        Optional per-node bilinear self blocks
-        ``(num_nodes, latent_dim, latent_dim)``.
+        One self matrix per node, with shape ``(num_nodes, latent_dim, latent_dim)``.
     adjacency : {"symmetric", "random_walk", "dual_random_walk"}, optional
-        Neighbor-coupling normalization matching the forward operator.
+        How the adjacency is normalized. Must match the forward step.
     k_bwd : Tensor or None, optional
-        Backward neighbor factor when ``adjacency="dual_random_walk"``.
+        Backward neighbor matrix, required for ``"dual_random_walk"``.
 
     Returns
     -------
     Tensor
-        Approximate latents at ``t`` with the same shape as ``z_adjusted``.
+        Approximate previous latent states with the shape of ``z_adjusted``.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is invalid or ``k_bwd`` is missing for dual mode.
+        If ``adjacency`` is unknown or ``k_bwd`` is missing.
     """
     if adjacency == "symmetric":
         neighbor = symmetric_normalized_adjacency_matvec(
@@ -178,7 +176,7 @@ def block_diagonal_graph_inverse_advance(
             edge_weight=edge_weight,
             num_nodes=z_adjusted.shape[0],
         )
-        rhs = z_adjusted - neighbor @ k_nbr.T
+        rhs = z_adjusted - _apply_factor(neighbor, k_nbr)
     elif adjacency == "random_walk":
         neighbor = random_walk_normalized_adjacency_matvec(
             edge_index,
@@ -187,7 +185,7 @@ def block_diagonal_graph_inverse_advance(
             num_nodes=z_adjusted.shape[0],
             direction="forward",
         )
-        rhs = z_adjusted - neighbor @ k_nbr.T
+        rhs = z_adjusted - _apply_factor(neighbor, k_nbr)
     elif adjacency == "dual_random_walk":
         if k_bwd is None:
             msg = "k_bwd is required when adjacency='dual_random_walk'"
@@ -206,7 +204,7 @@ def block_diagonal_graph_inverse_advance(
             num_nodes=z_adjusted.shape[0],
             direction="backward",
         )
-        rhs = z_adjusted - neighbor_fwd @ k_nbr.T - neighbor_bwd @ k_bwd.T
+        rhs = z_adjusted - _apply_factor(neighbor_fwd, k_nbr) - neighbor_bwd @ k_bwd.T
     else:
         msg = (
             "adjacency must be 'symmetric', 'random_walk', or "
@@ -228,39 +226,32 @@ def block_diagonal_hypergraph_inverse_advance(
     hyperedge_weight: Tensor | None = None,
     k_self_blocks: Tensor | None = None,
 ) -> Tensor:
-    """Approximate hypergraph inverse via one Jacobi / block-diagonal step.
+    """Recover the previous state of a hypergraph operator approximately.
 
-    Forward advance is ``Z_next = Z K_self.T + (Ĥ Z) K_hedge.T`` (plus control,
-    already removed into ``z_adjusted``). This helper forms::
-
-        R = Z_adj - (Ĥ Z_adj) K_hedge.T
-        Z = R K_self^{-T}
-
-    (or per-node ``K_self`` blocks when ``k_self_blocks`` is set). The step is
-    **exact** when ``K_hedge = 0`` or there are no hyperedges, and otherwise an
-    approximation of the dense ``N·d`` inverse.
+    Same method as :func:`block_diagonal_graph_inverse_advance`, with the hyperedge
+    coupling in place of the neighbor coupling. It is exact when there are no hyperedges
+    or ``k_hedge`` is zero.
 
     Parameters
     ----------
     z_adjusted : Tensor
-        Control-adjusted latents at ``t+1`` with shape
+        Latent states after the forward step, minus the control term, with shape
         ``(num_nodes, latent_dim)``.
     k_self : Tensor
-        Shared self factor (ignored when ``k_self_blocks`` is provided).
+        Self matrix shared by all nodes. Ignored when ``k_self_blocks`` is given.
     k_hedge : Tensor
-        Hyperedge coupling factor with shape ``(latent_dim, latent_dim)``.
+        Hyperedge matrix with shape ``(latent_dim, latent_dim)``, or one per node.
     hyperedge_index : Tensor
-        Bipartite incidence ``(2, nnz)``.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights.
+        Hyperedge weights.
     k_self_blocks : Tensor or None, optional
-        Optional per-node bilinear / orbit-tied self blocks
-        ``(num_nodes, latent_dim, latent_dim)``.
+        One self matrix per node, with shape ``(num_nodes, latent_dim, latent_dim)``.
 
     Returns
     -------
     Tensor
-        Approximate latents at ``t`` with the same shape as ``z_adjusted``.
+        Approximate previous latent states with the shape of ``z_adjusted``.
     """
     coupled = hyperedge_normalized_adjacency_matvec(
         hyperedge_index,
@@ -268,7 +259,7 @@ def block_diagonal_hypergraph_inverse_advance(
         hyperedge_weight=hyperedge_weight,
         num_nodes=z_adjusted.shape[0],
     )
-    rhs = z_adjusted - coupled @ k_hedge.T
+    rhs = z_adjusted - _apply_factor(coupled, k_hedge)
     if k_self_blocks is None:
         return apply_self_inverse(rhs, k_self=k_self)
     return apply_self_inverse(rhs, k_self_blocks=k_self_blocks)

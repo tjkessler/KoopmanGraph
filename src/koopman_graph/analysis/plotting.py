@@ -1,8 +1,7 @@
-"""Discrete Koopman spectrum plotting helpers.
+"""Plots of Koopman spectra and dispersion relations.
 
-Matplotlib is an optional dependency (available via the ``[dev]`` extra).
-Importing this module succeeds without it; :func:`plot_spectrum` raises a
-helpful ``ImportError`` at call time when Matplotlib is missing.
+Plotting needs Matplotlib (``pip install matplotlib``). Without it the functions raise
+``ImportError`` when called.
 """
 
 from __future__ import annotations
@@ -33,7 +32,7 @@ _DEFAULT_DATA_PAD = 0.05
 
 
 def _require_pyplot():  # noqa: ANN202 — returns pyplot module
-    """Import Matplotlib pyplot or raise install guidance.
+    """Import ``matplotlib.pyplot`` or explain how to install it.
 
     Returns
     -------
@@ -55,12 +54,12 @@ def _require_pyplot():  # noqa: ANN202 — returns pyplot module
 def _as_complex_eigenvalues(
     spectrum: KoopmanSpectrum | Tensor | np.ndarray | Sequence[complex],
 ) -> np.ndarray:
-    """Normalize spectrum inputs to a 1-D complex NumPy array.
+    """Convert a spectrum or array of eigenvalues to a 1-D complex array.
 
     Parameters
     ----------
     spectrum : KoopmanSpectrum or complex array-like
-        Discrete-time eigenvalues or a packaged spectrum.
+        Spectrum object or eigenvalues.
 
     Returns
     -------
@@ -79,7 +78,7 @@ def _as_complex_eigenvalues(
 
 
 def _unit_disk_limits(*, pad: float) -> tuple[float, float, float, float]:
-    """Return ``(xmin, xmax, ymin, ymax)`` for the padded unit disk.
+    """Return axis limits that frame the unit disk.
 
     Parameters
     ----------
@@ -101,22 +100,20 @@ def _data_limits(
     *,
     pad: float,
 ) -> tuple[float, float, float, float]:
-    """Return padded equal-aspect limits framing the eigenvalue cloud.
+    """Return equal-aspect axis limits that frame the eigenvalues.
 
     Parameters
     ----------
     real, imag : ndarray
         Real and imaginary parts of the eigenvalues.
     pad : float
-        Extra margin as a fraction of the equal-aspect half-span
-        (``half_span → half_span * (1 + pad)``).
+        Margin as a fraction of half the larger extent.
 
     Returns
     -------
     tuple of float
-        Axis limits ``(xmin, xmax, ymin, ymax)``. Empty inputs fall back to
-        the default unit-disk frame. Degenerate (identical) points use a small
-        absolute floor so markers remain visible.
+        Axis limits ``(xmin, xmax, ymin, ymax)``. Empty inputs use the unit-disk frame,
+        and identical points get a small minimum extent.
     """
     if real.size == 0:
         return _unit_disk_limits(pad=_DEFAULT_UNIT_DISK_PAD)
@@ -129,7 +126,7 @@ def _data_limits(
     x_span = x_max - x_min
     y_span = y_max - y_min
     half_span = 0.5 * max(x_span, y_span, 0.0)
-    # Identical / near-identical eigenvalues need a tiny absolute floor only.
+    # Identical eigenvalues need a minimum extent.
     half_span = max(half_span, _MIN_DATA_HALF_SPAN)
     half_span = half_span * (1.0 + max(pad, 0.0))
 
@@ -155,44 +152,39 @@ def plot_spectrum(
     annotate_untrustworthy: bool = False,
     residual_tolerance: float = 1e-2,
 ) -> PathCollection:
-    """Plot discrete Koopman eigenvalues in the complex plane.
+    """Plot discrete-time Koopman eigenvalues in the complex plane.
+
+    Points inside the unit circle decay, points on it persist, and points outside grow.
 
     Parameters
     ----------
     spectrum : KoopmanSpectrum or complex array-like
-        Discrete-time eigenvalues. When a :class:`KoopmanSpectrum` is passed,
-        points are colored by ``magnitudes``; otherwise by ``|λ|`` of the
-        supplied values.
+        Discrete-time eigenvalues, colored by magnitude :math:`|\\lambda|`.
     ax : matplotlib.axes.Axes, optional
-        Target axes. When omitted, a new square figure is created.
+        Axes to draw on. ``None`` creates a square figure.
     limits : {"unit_disk", "data"}, optional
-        Axis framing mode. ``"unit_disk"`` (default) shows the full unit circle
-        with fixed padded disk limits (stability-context / teaching view).
-        ``"data"`` zooms to the eigenvalue bounding box with padding while
-        keeping equal aspect ratio.
+        ``"unit_disk"`` (default) shows the full unit circle. ``"data"`` zooms to the
+        eigenvalues. Both keep equal aspect.
     pad : float, optional
-        Padding as a fraction of the framed half-span. Defaults to ``0.15`` for
-        ``"unit_disk"`` (limits ``[-1.15, 1.15]²``) and ``0.05`` for ``"data"``.
-        For ``"data"``, a small absolute floor keeps single-point / identical
-        eigenvalues visible.
+        Margin as a fraction of half the framed extent. Default is ``0.15`` for
+        ``"unit_disk"`` (limits ``[-1.15, 1.15]``) and ``0.05`` for ``"data"``.
     show_unit_circle : bool, optional
-        Draw the unit circle (clipped to the axes). Default is ``True``.
+        Draw the unit circle. Default is ``True``.
     cmap : str, optional
         Matplotlib colormap for ``|λ|``. Default is ``"viridis"``.
     point_size : float, optional
         Scatter marker size. Default is ``45``.
     annotate_untrustworthy : bool, optional
-        When ``True`` and ``spectrum`` is a :class:`KoopmanSpectrum` with
-        ``residuals`` set, overlay distinct markers on modes whose residual
-        exceeds ``residual_tolerance``. No-op when residuals are unset or the
-        input is not a :class:`KoopmanSpectrum`. Default is ``False``.
+        Mark modes whose stored residual exceeds ``residual_tolerance``. Has an effect
+        only when ``spectrum`` is a :class:`~koopman_graph.KoopmanSpectrum` with
+        ``residuals``. Default is ``False``.
     residual_tolerance : float, optional
-        Residual threshold for untrustworthy annotation. Default is ``1e-2``.
+        Largest residual of a mode that is not marked. Default is ``1e-2``.
 
     Returns
     -------
     matplotlib.collections.PathCollection
-        Scatter collection (suitable for ``fig.colorbar``).
+        Scatter points, which you can pass to ``fig.colorbar``.
 
     Raises
     ------
@@ -287,19 +279,19 @@ def plot_spectrum(
 
 
 def plot_dispersion(relation, ax=None):
-    """Scatter graph-Fourier wavenumber versus temporal growth rate.
+    """Plot growth rate against graph wavenumber.
 
     Parameters
     ----------
-    relation
-        :class:`~koopman_graph.analysis.dispersion.DispersionRelation`.
-    ax : matplotlib axis or None, optional
-        Existing axis.
+    relation : DispersionRelation
+        Result of :func:`~koopman_graph.analysis.graph_dispersion`.
+    ax : matplotlib.axes.Axes or None, optional
+        Axes to draw on. ``None`` creates a figure.
 
     Returns
     -------
-    object
-        Matplotlib axis.
+    matplotlib.axes.Axes
+        Axes with one point per graph mode, at its largest growth rate.
     """
     plt = _require_pyplot()
     if ax is None:

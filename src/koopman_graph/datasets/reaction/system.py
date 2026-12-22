@@ -15,8 +15,6 @@ are the reactant / product coefficients, and :math:`k_j` the rate
 constants. An optional ``(num_elements, num_species)`` element matrix
 records composition; :func:`check_element_balance` reports reactions that
 do not conserve it (open-system source / sink reactions are expected to).
-
-Pure PyTorch; importing this module does not import scipy or cantera.
 """
 
 from __future__ import annotations
@@ -106,7 +104,7 @@ class ArrheniusParams:
 
 @dataclass(frozen=True, eq=False)
 class ElementBalanceReport:
-    """Per-reaction element-balance residuals of a :class:`ReactionSystem`.
+    """Which reactions conserve the elements, and by how much the others miss.
 
     Attributes
     ----------
@@ -154,7 +152,10 @@ class ElementBalanceReport:
 
 @dataclass(frozen=True, eq=False)
 class ReactionSystem:
-    """Mass-action reaction network with optional composition and Arrhenius data.
+    """Reaction network with mass-action kinetics.
+
+    There must be at least one reaction, and the reactants and products of a
+    reaction must differ.
 
     Tensors are validated and stored as owned ``float64`` CPU copies, and
     fields cannot be reassigned. The tensors themselves are not
@@ -574,12 +575,19 @@ class ReactionSystem:
 
         Parameters
         ----------
-        concentrations
-            See signature.
+        concentrations : Tensor
+            Concentrations with shape ``(..., num_species)``.
 
         Returns
         -------
-            See signature."""
+        Tensor
+            The checked concentrations.
+
+        Raises
+        ------
+        ValueError
+            If the last dimension of ``concentrations`` is not the number of species.
+        """
         concentrations = _floating_tensor(concentrations, "concentrations")
         if concentrations.ndim == 0 or concentrations.shape[-1] != self.num_species:
             msg = (
@@ -639,8 +647,14 @@ def _require_system(system: object) -> None:
 
     Parameters
     ----------
-    system
-        See signature."""
+    system : object
+        Value to check.
+
+    Raises
+    ------
+    TypeError
+        If ``system`` is not a :class:`ReactionSystem`.
+    """
     if not isinstance(system, ReactionSystem):
         msg = f"system must be a ReactionSystem, got {type(system).__name__}"
         raise TypeError(msg)
@@ -651,14 +665,21 @@ def _finite_float(value: Any, name: str) -> float:
 
     Parameters
     ----------
-    value
-        See signature.
-    name
-        See signature.
+    value : float
+        Value to convert.
+    name : str
+        Argument name for the error message.
 
     Returns
     -------
-        See signature."""
+    float
+        The converted value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a number or is not finite.
+    """
     try:
         result = float(value)
     except (TypeError, ValueError) as exc:
@@ -670,19 +691,56 @@ def _finite_float(value: Any, name: str) -> float:
     return result
 
 
+def _positive_float(value: Any, name: str) -> float:
+    """Convert to a finite, positive ``float`` or raise ``ValueError``.
+
+    Parameters
+    ----------
+    value : float
+        Value to check.
+    name : str
+        Argument name for the error message.
+
+    Returns
+    -------
+    float
+        The checked value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not a finite number above 0.
+    """
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        result = math.nan
+    if not math.isfinite(result) or result <= 0.0:
+        msg = f"{name} must be finite and > 0, got {value!r}"
+        raise ValueError(msg)
+    return result
+
+
 def _floating_tensor(value: Any, name: str) -> Tensor:
     """Require a floating-point Tensor.
 
     Parameters
     ----------
-    value
-        See signature.
-    name
-        See signature.
+    value : Tensor
+        Value to check.
+    name : str
+        Argument name for the error message.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        The checked tensor.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a floating-point tensor.
+    """
     if not isinstance(value, Tensor):
         msg = f"{name} must be a Tensor, got {type(value).__name__}"
         raise TypeError(msg)
@@ -697,12 +755,19 @@ def _validate_temperature(temperature_k: float | Tensor) -> Tensor:
 
     Parameters
     ----------
-    temperature_k
-        See signature.
+    temperature_k : float or Tensor
+        Temperature in K.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Temperature as a floating-point tensor.
+
+    Raises
+    ------
+    ValueError
+        If a temperature is not finite and positive.
+    """
     if isinstance(temperature_k, Tensor):
         temperature = (
             temperature_k
@@ -729,16 +794,26 @@ def _validate_names(
 
     Parameters
     ----------
-    names
-        See signature.
-    field
-        See signature.
-    unique
-        See signature.
+    names : sequence of str
+        Names to check.
+    field : str
+        Field name for the error message.
+    unique : bool, optional
+        Whether duplicates are an error. Default is ``True``.
 
     Returns
     -------
-        See signature."""
+    tuple of str
+        The checked names.
+
+    Raises
+    ------
+    TypeError
+        If ``names`` is a single string.
+    ValueError
+        If a name is empty or not a string, or if ``unique`` is set and a name is
+        repeated.
+    """
     if isinstance(names, str):
         msg = f"{field} must be a sequence of strings, not a single string"
         raise TypeError(msg)
@@ -758,16 +833,26 @@ def _integer_matrix(value: Any, field: str, num_columns: int) -> Tensor:
 
     Parameters
     ----------
-    value
-        See signature.
-    field
-        See signature.
-    num_columns
-        See signature.
+    value : Tensor
+        Matrix to check.
+    field : str
+        Field name for the error message.
+    num_columns : int
+        Expected number of columns.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Matrix in double precision.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a tensor.
+    ValueError
+        If ``value`` does not have ``num_columns`` columns, or has values that are not
+        non-negative integers.
+    """
     if not isinstance(value, Tensor):
         msg = f"{field} must be a Tensor, got {type(value).__name__}"
         raise TypeError(msg)
@@ -789,14 +874,24 @@ def _rate_constant_vector(value: Any, num_reactions: int) -> Tensor:
 
     Parameters
     ----------
-    value
-        See signature.
-    num_reactions
-        See signature.
+    value : Tensor or sequence of float
+        Rate constants.
+    num_reactions : int
+        Expected length.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Rate constants in double precision.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a tensor.
+    ValueError
+        If ``value`` does not have one entry per reaction, or an entry is negative or
+        not finite.
+    """
     if not isinstance(value, Tensor):
         msg = f"rate_constants must be a Tensor, got {type(value).__name__}"
         raise TypeError(msg)
@@ -818,14 +913,24 @@ def _rate_constant_override(value: Any, num_reactions: int) -> Tensor:
 
     Parameters
     ----------
-    value
-        See signature.
-    num_reactions
-        See signature.
+    value : Tensor
+        Rate constants that replace the stored ones.
+    num_reactions : int
+        Expected size of the last axis.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        The checked rate constants.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a tensor.
+    ValueError
+        If the last dimension of ``value`` is not ``num_reactions``, or an entry is
+        negative or not finite.
+    """
     if not isinstance(value, Tensor):
         msg = f"rate_constants must be a Tensor, got {type(value).__name__}"
         raise TypeError(msg)

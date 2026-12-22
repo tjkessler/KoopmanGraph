@@ -1,111 +1,19 @@
-"""Checkpoint serialization for :class:`~koopman_graph.model.GraphKoopmanModel`.
+"""Saving and loading of trained models.
 
-Checkpoint format versions
---------------------------
-``format_version`` 1 (current baseline; beta through 0.x)
-    Full architecture config for discrete and continuous dynamics, hybrid
-    physics observables, control (including bilinear metadata), delay
-    embeddings, and built-in operator kinds (per-node / graph / hypergraph /
-    global_local / continuous_graph / switched / mixture / parametric /
-    hodge).
-    Encoder/decoder ``type`` strings include
-    ``"gcn"``, ``"gat"``, ``"sage"``, ``"diffconv"``, ``"transformer"``,
-    ``"hyper_enc"``, ``"hyper_dec"``, ``"sim_enc"``, ``"sim_dec"``,
-    ``"sheaf_enc"``, ``"sheaf_dec"``, ``"cell_enc"``, ``"cell_dec"``,
-    ``"inv_geom_enc"``, ``"relgraph_enc"``, and ``"relgraph_dec"``; missing
-    decoder ``type`` defaults to ``"gcn"``. Hybrid ``physics`` blocks own
-    ``dim``, ``preset``, and
-    ``position``; ``position`` is round-tripped and validated on load
-    (currently only ``"prepend"``). Missing ``position`` defaults to
-    ``"prepend"``. Optional ``n_delays`` records Hankel delay embedding; the
-    stored encoder block is always the base encoder config with
-    ``in_channels = n_delays * feature_dim``. Format-1 also stores placeholder
-    keys ``sparsity`` (operator realization; ``"dense"``,
-    ``"block_diagonal"``, or ``"distributed"`` for supported networked kinds),
-    ``adjacency`` (``"symmetric"`` / ``"random_walk"`` /
-    ``"dual_random_walk"`` for graph / continuous-graph operators, else
-    ``None``), additive ``filter_degree`` (monomial hop degree for discrete
-    graph operators; absent ⇒ ``1``), additive ``hypergraph_incidence_mode``
-    (``"zhou_symmetric"`` / ``"forward_random_walk"`` /
-    ``"dual_random_walk"``; absent ⇒ ``"zhou_symmetric"`` for hypergraph;
-    ``None`` otherwise), ``learn_topology`` (``None`` or ``"self_adaptive"``)
-    with ``topology_embedding_dim``, and ``symmetry`` (``None`` or a dict with
-    ``auto_orbits``, ``orbit_partition``, and ``method`` for orbit-tied
-    graph / hypergraph operators; additive ``symmetry`` field
-    ``"orbit"`` / ``"isotypic"`` records ``koopman_symmetry`` without a
-    format bump). Additive ``graph_dynamics`` (``None`` or a mapping with
-    ``topology_head``, ``recursive_training``, ``topology_loss_weight``,
-    ``presence_loss_weight``, and ``candidate_k``; absent ⇒ ``None``)
-    records opt-in graph-state closure without a format bump. Additive
-    ``koopman_num_modes`` / ``koopman_parameter_dim`` /
-    ``koopman_weight_kind`` (absent ⇒ factory defaults ``2`` / ``1`` /
-    ``"rbf"``) round-trip ``koopman_kind="parametric"`` without a format
-    bump. When ``koopman_kind="hetero_graph"``,
-    additive keys ``node_types``, ``edge_types`` (JSON ``(src, rel, dst)``
-    triples), ``relation_tying`` (``"independent"`` / ``"basis"``),
-    ``basis_size``, and
-    ``relation_normalization`` (``"rgcn_in_degree"`` /
-    ``"random_walk"``) are required on load; optional
-    ``synthesize_reverse_relations`` (bool; absent ⇒ ``False``) records
-    whether reverse relations were factory-synthesized. Optional additive
-    ``latent_dims`` (``dict[str, int]``; absent ⇒ shared ``latent_dim``)
-    records per-type widths ``d_τ`` for rectangular hetero (Q1=A). Incomplete
-    or mismatched ``latent_dims`` are rejected — never silently coerced from
-    factor shapes. Homogeneous checkpoints omit and ignore these keys.
-    Additive sequence-contract keys ``allow_node_churn`` (bool; absent ⇒
-    ``False``), ``has_presence_masks`` (bool; absent ⇒ ``False``), and
-    optional ``entity_ids`` (JSON list of str/int; absent/null ⇒ ``None``)
-    record the training universe contract. Presence mask **tensors** are
-    sequence data and are **not** stored in checkpoints — reload them with
-    the sequence used for evaluation / further training.
-    Additive sequence-contract keys ``allow_node_churn`` (bool; absent ⇒
-    ``False``), ``has_presence_masks`` (bool; absent ⇒ ``False``), and
-    optional ``entity_ids`` (JSON list of str/int; absent/null ⇒ ``None``)
-    record the training universe contract. Presence mask **tensors** are
-    sequence data and are **not** stored in checkpoints — reload them with
-    the sequence used for evaluation / further training.
+Use :meth:`~koopman_graph.model.GraphKoopmanModel.save` and
+:meth:`~koopman_graph.model.GraphKoopmanModel.load`, which call :func:`save_checkpoint`
+and :func:`load_checkpoint`.
 
-Beta policy
-    While the package is pre-1.0, ``FORMAT_VERSION`` stays at ``1``. Incomplete
-    or previously published incompatible checkpoints are **deprecated** and
-    rejected with a clear re-save error rather than migrated. Formal
-    multi-version checkpoint tracking begins at 1.0. Loaders accept only
-    ``{1}``; ``format_version`` 2 and other lineages remain unsupported.
+The default format ``"safetensors_v1"`` has three files: ``meta.json`` with the
+versions, ``config.json`` with the settings of the model, and ``model.safetensors`` with
+the weights. They are written to a directory, or to one archive if the name ends in
+``.kgckpt`` or ``.zip``. Loading them cannot run code. The older format ``"legacy_pt"``
+is a pickle file, which can, so load it only from sources you trust.
 
-On-disk containers
-    ``safetensors_v1`` (default; prefer for sharing)
-        Same three members — ``meta.json`` (container marker +
-        ``format_version`` + ``package_version``), ``config.json`` (JSON
-        architecture config from :func:`build_model_config`), and
-        ``model.safetensors`` (weight tensors) — as either a **directory**
-        or a **zip bundle** (``.kgckpt`` / ``.zip``). Logical architecture
-        schema remains format-1; the container only changes how bytes are
-        stored. Default :func:`save_checkpoint` /
-        :meth:`GraphKoopmanModel.save` writes a directory unless ``path``
-        ends in ``.kgckpt`` or ``.zip``, in which case it writes a zip with
-        those members only (no pickle). Weights load via safetensors rather
-        than pickle; see repository ``SECURITY.md`` for trust boundaries.
-    ``legacy_pt``
-        Single ``torch.save`` pickle file (``.pt`` / ``.pth``) holding
-        ``format_version``, ``package_version``, ``config``, and
-        ``state_dict``. Loading executes pickle and remains a trusted-source
-        trust boundary (see ``SECURITY.md``). Pass ``format="legacy_pt"``
-        for the pickle escape hatch. Training ``checkpoint_path`` writers
-        keep ``legacy_pt`` explicitly so file-path best-epoch checkpoints
-        remain single ``.pt`` files.
-
-Load detection
-    1. Directory with ``meta.json`` → ``safetensors_v1`` directory.
-    2. File that is a zip containing root members ``meta.json``,
-       ``config.json``, and ``model.safetensors`` → ``safetensors_v1`` zip
-       (``.kgckpt`` / ``.zip``; also matched when those markers are present
-       so pickle is not used when safe markers exist).
-    3. Other files → legacy ``torch.load`` pickle path.
-
-Custom injected operators (anything other than the built-in serializable
-operator classes registered in this module) are **not** round-trippable:
-:func:`build_model_config` / :meth:`GraphKoopmanModel.save` raise rather than
-silently writing incomplete factory metadata.
+Not saved: custom operator classes (saving raises an error), custom lifting functions
+(pass them again when loading), and data such as presence masks. ``format_version`` is
+1. Files from development versions that lack required settings are refused; train and
+save such models again.
 """
 
 from __future__ import annotations
@@ -161,6 +69,7 @@ from koopman_graph.observables import (
 )
 from koopman_graph.operators import (
     ContinuousGraphKoopmanOperator,
+    ContinuousHeteroGraphKoopmanOperator,
     ContinuousKoopmanOperator,
     GlobalLocalKoopmanOperator,
     GraphKoopmanOperator,
@@ -176,6 +85,10 @@ from koopman_graph.operators import (
 from koopman_graph.protocols import ModeShapeModel
 
 FORMAT_VERSION = 1
+_SAVE_HINT = (
+    "Checkpoints cannot rebuild it; save model.state_dict() with torch.save and "
+    "load it into a model built with the same arguments."
+)
 SUPPORTED_FORMAT_VERSIONS = frozenset({1})
 
 CheckpointFormat = Literal["safetensors_v1", "legacy_pt"]
@@ -192,8 +105,7 @@ SAFE_ZIP_MEMBER_NAMES = frozenset(
     }
 )
 
-# Keys always written by :func:`build_model_config` for the current format-1
-# baseline. Sparse historical payloads that omit these are rejected on load.
+# Keys that every ``config.json`` has. Files without them are refused.
 _FORMAT_1_REQUIRED_KEYS = frozenset(
     {
         "latent_dim",
@@ -280,17 +192,17 @@ _GRAPH_ADJACENCY_MODES = frozenset({"symmetric", "random_walk", "dual_random_wal
 
 
 def _require_format1_schema(config: dict[str, Any]) -> None:
-    """Reject incomplete configs that lack the current format-1 schema keys.
+    """Raise an error if required settings are missing.
 
     Parameters
     ----------
     config : dict
-        Architecture configuration block from a checkpoint.
+        Settings from a checkpoint.
 
     Raises
     ------
     ValueError
-        If any required current-schema key is missing.
+        If a required key is missing.
     """
     missing = sorted(_FORMAT_1_REQUIRED_KEYS - config.keys())
     if missing:
@@ -308,27 +220,24 @@ def _resolve_checkpoint_adjacency(
     *,
     koopman_kind: str,
 ) -> str:
-    """Validate checkpoint ``adjacency`` and return a factory keyword value.
+    """Check the stored adjacency normalization.
 
     Parameters
     ----------
     adjacency : Any
-        Checkpoint ``config.adjacency`` value (``None`` for non-networked
-        kinds, or a mode string for graph / continuous-graph).
+        Stored value. ``None`` for operators that do not couple neighbors.
     koopman_kind : str
-        Serialized operator kind.
+        Stored operator kind.
 
     Returns
     -------
     str
-        Factory ``koopman_adjacency`` value (defaults to ``"symmetric"`` for
-        non-networked kinds when ``adjacency`` is ``None``).
+        Value for ``koopman_adjacency``. ``"symmetric"`` if the operator has none.
 
     Raises
     ------
     ValueError
-        If a networked kind is missing / invalid ``adjacency``, or a
-        non-networked kind supplies a non-null value.
+        If the value does not fit the operator kind.
     """
     accepted = ", ".join(sorted(_GRAPH_ADJACENCY_MODES))
     if koopman_kind in _NETWORKED_ADJACENCY_KINDS:
@@ -356,29 +265,24 @@ def _resolve_checkpoint_adjacency(
 
 
 def _migrate_config(config: dict[str, Any], *, format_version: int) -> dict[str, Any]:
-    """Validate checkpoint config before reconstruct (beta: no migrations).
-
-    Format 1 is the only supported baseline through 0.x. Incomplete schemas are
-    rejected as deprecated rather than backfilled. Multi-version migration
-    branches are deferred until the 1.0 checkpoint policy.
+    """Check the settings of a checkpoint.
 
     Parameters
     ----------
     config : dict
-        Architecture configuration block from a saved checkpoint.
+        Settings from a checkpoint.
     format_version : int
-        Checkpoint ``format_version`` after supported-version validation.
+        Format version from the checkpoint.
 
     Returns
     -------
     dict
-        Config ready for :func:`reconstruct_model`.
+        Settings for :func:`reconstruct_model`.
 
     Raises
     ------
     ValueError
-        If the format version is unsupported or the config fails schema
-        validation for the active version.
+        If the version is not supported or a setting is missing or invalid.
     """
     if format_version == 1:
         _require_format1_schema(config)
@@ -394,18 +298,17 @@ def _migrate_config(config: dict[str, Any], *, format_version: int) -> dict[str,
 
 
 def _require_hetero_schema(config: dict[str, Any]) -> None:
-    """Reject incomplete or unsupported hetero format-1 payloads.
+    """Check the settings of an operator with several edge types.
 
     Parameters
     ----------
     config : dict
-        Architecture configuration block from a checkpoint.
+        Settings from a checkpoint.
 
     Raises
     ------
     ValueError
-        If required hetero keys are missing or malformed, or if
-        ``relation_tying`` / ``basis_size`` are inconsistent.
+        If a setting is missing or invalid.
     """
     missing = sorted(_HETERO_REQUIRED_KEYS - config.keys())
     if missing:
@@ -528,17 +431,17 @@ def _require_hetero_schema(config: dict[str, Any]) -> None:
 def _state_dict_has_rectangular_hetero_markers(
     state_dict: dict[str, Any],
 ) -> bool:
-    """Return whether ``state_dict`` contains rectangular hetero factor keys.
+    """Return whether the weights belong to node types with different widths.
 
     Parameters
     ----------
-    state_dict
-        Value for ``state_dict``.
+    state_dict : dict
+        Weights from a checkpoint.
 
     Returns
     -------
-    object
-        Function result.
+    bool
+        ``True`` if they do.
     """
     for key in state_dict:
         if key.startswith("koopman._rel_rect."):
@@ -552,20 +455,19 @@ def _validate_hetero_latent_dims_vs_state(
     config: dict[str, Any],
     state_dict: dict[str, Any],
 ) -> None:
-    """Reject rectangular weights without ``latent_dims`` or shape mismatches.
+    """Check that the latent widths per node type match the weights.
 
     Parameters
     ----------
     config : dict
-        Migrated hetero architecture config.
+        Settings from a checkpoint.
     state_dict : dict
-        Checkpoint weight dictionary.
+        Weights from a checkpoint.
 
     Raises
     ------
     ValueError
-        If rectangular markers disagree with ``latent_dims``, or per-type
-        self-factor shapes disagree with declared ``d_τ``.
+        If ``latent_dims`` is missing or does not match the shapes of the weights.
     """
     has_rect = _state_dict_has_rectangular_hetero_markers(state_dict)
     latent_dims = config.get("latent_dims")
@@ -617,26 +519,23 @@ def _validate_hetero_latent_dims_vs_state(
 def _parse_symmetry_config(
     symmetry: Any,
 ) -> tuple[list[list[int]] | None, bool, str, str | None]:
-    """Parse the format-1 ``symmetry`` config block into factory kwargs.
+    """Read the settings for nodes that share matrices.
 
     Parameters
     ----------
     symmetry : Any
-        ``None`` or a dict with ``auto_orbits``, ``orbit_partition``,
-        ``method``, and optional additive ``symmetry``
-        (``"orbit"`` / ``"isotypic"``).
+        Stored settings, or ``None``.
 
     Returns
     -------
     tuple
-        ``(orbit_partition, auto_orbits, orbit_method, koopman_symmetry)``.
-        ``koopman_symmetry`` is ``"isotypic"`` when the additive field says
-        so; otherwise ``None`` (orbit / legacy paths use the orbit kwargs).
+        ``(orbit_partition, auto_orbits, orbit_method, koopman_symmetry)``, the
+        arguments of the model.
 
     Raises
     ------
     ValueError
-        If the block shape or field types are invalid.
+        If a setting is invalid.
     """
     if symmetry is None:
         return None, False, "auto", None
@@ -672,13 +571,12 @@ def _parse_symmetry_config(
 
 
 def _package_version() -> str:
-    """Return the installed package version for checkpoint metadata.
+    """Return the version of the installed package.
 
     Returns
     -------
     str
-        Installed ``koopman-graph`` version, or ``"0.0.0"`` when running from
-        source without package metadata.
+        The version, or ``"0.0.0"`` if the package is not installed.
     """
     try:
         return version("koopman-graph")
@@ -715,26 +613,24 @@ _SUPPORTED_DECODER_TYPES: dict[str, type[Decoder]] = {
 
 
 def _encoder_type(encoder: BaseEncoder) -> str:
-    """Return the checkpoint encoder type string for an encoder instance.
+    """Return the name under which an encoder is stored.
 
     Parameters
     ----------
-    encoder : GNNEncoder, GATEncoder, SAGEEncoder, DiffConvEncoder, or
-        GraphTransformerEncoder
-        Encoder whose architecture type will be serialized.
+    encoder : nn.Module
+        Encoder of the model.
 
     Returns
     -------
     str
-        ``"gcn"``, ``"gat"``, ``"sage"``, ``"diffconv"``, ``"transformer"``,
-        ``"hyper_enc"``, ``"sim_enc"``, ``"sheaf_enc"``, ``"cell_enc"``,
-        ``"inv_geom_enc"``, or ``"relgraph_enc"``.
+        The name, for example ``"gcn"``.
 
     Raises
     ------
     TypeError
-        If ``encoder`` is not a supported encoder class.
+        If this class of encoder cannot be saved.
     """
+    _reject_custom_subclass(encoder)
     if isinstance(encoder, GraphTransformerEncoder):
         return "transformer"
     if isinstance(encoder, DiffConvEncoder):
@@ -757,27 +653,32 @@ def _encoder_type(encoder: BaseEncoder) -> str:
         return "inv_geom_enc"
     if isinstance(encoder, RelGraphEncoder):
         return "relgraph_enc"
-    msg = f"Unsupported encoder type: {type(encoder).__name__}"
+    msg = f"Unsupported encoder type: {type(encoder).__name__}. {_SAVE_HINT}"
     raise TypeError(msg)
 
 
 def _unwrap_base_encoder(
     encoder: nn.Module,
 ) -> tuple[BaseEncoder, int]:
-    """Return the serializable base encoder and delay count.
+    """Return the encoder without a delay wrapper, and the number of delays.
 
     Parameters
     ----------
     encoder : nn.Module
-        Model encoder, possibly wrapped in :class:`DelayEmbeddingEncoder`.
+        Encoder of the model.
 
     Returns
     -------
-    base_encoder : GNNEncoder, GATEncoder, SAGEEncoder, DiffConvEncoder, or
-        GraphTransformerEncoder
-        Checkpoint-rebuildable encoder.
+    base_encoder : nn.Module
+        The inner encoder.
     n_delays : int
-        Delay window length (``1`` when unwrapped).
+        Number of snapshots the encoder sees, ``1`` without a wrapper.
+
+    Raises
+    ------
+    TypeError
+        If checkpoints do not support the type of ``encoder`` or of the encoder inside a
+        delay wrapper.
     """
     if isinstance(encoder, DelayEmbeddingEncoder):
         base = encoder.base_encoder
@@ -816,31 +717,29 @@ def _unwrap_base_encoder(
         ),
     ):
         return encoder, 1
-    msg = f"Unsupported encoder type: {type(encoder).__name__}"
+    msg = f"Unsupported encoder type: {type(encoder).__name__}. {_SAVE_HINT}"
     raise TypeError(msg)
 
 
 def _decoder_type(decoder: Decoder) -> str:
-    """Return the checkpoint decoder type string for a decoder instance.
+    """Return the name under which a decoder is stored.
 
     Parameters
     ----------
-    decoder : GNNDecoder, GATDecoder, SAGEDecoder, DiffConvDecoder, or
-        GraphTransformerDecoder
-        Decoder whose architecture type will be serialized.
+    decoder : nn.Module
+        Decoder of the model.
 
     Returns
     -------
     str
-        ``"gcn"``, ``"gat"``, ``"sage"``, ``"diffconv"``, ``"transformer"``,
-        ``"hyper_dec"``, ``"sim_dec"``, ``"sheaf_dec"``, ``"cell_dec"``, or
-        ``"relgraph_dec"``.
+        The name, for example ``"gcn"``.
 
     Raises
     ------
     TypeError
-        If ``decoder`` is not a supported decoder class.
+        If this class of decoder cannot be saved.
     """
+    _reject_custom_subclass(decoder)
     if isinstance(decoder, GraphTransformerDecoder):
         return "transformer"
     if isinstance(decoder, DiffConvDecoder):
@@ -861,28 +760,73 @@ def _decoder_type(decoder: Decoder) -> str:
         return "cell_dec"
     if isinstance(decoder, RelGraphDecoder):
         return "relgraph_dec"
-    msg = f"Unsupported decoder type: {type(decoder).__name__}"
+    msg = f"Unsupported decoder type: {type(decoder).__name__}. {_SAVE_HINT}"
     raise TypeError(msg)
 
 
-def _require_serializable_koopman(model: ModeShapeModel) -> None:
-    """Reject custom injected operators that lack checkpoint factory metadata.
+def _reject_custom_subclass(part: object) -> None:
+    """Raise an error for a user's subclass of a built-in class.
+
+    It would be loaded as the built-in class, without its changes.
 
     Parameters
     ----------
-    model : GraphKoopmanModel
-        Model whose ``koopman`` submodule will be serialized.
+    part : object
+        Encoder, decoder, or operator of the model.
 
     Raises
     ------
     TypeError
-        If ``model.koopman`` is not a built-in
-        :class:`~koopman_graph.operators.KoopmanOperator`,
-        :class:`~koopman_graph.operators.ContinuousKoopmanOperator`, or
-        :class:`~koopman_graph.operators.GraphKoopmanOperator`.
+        If the class inherits from one in :mod:`koopman_graph` but is not in it.
     """
+    cls, *bases = type(part).__mro__
+    builtin = [base for base in bases if base.__module__.startswith("koopman_graph.")]
+    if builtin and not cls.__module__.startswith("koopman_graph."):
+        msg = (
+            f"Unsupported custom class {cls.__name__}: it would be loaded as "
+            f"{builtin[0].__name__}. {_SAVE_HINT}"
+        )
+        raise TypeError(msg)
+
+
+def _require_serializable_koopman(model: ModeShapeModel) -> None:
+    """Raise an error if the operator is a custom class.
+
+    Parameters
+    ----------
+    model : GraphKoopmanModel
+        Model to save.
+
+    Raises
+    ------
+    TypeError
+        If the operator is not one of the built-in classes in
+        :mod:`koopman_graph.operators`, uses ``adjacency="laplacian"``, or is a
+        switched or mixture operator with more than two matrices.
+    """
+    _reject_custom_subclass(model.koopman)
+    if (
+        isinstance(model.koopman, (SwitchedKoopmanOperator, MixtureKoopmanOperator))
+        and model.koopman.num_modes != 2
+    ):
+        msg = (
+            f"Checkpoints store {type(model.koopman).__name__} with two matrices only, "
+            f"got {model.koopman.num_modes}. {_SAVE_HINT}"
+        )
+        raise TypeError(msg)
+    if getattr(model.koopman, "adjacency", None) == "laplacian" and not isinstance(
+        model.koopman, HodgeKoopmanOperator
+    ):
+        msg = (
+            "Checkpoints cannot store GraphKoopmanOperator(adjacency='laplacian'). On "
+            "an undirected graph, koopman='hodge' takes the same step and can be saved."
+        )
+        raise TypeError(msg)
     if isinstance(model.koopman, _SERIALIZABLE_KOOPMAN_TYPES):
         return
+    if isinstance(model.koopman, ContinuousHeteroGraphKoopmanOperator):
+        msg = f"Unsupported operator type: continuous hetero_graph. {_SAVE_HINT}"
+        raise TypeError(msg)
     msg = (
         "Checkpoint serialization supports only built-in KoopmanOperator, "
         "ContinuousKoopmanOperator, GraphKoopmanOperator, "
@@ -898,17 +842,17 @@ def _require_serializable_koopman(model: ModeShapeModel) -> None:
 
 
 def _operator_bound_num_nodes(model: ModeShapeModel) -> int | None:
-    """Return operator / adaptive-topology bound ``N_max`` when known.
+    """Return the number of nodes to which a model is tied, if any.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model whose Koopman operator or adaptive topology may bind node count.
+        The model.
 
     Returns
     -------
     int or None
-        Bound universe size, or ``None`` when the operator does not fix ``N``.
+        Number of nodes, or ``None`` if the model works on graphs of any size.
     """
     koopman = getattr(model, "koopman", None)
     node_orbit = getattr(koopman, "_node_orbit", None)
@@ -923,22 +867,22 @@ def _operator_bound_num_nodes(model: ModeShapeModel) -> int | None:
 def _coerce_checkpoint_entity_ids(
     raw: object,
 ) -> tuple[str | int, ...] | None:
-    """Validate optional checkpoint ``entity_ids`` into a typed tuple.
+    """Check stored node names.
 
     Parameters
     ----------
     raw : object
-        Checkpoint value (``None``, list, or tuple of str/int).
+        Stored value.
 
     Returns
     -------
     tuple of str or int, or None
-        Coerced entity ids.
+        The names.
 
     Raises
     ------
     ValueError
-        If the value is not a list/tuple of str/int, or is empty.
+        If the value is not a non-empty list of strings or integers.
     """
     if raw is None:
         return None
@@ -968,19 +912,19 @@ def _reject_entity_ids_length_mismatch(
     model: ModeShapeModel,
     entity_ids: Sequence[str | int],
 ) -> None:
-    """Reject ``entity_ids`` whose length disagrees with bound ``N_max``.
+    """Raise an error if the number of node names does not match the model.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model that may expose a bound operator node count.
+        Model that may be tied to a number of nodes.
     entity_ids : sequence of str or int
-        Candidate universe keys.
+        Node names.
 
     Raises
     ------
     ValueError
-        If a bound ``N_max`` exists and ``len(entity_ids)`` differs.
+        If the numbers differ.
     """
     bound = _operator_bound_num_nodes(model)
     if bound is None:
@@ -1000,23 +944,21 @@ def _apply_churn_contract_from_config(
     model: ModeShapeModel,
     config: dict[str, Any],
 ) -> None:
-    """Restore additive churn-contract keys onto ``model``.
+    """Restore what is known about nodes that appear and disappear.
 
-    Absent keys load as the 0.10 fixed-cardinality contract
-    (``allow_node_churn=False``, ``has_presence_masks=False``,
-    ``entity_ids=None``).
+    Missing settings mean that all nodes are always present.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Reconstructed model receiving the contract attributes.
+        Model that receives the settings.
     config : dict
-        Architecture configuration block from a checkpoint.
+        Settings from a checkpoint.
 
     Raises
     ------
     ValueError
-        If ``entity_ids`` are malformed or disagree with bound ``N_max``.
+        If the node names are invalid or do not match the model.
     """
     allow = bool(config.get("allow_node_churn", False))
     has_presence = bool(config.get("has_presence_masks", False))
@@ -1029,27 +971,26 @@ def _apply_churn_contract_from_config(
 
 
 def build_model_config(model: ModeShapeModel) -> dict[str, Any]:
-    """Extract architecture configuration from a :class:`GraphKoopmanModel`.
+    """Return the settings of a model as a dictionary for JSON.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model whose encoder, decoder, and Koopman settings will be serialized.
+        The model.
 
     Returns
     -------
     dict
-        JSON-serializable architecture configuration.
+        Everything needed to build the model again, except the weights and a custom
+        ``physics_lifting_fn``.
 
     Raises
     ------
     TypeError
-        If ``model.koopman`` is a custom injected operator (not a built-in
-        :class:`~koopman_graph.operators.KoopmanOperator`,
-        :class:`~koopman_graph.operators.ContinuousKoopmanOperator`, or
-        :class:`~koopman_graph.operators.GraphKoopmanOperator`).
+        If the encoder, decoder, or operator is a custom class, or the operator is a
+        :class:`~koopman_graph.GraphKoopmanOperator` with ``adjacency="laplacian"``.
     ValueError
-        If stamped ``entity_ids`` disagree with a bound operator ``N_max``.
+        If the node names do not match the model.
     """
     _require_serializable_koopman(model)
     encoder, n_delays = _unwrap_base_encoder(model.encoder)
@@ -1069,6 +1010,19 @@ def build_model_config(model: ModeShapeModel) -> dict[str, Any]:
         encoder_config["edge_dim"] = encoder.edge_dim
     if isinstance(encoder, DiffConvEncoder):
         encoder_config["diffusion_steps"] = encoder.diffusion_steps
+    if isinstance(
+        encoder,
+        (
+            GNNEncoder,
+            GATEncoder,
+            HypergraphEncoder,
+            SimplicialEncoder,
+            SheafGNNEncoder,
+            CellComplexGNNEncoder,
+            InvariantGeometryEncoder,
+        ),
+    ):
+        encoder_config["root_weight"] = encoder.root_weight
     if isinstance(encoder, SimplicialEncoder):
         encoder_config["residual"] = encoder.residual
     if isinstance(encoder, SheafGNNEncoder):
@@ -1102,6 +1056,18 @@ def build_model_config(model: ModeShapeModel) -> dict[str, Any]:
         decoder_config["edge_dim"] = decoder.edge_dim
     if isinstance(decoder, DiffConvDecoder):
         decoder_config["diffusion_steps"] = decoder.diffusion_steps
+    if isinstance(
+        decoder,
+        (
+            GNNDecoder,
+            GATDecoder,
+            HypergraphDecoder,
+            SimplicialDecoder,
+            SheafGNNDecoder,
+            CellComplexGNNDecoder,
+        ),
+    ):
+        decoder_config["root_weight"] = decoder.root_weight
     if isinstance(decoder, SimplicialDecoder):
         decoder_config["residual"] = decoder.residual
     if isinstance(decoder, SheafGNNDecoder):
@@ -1244,19 +1210,24 @@ def _build_encoder(
     *,
     latent_dims: dict[str, int] | None = None,
 ) -> BaseEncoder:
-    """Instantiate an encoder from a checkpoint configuration block.
+    """Create an encoder from stored settings.
 
     Parameters
     ----------
-    config
-        Value for ``config``.
-    latent_dims
-        Value for ``latent_dims``.
+    config : dict
+        Settings of the encoder.
+    latent_dims : dict of str to int or None
+        Latent width per node type.
 
     Returns
     -------
-    object
-        Function result.
+    nn.Module
+        Encoder with new weights.
+
+    Raises
+    ------
+    ValueError
+        If the stored encoder type is not supported.
     """
     encoder_type = config["type"]
     encoder_cls = _SUPPORTED_ENCODER_TYPES.get(encoder_type)
@@ -1271,9 +1242,12 @@ def _build_encoder(
         "num_layers": config["num_layers"],
         "activation": config["activation"],
     }
+    # Files from release 0.16 or earlier have no such weights.
+    root_weight = bool(config.get("root_weight", False))
     if encoder_type == "gat":
         return GATEncoder(
             **common_kwargs,
+            root_weight=root_weight,
             heads=config.get("heads", 1),
             dropout=config.get("dropout", 0.0),
         )
@@ -1292,25 +1266,28 @@ def _build_encoder(
             diffusion_steps=config.get("diffusion_steps", 2),
         )
     if encoder_type == "hyper_enc":
-        return HypergraphEncoder(**common_kwargs)
+        return HypergraphEncoder(**common_kwargs, root_weight=root_weight)
     if encoder_type == "sim_enc":
         return SimplicialEncoder(
             **common_kwargs,
+            root_weight=root_weight,
             residual=config.get("residual", False),
         )
     if encoder_type == "sheaf_enc":
         return SheafGNNEncoder(
             **common_kwargs,
+            root_weight=root_weight,
             residual=config.get("residual", False),
             restriction_maps=config.get("restriction_maps", "diagonal"),
         )
     if encoder_type == "cell_enc":
         return CellComplexGNNEncoder(
             **common_kwargs,
+            root_weight=root_weight,
             residual=config.get("residual", False),
         )
     if encoder_type == "inv_geom_enc":
-        return InvariantGeometryEncoder(**common_kwargs)
+        return InvariantGeometryEncoder(**common_kwargs, root_weight=root_weight)
     if encoder_type == "relgraph_enc":
         return RelGraphEncoder(
             **common_kwargs,
@@ -1321,7 +1298,7 @@ def _build_encoder(
             edge_types=config.get("edge_types"),
             latent_dims=latent_dims,
         )
-    return GNNEncoder(**common_kwargs)
+    return GNNEncoder(**common_kwargs, root_weight=root_weight)
 
 
 def _build_decoder(
@@ -1329,19 +1306,24 @@ def _build_decoder(
     *,
     latent_dims: dict[str, int] | None = None,
 ) -> Decoder:
-    """Instantiate a decoder from a checkpoint configuration block.
+    """Create a decoder from stored settings.
 
     Parameters
     ----------
-    config
-        Value for ``config``.
-    latent_dims
-        Value for ``latent_dims``.
+    config : dict
+        Settings of the decoder.
+    latent_dims : dict of str to int or None
+        Latent width per node type.
 
     Returns
     -------
-    object
-        Function result.
+    nn.Module
+        Decoder with new weights.
+
+    Raises
+    ------
+    ValueError
+        If the stored decoder type is not supported.
     """
     decoder_type = config.get("type", "gcn")
     decoder_cls = _SUPPORTED_DECODER_TYPES.get(decoder_type)
@@ -1356,9 +1338,12 @@ def _build_decoder(
         "num_layers": config["num_layers"],
         "activation": config["activation"],
     }
+    # Files from release 0.16 or earlier have no such weights.
+    root_weight = bool(config.get("root_weight", False))
     if decoder_type == "gat":
         return GATDecoder(
             **common_kwargs,
+            root_weight=root_weight,
             heads=config.get("heads", 1),
             dropout=config.get("dropout", 0.0),
         )
@@ -1377,21 +1362,24 @@ def _build_decoder(
             diffusion_steps=config.get("diffusion_steps", 2),
         )
     if decoder_type == "hyper_dec":
-        return HypergraphDecoder(**common_kwargs)
+        return HypergraphDecoder(**common_kwargs, root_weight=root_weight)
     if decoder_type == "sim_dec":
         return SimplicialDecoder(
             **common_kwargs,
+            root_weight=root_weight,
             residual=config.get("residual", False),
         )
     if decoder_type == "sheaf_dec":
         return SheafGNNDecoder(
             **common_kwargs,
+            root_weight=root_weight,
             residual=config.get("residual", False),
             restriction_maps=config.get("restriction_maps", "diagonal"),
         )
     if decoder_type == "cell_dec":
         return CellComplexGNNDecoder(
             **common_kwargs,
+            root_weight=root_weight,
             residual=config.get("residual", False),
         )
     if decoder_type == "relgraph_dec":
@@ -1404,7 +1392,7 @@ def _build_decoder(
             edge_types=config.get("edge_types"),
             latent_dims=latent_dims,
         )
-    return GNNDecoder(**common_kwargs)
+    return GNNDecoder(**common_kwargs, root_weight=root_weight)
 
 
 def reconstruct_model(
@@ -1412,27 +1400,24 @@ def reconstruct_model(
     *,
     physics_lifting_fn: PhysicsLiftingFn | None = None,
 ) -> ModeShapeModel:
-    """Reconstruct a :class:`GraphKoopmanModel` from a checkpoint configuration.
+    """Create a model from stored settings, without its weights.
 
     Parameters
     ----------
     config : dict
-        Architecture configuration produced by :func:`build_model_config`.
+        Settings from :func:`build_model_config`.
     physics_lifting_fn : callable or None, optional
-        Custom physics lifting function for hybrid checkpoints that do not store
-        a registered preset.
+        Custom lifting function. Required if the model was built with one.
 
     Returns
     -------
     GraphKoopmanModel
-        Uninitialized-weight model matching the saved architecture.
+        Model with new weights.
 
     Raises
     ------
     ValueError
-        If a hybrid checkpoint requires a physics lifting function that is not
-        provided and cannot be resolved from a preset, or if
-        ``physics.position`` is unsupported.
+        If a lifting function is needed and missing, or a setting is not supported.
     """
     import importlib
 
@@ -1492,10 +1477,8 @@ def reconstruct_model(
         if koopman_kind == "hetero_graph"
         else None
     )
-    # Isotypic is mutually exclusive with orbit kwargs at the factory; restore
-    # a saved partition after construction so state_dict bank shapes match.
-    # Factory requires the default orbit_method when isotypic (exact is forced
-    # inside the operator).
+    # These options exclude each other in the constructor. A stored partition is set
+    # afterwards, so that the shapes of the weights match.
     factory_orbit_partition = (
         None if koopman_symmetry == "isotypic" else orbit_partition
     )
@@ -1594,17 +1577,26 @@ def reconstruct_model(
 
 
 def build_checkpoint(model: ModeShapeModel) -> dict[str, Any]:
-    """Build a versioned checkpoint dictionary for a model.
+    """Return the settings, weights, and versions of a model.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model whose weights and architecture will be serialized.
+        The model.
 
     Returns
     -------
     dict
-        Checkpoint payload suitable for :func:`torch.save`.
+        Dictionary for :func:`torch.save`. Its weights are those of the model, not
+        copies, so further training changes them.
+
+    Raises
+    ------
+    TypeError
+        If the encoder, decoder, or operator cannot be saved; see
+        :func:`build_model_config`.
+    ValueError
+        If the node names do not match the model.
     """
     return {
         "format_version": FORMAT_VERSION,
@@ -1615,17 +1607,17 @@ def build_checkpoint(model: ModeShapeModel) -> dict[str, Any]:
 
 
 def _json_ready(value: Any) -> Any:
-    """Convert nested configs to JSON-serializable values.
+    """Convert tuples in nested settings to lists, for JSON.
 
     Parameters
     ----------
     value : Any
-        Config fragment that may contain tuples.
+        Settings.
 
     Returns
     -------
     Any
-        Structure with tuples replaced by lists.
+        The same with lists instead of tuples.
     """
     if isinstance(value, dict):
         return {str(key): _json_ready(item) for key, item in value.items()}
@@ -1639,17 +1631,17 @@ def _json_ready(value: Any) -> Any:
 def _state_dict_for_safetensors(
     state_dict: Mapping[str, torch.Tensor],
 ) -> dict[str, torch.Tensor]:
-    """Detach, clone, and contiguous-ize tensors for safetensors I/O.
+    """Copy weights to the CPU in the layout that safetensors needs.
 
     Parameters
     ----------
     state_dict : mapping of str to Tensor
-        Model ``state_dict``.
+        Weights of the model.
 
     Returns
     -------
     dict of str to Tensor
-        CPU contiguous copies suitable for :func:`safetensors.torch.save_file`.
+        Copies on the CPU.
     """
     return {
         key: tensor.detach().cpu().contiguous().clone()
@@ -1660,18 +1652,17 @@ def _state_dict_for_safetensors(
 def _safetensors_v1_member_payload(
     model: ModeShapeModel,
 ) -> tuple[str, str, dict[str, torch.Tensor]]:
-    """Build ``meta.json`` / ``config.json`` text and CPU weight tensors.
+    """Return the contents of the three files of a checkpoint.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model whose config and ``state_dict`` are serialized.
+        Model to save.
 
     Returns
     -------
     meta_text, config_text, weights
-        JSON text for ``meta.json`` and ``config.json``, plus a CPU
-        contiguous weight mapping for safetensors.
+        Text of ``meta.json``, text of ``config.json``, and the weights.
     """
     config = _json_ready(build_model_config(model))
     meta = {
@@ -1686,20 +1677,19 @@ def _safetensors_v1_member_payload(
 
 
 def _save_safetensors_v1_directory(model: ModeShapeModel, path: Path) -> None:
-    """Write a ``safetensors_v1`` directory checkpoint.
+    """Write a checkpoint to a directory.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model to serialize.
+        Model to save.
     path : Path
-        Destination directory (created if missing). Must not be an existing
-        regular file.
+        The directory. It is created if missing.
 
     Raises
     ------
     ValueError
-        If ``path`` exists as a file.
+        If ``path`` is a file.
     """
     if path.exists() and path.is_file():
         msg = (
@@ -1716,20 +1706,19 @@ def _save_safetensors_v1_directory(model: ModeShapeModel, path: Path) -> None:
 
 
 def _save_safetensors_v1_zip(model: ModeShapeModel, path: Path) -> None:
-    """Write a ``safetensors_v1`` zip / ``.kgckpt`` checkpoint.
+    """Write a checkpoint to one archive.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model to serialize.
+        Model to save.
     path : Path
-        Destination ``.kgckpt`` or ``.zip`` file path. Must not be an
-        existing directory.
+        File ending in ``.kgckpt`` or ``.zip``.
 
     Raises
     ------
     ValueError
-        If ``path`` exists as a directory.
+        If ``path`` is a directory.
     """
     if path.exists() and path.is_dir():
         msg = (
@@ -1748,21 +1737,19 @@ def _save_safetensors_v1_zip(model: ModeShapeModel, path: Path) -> None:
 
 
 def _is_safetensors_v1_zip(path: Path) -> bool:
-    """Return True when ``path`` is a zip with root ``safetensors_v1`` members.
+    """Return whether a file is an archive with the three checkpoint files.
 
-    PyTorch ``.pt`` archives are often zip files themselves; this probe
-    requires the safe-container member names so legacy pickle archives are
-    not mistaken for ``safetensors_v1``.
+    ``.pt`` files are often zip archives too, so the names of the contents decide.
 
     Parameters
     ----------
     path : Path
-        Candidate file path.
+        File to check.
 
     Returns
     -------
     bool
-        ``True`` when the zip root contains the safe-container member set.
+        ``True`` if it has the three files.
     """
     if not path.is_file() or not zipfile.is_zipfile(path):
         return False
@@ -1780,26 +1767,27 @@ def save_checkpoint(
     *,
     format: CheckpointFormat = "safetensors_v1",
 ) -> None:
-    """Persist a trained model checkpoint to disk.
+    """Save a trained model.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model to serialize.
+        Model to save.
     path : str or Path
-        When ``format="safetensors_v1"`` (default): destination **directory**,
-        or a ``.kgckpt`` / ``.zip`` file for the zip bundle of the same three
-        members. When ``format="legacy_pt"``: destination ``.pt`` file path.
+        A file ending in ``.kgckpt`` or ``.zip``. Any other path becomes a directory.
+        For ``format="legacy_pt"``, a ``.pt`` file. Missing parent directories are
+        created, and an earlier checkpoint is overwritten.
     format : {"safetensors_v1", "legacy_pt"}, optional
-        On-disk container. Default ``safetensors_v1`` writes JSON config +
-        safetensors weights; pass ``legacy_pt`` for the pickle ``.pt`` escape
-        hatch (still used by ``fit(..., checkpoint_path=...)`` writers).
+        ``"safetensors_v1"`` (default), or a pickle file with ``"legacy_pt"``.
 
     Raises
     ------
     ValueError
-        If ``format`` is unknown, or ``safetensors_v1`` path type conflicts
-        with an existing file/directory.
+        If ``format`` is unknown, or if ``path`` exists as a file where a directory is
+        needed, or the other way round.
+    TypeError
+        If the encoder, decoder, or operator cannot be saved; see
+        :func:`build_model_config`.
     """
     destination = Path(path)
     if format == "legacy_pt":
@@ -1820,27 +1808,15 @@ def _allocate_adaptive_topology_from_state(
     model: ModeShapeModel,
     state_dict: dict[str, Any],
 ) -> None:
-    """Bind ``AdaptiveAdjacency`` embeddings before ``load_state_dict``.
+    """Create the parameters of a learned graph with the stored size.
 
     Parameters
     ----------
-
     model : ModeShapeModel
-        See the function signature / summary for ``model``.
-    state_dict : dict[str, Any]
-        See the function signature / summary for ``state_dict``.
-
-    Returns
-    -------
-
-    None
-        See summary line.
-
-    Notes
-    -----
-
-    Lazy allocation means reconstructed models have no embedding parameters
-    until ``set_num_nodes``; checkpoint tensors provide ``N``."""
+        The model.
+    state_dict : dict
+        Weights from a checkpoint.
+    """
     adaptive = getattr(model, "adaptive_topology", None)
     if adaptive is None:
         return
@@ -1853,18 +1829,17 @@ def _allocate_adaptive_topology_from_state(
 def _resolve_safetensors_device(
     map_location: str | torch.device | None,
 ) -> str:
-    """Normalize ``map_location`` for :func:`safetensors.torch.load_file`.
+    """Return the device on which to load weights.
 
     Parameters
     ----------
     map_location : str, torch.device, or None
-        Device mapping from :func:`load_checkpoint`. Callables are not
-        supported on the safetensors path.
+        Requested device. A function is not supported.
 
     Returns
     -------
     str
-        Device string (``"cpu"`` when ``map_location`` is ``None``).
+        Name of the device. ``"cpu"`` for ``None``.
     """
     if map_location is None:
         return "cpu"
@@ -1876,29 +1851,28 @@ def _load_safetensors_v1_directory(
     *,
     map_location: str | torch.device | None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor], int]:
-    """Load config and weights from a ``safetensors_v1`` directory.
+    """Read a checkpoint from a directory.
 
     Parameters
     ----------
     path : Path
-        Checkpoint directory containing ``meta.json``, ``config.json``, and
-        ``model.safetensors``.
+        The directory.
     map_location : str, torch.device, or None
-        Device for weight tensors.
+        Device for the weights.
 
     Returns
     -------
     config : dict
-        Architecture configuration.
+        Settings of the model.
     state_dict : dict of str to Tensor
-        Model weights.
+        Weights of the model.
     format_version : int
-        Logical checkpoint schema version from ``meta.json``.
+        Format version.
 
     Raises
     ------
     ValueError
-        If metadata, config, or weights are missing or invalid.
+        If a file is missing or invalid.
     """
     meta_path = path / SAFE_META_FILENAME
     config_path = path / SAFE_CONFIG_FILENAME
@@ -1960,33 +1934,30 @@ def _load_safetensors_v1_zip(
     *,
     map_location: str | torch.device | None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor], int]:
-    """Load config and weights from a ``safetensors_v1`` zip / ``.kgckpt``.
+    """Read a checkpoint from one archive.
 
-    Extracts the three root members into a temporary directory and reuses the
-    directory loader validation path. Only exact member names are extracted
-    (no nested paths).
+    Only the three expected files are extracted.
 
     Parameters
     ----------
     path : Path
-        Zip archive containing ``meta.json``, ``config.json``, and
-        ``model.safetensors`` at the archive root.
+        The archive.
     map_location : str, torch.device, or None
-        Device for weight tensors.
+        Device for the weights.
 
     Returns
     -------
     config : dict
-        Architecture configuration.
+        Settings of the model.
     state_dict : dict of str to Tensor
-        Model weights.
+        Weights of the model.
     format_version : int
-        Logical checkpoint schema version from ``meta.json``.
+        Format version.
 
     Raises
     ------
     ValueError
-        If members are missing or the archive is not a valid zip.
+        If a file is missing or the archive is invalid.
     """
     try:
         with zipfile.ZipFile(path, mode="r") as archive:
@@ -2013,28 +1984,28 @@ def _load_legacy_pt_file(
     *,
     map_location: str | torch.device | None,
 ) -> tuple[dict[str, Any], dict[str, torch.Tensor], int]:
-    """Load config and weights from a legacy pickle ``.pt`` checkpoint.
+    """Read a checkpoint from a pickle file.
 
     Parameters
     ----------
     path : Path
-        Checkpoint file path.
+        The file. It can run code, so it must come from a trusted source.
     map_location : str, torch.device, or None
-        Device mapping forwarded to :func:`torch.load`.
+        Device for the weights.
 
     Returns
     -------
     config : dict
-        Architecture configuration.
+        Settings of the model.
     state_dict : dict of str to Tensor
-        Model weights.
+        Weights of the model.
     format_version : int
-        Logical checkpoint schema version.
+        Format version.
 
     Raises
     ------
     ValueError
-        If the payload shape or format version is invalid.
+        If the contents or the version are invalid.
     """
     payload = torch.load(path, map_location=map_location, weights_only=False)
     if not isinstance(payload, dict):
@@ -2067,34 +2038,75 @@ def _assemble_model_from_checkpoint(
     format_version: int,
     physics_lifting_fn: PhysicsLiftingFn | None,
 ) -> ModeShapeModel:
-    """Reconstruct a model and load weights from parsed checkpoint pieces.
+    """Create a model from settings and weights.
 
     Parameters
     ----------
     config : dict
-        Checkpoint config mapping (possibly pre-migration).
+        Settings from a checkpoint.
     state_dict : dict of str to Tensor
-        Weight tensors to load.
+        Weights from a checkpoint.
     format_version : int
-        On-disk format version used for config migration.
+        Format version from the checkpoint.
     physics_lifting_fn : callable or None
-        Optional custom physics lifting for hybrid reconstructions.
+        Custom lifting function.
 
     Returns
     -------
     ModeShapeModel
-        Reconstructed model in evaluation mode with loaded weights.
+        The model in evaluation mode.
     """
     migrated_config = _migrate_config(config, format_version=format_version)
     if migrated_config.get("koopman_kind") == "hetero_graph":
         _validate_hetero_latent_dims_vs_state(migrated_config, state_dict)
     model = reconstruct_model(migrated_config, physics_lifting_fn=physics_lifting_fn)
     _allocate_adaptive_topology_from_state(model, state_dict)
-    # Re-validate entity_ids once adaptive topology binds N_max from state.
+    # The number of nodes is known only after the weights are loaded.
     _apply_churn_contract_from_config(model, migrated_config)
+    if migrated_config.get("koopman_kind") == "hetero_graph":
+        state_dict = _relabel_relations(migrated_config, state_dict)
     model.load_state_dict(state_dict)
     model.eval()
     return model
+
+
+def _relabel_relations(
+    config: dict[str, Any], state_dict: dict[str, torch.Tensor]
+) -> dict[str, torch.Tensor]:
+    """Give stored matrices the names of the relations that they were applied to.
+
+    With one node type, a model reads relations sorted by name and applies the matrix
+    at position ``i`` to relation ``i``. Older versions kept the names in the order they
+    were given, so a matrix could have the name of another relation.
+
+    Parameters
+    ----------
+    config : dict
+        Settings from the checkpoint.
+    state_dict : dict of str to Tensor
+        Weights from the checkpoint.
+
+    Returns
+    -------
+    dict of str to Tensor
+        Weights with the matrix at each position named after the sorted relation there.
+        Unchanged for several node types and for sorted names.
+    """
+    if len(config["node_types"]) != 1:
+        return state_dict
+    stored = [tuple(triple) for triple in config["edge_types"]]
+    names = {
+        "__".join(old): "__".join(new)
+        for old, new in zip(stored, sorted(stored, key=repr), strict=True)
+    }
+    prefix = "koopman._rel."
+    renamed = {}
+    for key, value in state_dict.items():
+        if key.startswith(prefix):
+            name, rest = key[len(prefix) :].split(".", 1)
+            key = f"{prefix}{names[name]}.{rest}"
+        renamed[key] = value
+    return renamed
 
 
 def load_checkpoint(
@@ -2103,44 +2115,31 @@ def load_checkpoint(
     map_location: str | torch.device | None = None,
     physics_lifting_fn: PhysicsLiftingFn | None = None,
 ) -> ModeShapeModel:
-    """Load a trained model from a checkpoint file or directory.
+    """Load a trained model.
 
-    Auto-detects on-disk containers:
-
-    1. **Directory** with ``meta.json`` → ``safetensors_v1`` directory
-       (JSON config + safetensors weights; no pickle).
-    2. **Zip** whose root members include ``meta.json``, ``config.json``,
-       and ``model.safetensors`` → ``safetensors_v1`` zip / ``.kgckpt``
-       (same three files; no pickle). Matched by member names so safe
-       markers win over legacy pickle even when the file is a zip archive.
-    3. **Other files** (typically ``.pt`` / ``.pth``) → legacy
-       ``torch.load`` pickle payload (trusted-source trust boundary; see
-       ``SECURITY.md``).
+    The format is detected from the contents. A directory or archive with the three
+    files of :func:`save_checkpoint` is read without pickle. Any other file is read with
+    ``torch.load``, which can run code, so open only files you trust.
 
     Parameters
     ----------
     path : str or Path
-        Checkpoint ``.pt`` file, ``safetensors_v1`` directory, or
-        ``.kgckpt`` / ``.zip`` bundle produced by :func:`save_checkpoint`.
+        Checkpoint written by :func:`save_checkpoint`.
     map_location : str, torch.device, or None, optional
-        Device mapping. For legacy ``.pt`` files, forwarded to
-        :func:`torch.load`. For ``safetensors_v1``, normalized to a device
-        string (``None`` → ``"cpu"``); callable ``map_location`` values are
-        not supported on that path.
+        Device for the weights. ``None`` means the CPU, or the stored device for a
+        ``.pt`` file.
     physics_lifting_fn : callable or None, optional
-        Custom physics lifting function for hybrid checkpoints without a stored
-        preset.
+        Custom lifting function. Required if the model was built with one.
 
     Returns
     -------
     GraphKoopmanModel
-        Reconstructed model with restored weights in evaluation mode.
+        The model in evaluation mode.
 
     Raises
     ------
     ValueError
-        If the checkpoint layout, container, format version, or payload is
-        invalid.
+        If the contents or the version are invalid.
     FileNotFoundError
         If ``path`` does not exist.
     """
@@ -2183,17 +2182,17 @@ def load_checkpoint(
 
 
 def snapshot_state_dict(module: nn.Module) -> dict[str, torch.Tensor]:
-    """Return a detached copy of a module's ``state_dict`` for checkpointing.
+    """Return a copy of the weights of a module.
 
     Parameters
     ----------
     module : nn.Module
-        Module whose parameters will be copied.
+        The module.
 
     Returns
     -------
     dict
-        Deep copy of :meth:`nn.Module.state_dict` with detached tensors.
+        Weights that no longer change with the module.
     """
     state = {key: value.detach().clone() for key, value in module.state_dict().items()}
     return deepcopy(state)

@@ -1,8 +1,93 @@
-"""Loss-weight schedules for training epochs."""
+"""Default loss weights, and weights that change during training."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+from koopman_graph.data import RolloutStartIndices, SnapshotSequence
 from koopman_graph.training.history import LossWeights, LossWeightSchedule
+
+DEFAULT_ROLLOUT_HORIZON = 8
+"""Rollout horizon ``fit`` uses when no loss weights or horizon are given."""
+
+
+def default_loss_weights() -> LossWeights:
+    """Return the loss weights that ``fit`` uses by default.
+
+    One-step prediction, autoencoding, forward consistency, and a short rollout have
+    weight one. Together they ask that the decoder undoes the encoder, that ``K`` maps
+    each latent state to the next one, and that multi-step forecasts are accurate. This
+    ties the eigenvalues of ``K`` to the data. Forward consistency is taken relative to
+    the variance of the latent coordinates (``normalize_forward=True``), so shrinking
+    them does not reduce it.
+
+    Returns
+    -------
+    :class:`~koopman_graph.training.LossWeights`
+        The weights.
+    """
+    return LossWeights(
+        reconstruction=1.0,
+        forward=1.0,
+        rollout=1.0,
+        autoencoding=1.0,
+        normalize_forward=True,
+    )
+
+
+def resolve_default_rollout_plan(
+    train_sequences: Sequence[SnapshotSequence],
+    val_sequences: Sequence[SnapshotSequence] | None,
+    *,
+    loss_weights: LossWeights | None,
+    loss_weight_schedule: LossWeightSchedule | None,
+    rollout_horizon: int | None,
+    rollout_start_indices: RolloutStartIndices,
+    rollout_starts_per_epoch: int | None,
+    windowed: bool,
+) -> tuple[int | None, RolloutStartIndices]:
+    """Choose the length and the starting points of the rollout loss.
+
+    With the default loss on whole trajectories, forecasts have at most
+    :data:`DEFAULT_ROLLOUT_HORIZON` steps and follow one another, so together they cover
+    each trajectory up to a short rest. If the caller chose weights or a horizon, or
+    trains on windows, the settings are returned unchanged.
+
+    Parameters
+    ----------
+    train_sequences : sequence of SnapshotSequence
+        Training trajectories.
+    val_sequences : sequence of SnapshotSequence or None
+        Validation trajectories.
+    loss_weights, loss_weight_schedule
+        Loss settings of the caller. Both ``None`` means the default loss.
+    rollout_horizon, rollout_start_indices, rollout_starts_per_epoch
+        Rollout settings of the caller.
+    windowed : bool
+        Whether training uses windows.
+
+    Returns
+    -------
+    tuple
+        ``(rollout_horizon, rollout_start_indices)`` to use.
+    """
+    uses_default_objective = loss_weights is None and loss_weight_schedule is None
+    if (
+        not uses_default_objective
+        or rollout_horizon is not None
+        or windowed
+        or not train_sequences
+    ):
+        return rollout_horizon, rollout_start_indices
+    if rollout_start_indices is None and rollout_starts_per_epoch is None:
+        # Resolved per trajectory, so that a short one does not shorten the others.
+        return DEFAULT_ROLLOUT_HORIZON, "tiled"
+    lengths = [sequence.num_timesteps for sequence in train_sequences]
+    lengths.extend(sequence.num_timesteps for sequence in val_sequences or ())
+    shortest = min(lengths)
+    if shortest < 2:
+        return rollout_horizon, rollout_start_indices
+    return min(DEFAULT_ROLLOUT_HORIZON, shortest - 1), rollout_start_indices
 
 
 def constant_loss_weights(
@@ -17,36 +102,46 @@ def constant_loss_weights(
     sparsity: float = 0.0,
     worst_case: float = 0.0,
     vamp2: float = 0.0,
+    autoencoding: float = 0.0,
+    normalize_forward: bool = False,
 ) -> LossWeights:
-    """Build static loss weights for all training epochs.
+    """Return loss weights that are the same in every epoch.
+
+    Equivalent to :class:`~koopman_graph.training.LossWeights`, where the terms are
+    described.
 
     Parameters
     ----------
     reconstruction : float, optional
-        Weight on the reconstruction loss. Default is ``1.0``.
+        One-step prediction. Default is ``1.0``.
     forward : float, optional
-        Weight on the forward consistency loss. Default is ``0.0``.
+        Forward consistency. Default is ``0.0``.
     backward : float, optional
-        Weight on the backward consistency loss. Default is ``0.0``.
+        Backward consistency. Default is ``0.0``.
     rollout : float, optional
-        Weight on the rollout reconstruction loss. Default is ``0.0``.
+        Multi-step forecasts. Default is ``0.0``.
     eigenvalue : float, optional
-        Weight on the eigenvalue hinge penalty. Default is ``0.0``.
+        Eigenvalue penalty. Default is ``0.0``.
     lie : float, optional
-        Weight on Lie consistency. Default is ``0.0``.
+        Agreement with known dynamics. Default is ``0.0``.
     pde : float, optional
-        Weight on the decoded-field PDE residual. Default is ``0.0``.
+        Residual of a known equation. Default is ``0.0``.
     sparsity : float, optional
-        Weight on Koopman-matrix sparsity. Default is ``0.0``.
+        Sparsity penalty. Default is ``0.0``.
     worst_case : float, optional
-        Weight on the worst-case reconstruction term. Default is ``0.0``.
+        Largest prediction error over the nodes. Default is ``0.0``.
     vamp2 : float, optional
-        Weight on the VAMP-2 precursor term. Default is ``0.0``.
+        Negative VAMP-2 score. Default is ``0.0``.
+    autoencoding : float, optional
+        Autoencoding. Default is ``0.0``.
+    normalize_forward : bool, optional
+        Multiply the forward term by the variance of the features over that of the
+        latent coordinates. Default is ``False``.
 
     Returns
     -------
-    :class:`~koopman_graph.training.LossWeights`
-        Fixed weights applied uniformly across epochs.
+    LossWeights
+        The weights.
     """
     return LossWeights(
         reconstruction=reconstruction,
@@ -59,6 +154,8 @@ def constant_loss_weights(
         sparsity=sparsity,
         worst_case=worst_case,
         vamp2=vamp2,
+        autoencoding=autoencoding,
+        normalize_forward=normalize_forward,
     )
 
 
@@ -67,21 +164,24 @@ def linear_ramp_loss_weights(
     end: LossWeights,
     ramp_epochs: int,
 ) -> LossWeightSchedule:
-    """Linearly interpolate loss weights over the first ``ramp_epochs``.
+    """Change the loss weights linearly over the first epochs.
+
+    Use it for ``loss_weight_schedule`` in ``fit``, for example to add the rollout term
+    once one-step predictions are good.
 
     Parameters
     ----------
-    start : :class:`~koopman_graph.training.LossWeights`
-        Weights at epoch ``0``.
-    end : :class:`~koopman_graph.training.LossWeights`
-        Weights reached at epoch ``ramp_epochs - 1`` and held thereafter.
+    start : LossWeights
+        Weights in the first epoch.
+    end : LossWeights
+        Weights from epoch ``ramp_epochs - 1`` on.
     ramp_epochs : int
-        Number of epochs over which to interpolate. Must be >= 1.
+        Number of epochs of the change, at least 1.
 
     Returns
     -------
     callable
-        Schedule mapping epoch index to :class:`~koopman_graph.training.LossWeights`.
+        Function from the epoch to :class:`~koopman_graph.training.LossWeights`.
 
     Raises
     ------
@@ -93,17 +193,17 @@ def linear_ramp_loss_weights(
         raise ValueError(msg)
 
     def schedule(epoch: int) -> LossWeights:
-        """Return interpolated loss weights for a training epoch.
+        """Return the loss weights of one epoch.
 
         Parameters
         ----------
         epoch : int
-            Zero-based epoch index.
+            Epoch, counted from zero.
 
         Returns
         -------
-        :class:`~koopman_graph.training.LossWeights`
-            Interpolated weights for the given epoch.
+        LossWeights
+            The weights.
         """
         if ramp_epochs == 1 or epoch >= ramp_epochs - 1:
             return end
@@ -120,6 +220,9 @@ def linear_ramp_loss_weights(
             sparsity=start.sparsity + t * (end.sparsity - start.sparsity),
             worst_case=start.worst_case + t * (end.worst_case - start.worst_case),
             vamp2=start.vamp2 + t * (end.vamp2 - start.vamp2),
+            autoencoding=start.autoencoding
+            + t * (end.autoencoding - start.autoencoding),
+            normalize_forward=end.normalize_forward,
         )
 
     return schedule
@@ -131,25 +234,25 @@ def resolve_loss_weights_for_epoch(
     loss_weights: LossWeights | None,
     loss_weight_schedule: LossWeightSchedule | None,
 ) -> LossWeights:
-    """Resolve per-epoch loss weights from static weights or a schedule.
+    """Return the loss weights of one epoch.
 
     Parameters
     ----------
     epoch : int
-        Zero-based epoch index.
-    loss_weights : :class:`~koopman_graph.training.LossWeights` or None
-        Explicit static weights. When ``None`` and no schedule is provided,
-        defaults to reconstruction-only weights.
+        Epoch, counted from zero.
+    loss_weights : LossWeights or None
+        Fixed weights. If the schedule is ``None`` too, the result is
+        :func:`~koopman_graph.training.default_loss_weights`.
     loss_weight_schedule : callable or None
-        Optional per-epoch schedule. Takes precedence over ``loss_weights``.
+        Function from the epoch to weights. Replaces ``loss_weights``.
 
     Returns
     -------
-    :class:`~koopman_graph.training.LossWeights`
-        Weights to use for the given epoch.
+    LossWeights
+        The weights.
     """
     if loss_weight_schedule is not None:
         return loss_weight_schedule(epoch)
     if loss_weights is not None:
         return loss_weights
-    return constant_loss_weights()
+    return default_loss_weights()

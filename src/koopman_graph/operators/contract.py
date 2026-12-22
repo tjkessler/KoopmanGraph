@@ -1,4 +1,4 @@
-"""Shared Koopman operator contract, types, and structural helpers."""
+"""Operator interface, option names, and helpers shared by all operators."""
 
 from __future__ import annotations
 
@@ -19,13 +19,12 @@ Parameterization = Literal[
     "row_stochastic",
     "doubly_stochastic",
     "symplectic",
+    "stable",
 ]
-#: Canonical dynamics vocabulary. Re-exported from
-#: :mod:`koopman_graph.protocols` as :data:`~koopman_graph.protocols.DynamicsMode`.
-#: ``"stochastic"`` is discrete linear advance plus learned diagonal process
-#: noise (not continuous matrix-exp / SDE generators).
+#: Kinds of time evolution. ``"stochastic"`` is the discrete linear step plus learned
+#: diagonal process noise.
 DynamicsMode = Literal["discrete", "continuous", "stochastic"]
-#: Built-in discrete factory kind for :class:`~koopman_graph.model.GraphKoopmanModel`.
+#: Built-in operators of :class:`~koopman_graph.GraphKoopmanModel`.
 KoopmanKind = Literal[
     "pernode",
     "graph",
@@ -45,33 +44,25 @@ DISSIPATIVE_MIN_EIGENVALUE = 1e-3
 
 @dataclass(frozen=True)
 class StabilityCertificate:
-    """Lyapunov or spectral stability certificate for **factor** operators.
+    """Stability margin of a single operator matrix.
 
-    Applies to a single ``d×d`` (or continuous generator) factor under
-    structural parameterization. On networked operators this is **not** a
-    joint ``ρ(K_eff)`` certificate — use
-    :class:`~koopman_graph.analysis.JointStabilityCertificate` via
-    topology-aware ``stability_certificate(...)`` on graph / hetero
-    operators.
+    Returned by ``stability_certificate()`` for parameterizations that guarantee
+    stability. It covers one ``latent_dim × latent_dim`` matrix. For a whole network,
+    call ``stability_certificate(edge_index, num_nodes)`` on the graph operator, which
+    returns a :class:`~koopman_graph.analysis.JointStabilityCertificate`.
 
-    This is **not** a finite-horizon bound on :math:`\\|K^k\\|`. Non-normal
-    transients can exceed the spectral-radius envelope; see
-    :class:`~koopman_graph.spectrum_types.SpectralDiagnostics`.
-
-    Public result types in this package are frozen dataclasses with attribute
-    access (not mapping/dict styles).
+    The margin limits long-run growth, not transients: powers of a non-normal matrix can
+    grow before they decay. :func:`~koopman_graph.analysis.compute_spectral_diagnostics`
+    measures that effect.
 
     Attributes
     ----------
     margin : Tensor
-        Positive stability margin from the active certificate. Discrete
-        structural modes (``"schur"``, ``"dissipative"``, ``"lyapunov"``) all
-        report the unit-disk gap ``1 - bound_metric`` (equivalently
-        ``1 - max |d_i|`` for Lyapunov). Continuous structural modes use the
-        gap of ``bound_metric`` below the Hurwitz boundary (``-bound_metric``).
+        Distance to the stability limit; positive when stable. Discrete operators report
+        ``1 - bound_metric()``, continuous ones ``-bound_metric()``.
     lyapunov_matrix : Tensor or None
-        Positive-definite Lyapunov matrix when available (``"lyapunov"`` mode);
-        ``None`` for spectral-margin-only certificates.
+        Positive-definite matrix ``P`` of a Lyapunov function, for ``"stable"`` and
+        ``"lyapunov"``. Otherwise ``None``.
     """
 
     margin: Tensor
@@ -80,28 +71,22 @@ class StabilityCertificate:
 
 @runtime_checkable
 class KoopmanOperatorContract(Protocol):
-    """Shared contract for discrete and continuous Koopman operators.
+    """Interface that every Koopman operator implements.
 
-    Both :class:`KoopmanOperator`,
-    :class:`~koopman_graph.operators.ContinuousKoopmanOperator`, and
-    :class:`~koopman_graph.operators.GraphKoopmanOperator` implement this
-    surface. Domain-specific names (``K`` / ``L``, ``spectral_radius`` /
-    ``max_real_part``, ``forward`` / ``inverse_step``) remain as thin aliases
-    for notebooks and existing call sites. ``spectral_radius`` /
-    ``max_real_part`` always report the true spectrum via ``eigvals``;
-    :meth:`bound_metric` is the cheap soft/structural monitoring bound.
-    Networked operators additionally accept optional ``edge_index`` /
-    ``edge_weight`` on :meth:`advance` / :meth:`inverse_advance`; per-node
-    operators ignore those kwargs.
+    :class:`~koopman_graph.KoopmanOperator`,
+    :class:`~koopman_graph.ContinuousKoopmanOperator`, and
+    :class:`~koopman_graph.GraphKoopmanOperator` satisfy it. Implement it to use your
+    own operator in :class:`~koopman_graph.GraphKoopmanModel`. Operators that act node
+    by node ignore the graph arguments.
 
     Attributes
     ----------
     latent_dim : int
-        Latent state dimension.
+        Width of the latent state.
     control_dim : int
-        Exogenous control dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     parameterization : Parameterization
-        Soft or structural parameterization mode.
+        How the matrix is built from its parameters.
     """
 
     latent_dim: int
@@ -110,12 +95,13 @@ class KoopmanOperatorContract(Protocol):
 
     @property
     def matrix(self) -> Tensor:
-        """Assembled operator matrix (``K`` or generator ``L``).
+        """Operator matrix with shape ``(latent_dim, latent_dim)``.
 
         Returns
         -------
         Tensor
-            Square assembled matrix with shape ``(latent_dim, latent_dim)``.
+            ``K`` in discrete time, the generator ``L`` in continuous time. For
+            operators with neighbor coupling, the self matrix.
         """
         ...
 
@@ -128,28 +114,27 @@ class KoopmanOperatorContract(Protocol):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Advance latent states one step (discrete) or over ``Δt`` (continuous).
+        """Advance the latent state by one step, or by ``delta_t`` in continuous time.
 
         Parameters
         ----------
         z : Tensor
             Latent states with shape ``(..., latent_dim)``.
         delta_t : float, Tensor, or None, optional
-            Continuous integration interval. Ignored for discrete operators;
-            required for continuous operators.
+            Length of the interval. Required in continuous time, ignored in discrete
+            time.
         control : Tensor or None, optional
-            Exogenous control input when ``control_dim > 0``.
+            Control input, required when ``control_dim > 0``.
         edge_index : Tensor or None, optional
-            Graph topology for networked operators. Ignored by per-node
-            operators; required by
-            :class:`~koopman_graph.operators.GraphKoopmanOperator`.
+            Graph with shape ``(2, num_edges)``. Required by operators with neighbor
+            coupling.
         edge_weight : Tensor or None, optional
-            Optional edge weights for networked operators.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Advanced latent states with the same shape as ``z``.
+            Next latent states with the shape of ``z``.
         """
         ...
 
@@ -163,47 +148,44 @@ class KoopmanOperatorContract(Protocol):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Recover the previous latent state (discrete or continuous).
+        """Recover the previous latent state.
 
         Parameters
         ----------
         z : Tensor
-            Latent states after a forward step.
+            Latent states after the forward step.
         delta_t : float, Tensor, or None, optional
-            Continuous integration interval. Ignored for discrete operators;
-            required for continuous operators.
+            Length of the interval. Required in continuous time, ignored in discrete
+            time.
         control : Tensor or None, optional
-            Control that drove the forward transition.
+            Control applied during the forward step.
         inverse_matrix : Tensor or None, optional
-            Optional precomputed discrete inverse; ignored for continuous
-            operators.
+            Precomputed inverse. Discrete time only.
         edge_index : Tensor or None, optional
-            Graph topology for networked operators. Ignored by per-node
-            operators.
+            Graph with shape ``(2, num_edges)``. Required by operators with neighbor
+            coupling.
         edge_weight : Tensor or None, optional
-            Optional edge weights for networked operators.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Recovered previous latent states.
+            Previous latent states with the shape of ``z``.
         """
         ...
 
     def bound_metric(self) -> Tensor:
-        """Return the cheap soft/structural monitoring bound.
+        """Return an inexpensive bound on the growth of the operator.
 
-        This is the non-eigendecomposition bound used for certificates and
-        training monitors. For ``"odo"``, it is the **diagonal-factor** bound,
-        not the true spectrum of assembled ``K`` / ``L``. Prefer
-        :meth:`~koopman_graph.operators.KoopmanOperator.spectral_radius` or
-        :meth:`~koopman_graph.operators.ContinuousKoopmanOperator.max_real_part`
-        for the true spectrum via ``eigvals``.
+        It bounds the spectral radius in discrete time and the largest real part of the
+        eigenvalues in continuous time. Training uses it to monitor stability without an
+        eigendecomposition. For operators with neighbor coupling it usually covers each
+        matrix on its own, and the network can still be unstable.
 
         Returns
         -------
         Tensor
-            Scalar bound metric for the active parameterization.
+            Scalar bound.
         """
         ...
 
@@ -213,33 +195,28 @@ def resolve_factory_stability_bound(
     *,
     dynamics_mode: DynamicsMode,
 ) -> float:
-    """Map built-in operator bound fields to ``koopman_max_spectral_radius``.
+    """Return the stability limit an operator was built with.
 
-    Factory, checkpoint, and model construction share one neutral knob name.
-    Domain-specific operator attributes stay as-is; call sites should use this
-    helper (or the mapping below) instead of inventing a third field name.
-
-    * Factory / checkpoint key: ``koopman_max_spectral_radius`` (both modes)
-    * Discrete operator attribute: ``max_spectral_radius``
-    * Continuous operator attribute: ``max_real_eigenvalue``
+    Discrete operators store it as ``max_spectral_radius`` and continuous operators as
+    ``max_real_eigenvalue``. The model takes both under the single name
+    ``koopman_max_spectral_radius``.
 
     Parameters
     ----------
     operator : object
-        Built-in discrete or continuous Koopman operator.
+        Koopman operator.
     dynamics_mode : {"discrete", "continuous", "stochastic"}
-        Model dynamics mode selecting which attribute to read.
-        ``"stochastic"`` uses the discrete bound attribute.
+        Time evolution of the model. ``"stochastic"`` counts as discrete.
 
     Returns
     -------
     float
-        Stability bound suitable for ``koopman_max_spectral_radius``.
+        Limit on the spectral radius, or on the decay rate in continuous time.
 
     Raises
     ------
     TypeError
-        If ``dynamics_mode`` is invalid or the expected attribute is missing.
+        If ``dynamics_mode`` is unknown or the operator does not store the limit.
     """
     if dynamics_mode == "continuous":
         bound = getattr(operator, "max_real_eigenvalue", None)
@@ -262,24 +239,90 @@ def resolve_factory_stability_bound(
     return float(bound)
 
 
+def cache_is_differentiable(cached: Tensor) -> bool:
+    """Return whether a cached matrix may be used with the current gradient mode.
+
+    A matrix assembled under ``torch.no_grad()``, for example during validation, carries
+    no graph. Using it in a training step would cut the operator parameters off from the
+    loss.
+
+    Parameters
+    ----------
+    cached : Tensor
+        Previously assembled matrix.
+
+    Returns
+    -------
+    bool
+        ``True`` when gradients are off or the cached matrix has a graph.
+    """
+    return not torch.is_grad_enabled() or cached.requires_grad
+
+
 def strict_spectral_bound(max_spectral_radius: float) -> float:
-    """Return the strict interior bound ``max_spectral_radius - epsilon``.
+    """Return the limit that eigenvalues stay strictly below.
 
     Parameters
     ----------
     max_spectral_radius : float
-        Configured spectral-radius upper limit.
+        Requested limit on the spectral radius.
 
     Returns
     -------
     float
-        Strict interior bound used by structurally stable modes.
+        ``max_spectral_radius - 1e-4``, and never less than ``1e-4``.
     """
     return max(max_spectral_radius - STABILITY_EPS_MARGIN, STABILITY_EPS_MARGIN)
 
 
+def skew_noise(like: Tensor, init_scale: float) -> Tensor:
+    """Draw skew-symmetric Gaussian noise for a start near the identity.
+
+    Used as ``K = exp(noise)`` in discrete time and ``L = noise`` in
+    continuous time. The start is then a small random rotation whose
+    eigenvalues lie exactly on the stability boundary. Unstructured noise
+    would instead start the model with growing modes: ``I + sG`` has spectral
+    radius near ``1 + s * sqrt(d)``.
+
+    Parameters
+    ----------
+    like : Tensor
+        Square matrix supplying shape, dtype, and device.
+    init_scale : float
+        Standard deviation of the off-diagonal entries.
+
+    Returns
+    -------
+    Tensor
+        Skew-symmetric matrix.
+    """
+    noise = torch.randn_like(like) * init_scale
+    return (noise - noise.T) / 2**0.5
+
+
+def coupling_noise(like: Tensor, init_scale: float) -> Tensor:
+    """Draw noise for a coupling factor that starts near zero.
+
+    Entries are scaled by ``1 / sqrt(d)`` so the operator norm stays near
+    ``2 * init_scale`` whatever the latent width.
+
+    Parameters
+    ----------
+    like : Tensor
+        Factor supplying shape, dtype, and device.
+    init_scale : float
+        Target scale of the factor's norm.
+
+    Returns
+    -------
+    Tensor
+        Noise with the shape of ``like``.
+    """
+    return torch.randn_like(like) * init_scale / max(1, like.shape[-1]) ** 0.5
+
+
 def cayley_orthogonal(skew_params: Tensor) -> Tensor:
-    """Build an orthogonal matrix via the Cayley transform.
+    """Build an orthogonal matrix with the Cayley transform.
 
     Parameters
     ----------
@@ -297,7 +340,7 @@ def cayley_orthogonal(skew_params: Tensor) -> Tensor:
 
 
 def bounded_diagonal(raw: Tensor, max_radius: float) -> Tensor:
-    """Map unconstrained parameters to a bounded diagonal matrix.
+    """Map unconstrained parameters to a diagonal matrix with bounded entries.
 
     Parameters
     ----------
@@ -309,45 +352,44 @@ def bounded_diagonal(raw: Tensor, max_radius: float) -> Tensor:
     Returns
     -------
     Tensor
-        Diagonal matrix with spectral values in ``[-max_radius, max_radius]``.
+        Diagonal matrix with entries in ``[-max_radius, max_radius]``.
     """
     values = torch.tanh(raw) * max_radius
     return torch.diag(values)
 
 
 def strict_diagonal_values(raw: Tensor, max_spectral_radius: float) -> Tensor:
-    """Map raw parameters to strictly bounded diagonal eigenvalues.
+    """Map unconstrained parameters to eigenvalues strictly inside a bound.
 
     Parameters
     ----------
     raw : Tensor
         Unconstrained diagonal parameters with shape ``(latent_dim,)``.
     max_spectral_radius : float
-        Configured spectral-radius upper limit.
+        Requested limit on the spectral radius.
 
     Returns
     -------
     Tensor
-        Diagonal eigenvalues strictly inside ``[-bound, bound]``.
+        Values strictly inside ``(-max_spectral_radius, max_spectral_radius)``.
     """
     bound = strict_spectral_bound(max_spectral_radius)
     return torch.tanh(raw) * bound
 
 
 def safe_diagonal_inverse(diag_values: Tensor) -> Tensor:
-    """Return ``diag(1 / d_i)`` with magnitude flooring that preserves sign.
+    """Return ``diag(1 / d_i)``, flooring tiny entries without changing their sign.
 
     Parameters
     ----------
     diag_values : Tensor
-        Diagonal entries (may be negative).
+        Diagonal entries, of either sign.
 
     Returns
     -------
     Tensor
-        Diagonal inverse matrix. Entries with ``|d_i| < eps`` are replaced by
-        ``sign(d_i) * eps`` before inversion so negative eigenvalues are not
-        flipped by a one-sided ``clamp_min``.
+        Diagonal inverse. Entries smaller in magnitude than the floating-point epsilon
+        are replaced by ``sign(d_i) * eps`` first.
     """
     eps = torch.finfo(diag_values.dtype).eps
     safe = torch.copysign(diag_values.abs().clamp_min(eps), diag_values)
@@ -359,22 +401,18 @@ def build_stability_certificate(
     *,
     lyapunov_matrix: Tensor | None = None,
 ) -> StabilityCertificate:
-    """Build a frozen :class:`StabilityCertificate` from a scalar margin.
-
-    Shared by discrete (unit-disk gap) and continuous (Hurwitz gap)
-    orchestrators so certificate construction stays in ``contract`` rather
-    than being re-inlined beside domain-specific bound formulas.
+    """Wrap a stability margin in a :class:`StabilityCertificate`.
 
     Parameters
     ----------
     margin : Tensor
-        Positive stability margin for the active certificate.
+        Distance to the stability limit; positive when stable.
     lyapunov_matrix : Tensor or None, optional
-        Optional positive-definite Lyapunov matrix ``P``.
+        Positive-definite matrix ``P`` of a Lyapunov function.
 
     Returns
     -------
     StabilityCertificate
-        Frozen certificate with ``margin`` and optional ``lyapunov_matrix``.
+        Certificate that holds both.
     """
     return StabilityCertificate(margin=margin, lyapunov_matrix=lyapunov_matrix)

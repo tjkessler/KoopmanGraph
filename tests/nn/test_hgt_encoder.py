@@ -143,10 +143,3 @@ def test_hgt_rejects_heads_not_dividing_width() -> None:
             heads=2,
             num_layers=1,
         )
-
-
-def test_hgt_docstring_states_optional_not_required() -> None:
-    """Honesty: HGT is optional and not required for hetero support."""
-    doc = (HGTEncoder.__doc__ or "") + (HGTDecoder.__doc__ or "")
-    assert "optional" in doc.lower()
-    assert "not" in doc.lower() and "required" in doc.lower()

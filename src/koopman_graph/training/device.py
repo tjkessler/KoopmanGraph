@@ -1,11 +1,14 @@
-"""Device resolution helpers for training."""
+"""Placement of models and data on a device."""
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
+from typing import Any
 
 import torch
 from torch import Tensor
+from torch_geometric.data import Data, HeteroData
 
 from koopman_graph.data import (
     GraphSnapshotSequence,
@@ -20,20 +23,20 @@ def resolve_device(
     model: TrainableKoopmanModel,
     device: str | torch.device | None,
 ) -> torch.device:
-    """Resolve the training device from an explicit argument or model parameters.
+    """Return the device to train on.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose parameter device is used as fallback.
+        Model whose device is used if none is given.
     device : str, torch.device, or None
-        Explicit device. When ``None``, uses the device of the first model
-        parameter, or CPU if the model has no parameters.
+        Requested device. ``None`` means the device of the first parameter, or the CPU
+        if there are no parameters.
 
     Returns
     -------
     torch.device
-        Resolved device for training or inference.
+        The device.
     """
     if device is not None:
         return torch.device(device)
@@ -47,20 +50,19 @@ def _tensor_or_mapping_to_device(
     value: Tensor | Mapping[str, Tensor] | None,
     device: torch.device,
 ) -> Tensor | dict[str, Tensor] | None:
-    """Move an optional tensor or string→tensor mapping to ``device``.
+    """Move a tensor, or a mapping of tensors, to a device.
 
     Parameters
     ----------
     value : Tensor or mapping of str to Tensor or None
-        Control tensor, observation-mask tensor, named control / mask map,
-        or ``None``.
+        Value to move.
     device : torch.device
         Target device.
 
     Returns
     -------
     Tensor or dict of str to Tensor or None
-        Device-local copy of ``value``, or ``None``.
+        The value on the device.
     """
     if value is None:
         return None
@@ -69,27 +71,62 @@ def _tensor_or_mapping_to_device(
     return value.to(device)
 
 
+def inputs_to_device(value: Any, device: torch.device) -> Any:
+    """Copy the inputs of a forecast to a device.
+
+    Parameters
+    ----------
+    value : Any
+        Tensor, graph, sequence, or a list, tuple, or mapping of these. Other values are
+        returned as they are.
+    device : torch.device
+        Target device.
+
+    Returns
+    -------
+    Any
+        The same structure on the device. Tensors that are already there are not copied.
+    """
+    if isinstance(value, Tensor):
+        return value.to(device)
+    if isinstance(value, (Data, HeteroData)):
+        if all(
+            item.device == device
+            for store in value.stores
+            for item in store.values()
+            if isinstance(item, Tensor)
+        ):
+            return value
+        return copy.copy(value).to(device)
+    if isinstance(value, (GraphSnapshotSequence, HeteroGraphSnapshotSequence)):
+        return sequence_to_device(value, device)
+    if isinstance(value, Mapping):
+        return {key: inputs_to_device(item, device) for key, item in value.items()}
+    if type(value) in (list, tuple):
+        return type(value)(inputs_to_device(item, device) for item in value)
+    return value
+
+
 def sequence_to_device(
     sequence: SnapshotSequence,
     device: torch.device,
 ) -> SnapshotSequence:
-    """Move a snapshot sequence and optional controls/timestamps/parameters.
+    """Copy a snapshot sequence to a device, with controls, times, and masks.
 
-    Preserves homogeneous vs multiplex container type (no silent cast from
-    :class:`~koopman_graph.data.HeteroGraphSnapshotSequence` to
-    :class:`~koopman_graph.data.GraphSnapshotSequence`).
+    Tensors that are already there are shared, not copied. Extra attributes of ``Data``
+    snapshots are dropped.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Sequence to move.
+        Sequence to copy.
     device : torch.device
         Target device.
 
     Returns
     -------
     GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Device-local copy of ``sequence`` with the same container family.
+        A sequence of the same type on the device.
     """
     moved_snapshots = [snapshot_to_device(snapshot, device) for snapshot in sequence]
     if isinstance(sequence, HeteroGraphSnapshotSequence):
@@ -99,9 +136,7 @@ def sequence_to_device(
             control_inputs=_tensor_or_mapping_to_device(
                 sequence.control_inputs, device
             ),
-            timestamps=(
-                None if sequence.timestamps is None else sequence.timestamps.to(device)
-            ),
+            timestamps=sequence.timestamps,  # Read as Python numbers only.
             observation_masks=_tensor_or_mapping_to_device(
                 sequence.observation_masks, device
             ),
@@ -118,9 +153,7 @@ def sequence_to_device(
             if sequence.control_inputs is None
             else sequence.control_inputs.to(device)
         ),
-        timestamps=(
-            None if sequence.timestamps is None else sequence.timestamps.to(device)
-        ),
+        timestamps=sequence.timestamps,  # Read as Python numbers only.
         parameter_trajectory=(
             None
             if sequence.parameter_trajectory is None

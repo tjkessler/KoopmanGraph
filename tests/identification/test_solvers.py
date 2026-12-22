@@ -134,11 +134,12 @@ def test_varpro_raises_not_implemented() -> None:
         identify_operator(pairs, IdentificationConfig(solver="varpro"))
 
 
-def test_constrained_ls_projects_spectral_radius() -> None:
-    """Constrained LS scales ``ρ(K)`` onto the unit disk.
+def test_constrained_ls_bounds_spectral_radius() -> None:
+    """Constrained LS keeps ``ρ(K)`` in the unit disk.
 
-    Synthetic ground truth: an expanding map with ``ρ=2``; after
-    projection ``ρ≤1`` within construction tolerance.
+    Synthetic ground truth: an expanding map with ``ρ=2``; the constraint is
+    active, so the constrained fit sits on ``ρ=1`` within construction
+    tolerance.
     """
     true_k = torch.tensor([[2.0, 0.0], [0.0, 1.5]], dtype=torch.float64)
     pairs = _linear_pairs(true_k, n_samples=40)

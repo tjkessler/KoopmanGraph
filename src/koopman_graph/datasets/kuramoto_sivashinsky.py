@@ -46,7 +46,7 @@ def _validate_positive_int(name: str, value: int, *, minimum: int = 1) -> None:
 
 
 class KuramotoSivashinskyBenchmark:
-    """1D Kuramoto–Sivashinsky PDE on a path or ring discretization.
+    """Simulated Kuramoto-Sivashinsky equation, a chaotic wave model in one dimension.
 
     Integrates the periodic KS equation with a spectral ETDRK4 scheme
     (Kassam & Trefethen), the classic chaotic stress test used in EDMD
@@ -91,7 +91,8 @@ class KuramotoSivashinskyBenchmark:
         burn_in : int, optional
             Discarded transient steps. Default is ``100``.
         seed : int, optional
-            RNG seed for the initial field (``None`` = unseeded).
+            RNG seed for the noise on the initial field. ``None`` uses a fixed field
+            without noise, so every run is the same.
         dtype : torch.dtype, optional
             Feature dtype. Default is ``torch.float32``.
 

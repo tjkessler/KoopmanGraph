@@ -1,12 +1,8 @@
-"""Node-orbit partitions for symmetry-adapted networked operators.
+"""Find groups of nodes that a graph's symmetries map onto each other.
 
-Orbit finding uses the ``[symmetry]`` optional extra (``networkx``) for an
-approximate Weisfeiler–Lehman color refinement, or soft-optional ``pynauty``
-for exact automorphism orbits. When neither backend is available,
-:func:`node_orbit_partition` returns the identity partition and warns.
-
-Symmetry is an inductive bias: approximate orbits can mis-tie operator blocks.
-An explicit ``orbit_partition`` always wins over auto-detection.
+Such a group is called an orbit. :func:`~koopman_graph.graph_utils.node_orbit_partition`
+finds the orbits, and graph operators can share matrices within them
+(``orbit_partition``).
 """
 
 from __future__ import annotations
@@ -26,26 +22,24 @@ def validate_orbit_partition(
     partition: Sequence[Sequence[int]],
     num_nodes: int,
 ) -> OrbitPartition:
-    """Validate and normalize a node-orbit partition.
+    """Check a partition of the nodes and return it in standard order.
 
     Parameters
     ----------
     partition : sequence of sequence of int
-        Candidate orbits. Must cover ``{0, …, N-1}`` exactly once.
+        Groups of nodes. Every node must be in exactly one.
     num_nodes : int
-        Expected node count ``N``.
+        Number of nodes ``N``.
 
     Returns
     -------
     tuple of tuple of int
-        Frozen orbits sorted by minimum node index; nodes within each orbit
-        sorted ascending.
+        Groups ordered by their smallest node, with sorted nodes.
 
     Raises
     ------
     ValueError
-        If the partition is empty, has out-of-range indices, or is not a
-        partition of ``range(num_nodes)``.
+        If a group is empty, or a node is missing, repeated, or out of range.
     """
     if num_nodes < 1:
         msg = f"num_nodes must be positive, got {num_nodes}"
@@ -84,25 +78,23 @@ def validate_orbit_partition(
 
 
 def identity_orbit_partition(num_nodes: int) -> OrbitPartition:
-    """Return the singleton partition ``((0,), (1,), …, (N-1,))``.
+    """Return the partition in which every node is its own group.
 
     Parameters
     ----------
-
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes, at least one.
 
     Returns
     -------
-
     OrbitPartition
-        See summary line.
+        ``((0,), (1,), …)``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``num_nodes < 1``.
+    """
     if num_nodes < 1:
         msg = f"num_nodes must be positive, got {num_nodes}"
         raise ValueError(msg)
@@ -110,21 +102,26 @@ def identity_orbit_partition(num_nodes: int) -> OrbitPartition:
 
 
 def node_orbit_index(partition: OrbitPartition, num_nodes: int) -> Tensor:
-    """Map each node to its orbit index in ``partition``.
+    """Return the group of each node.
 
     Parameters
     ----------
-
     partition : OrbitPartition
-        See the function signature / summary for ``partition``.
+        Groups that cover all nodes.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes ``N``.
 
     Returns
     -------
-
     Tensor
-        See summary line."""
+        Integer tensor with shape ``(N,)``. Groups are numbered from ``0`` in the order
+        of their smallest nodes.
+
+    Raises
+    ------
+    ValueError
+        If a group is empty, or a node is missing, repeated, or out of range.
+    """
     validated = validate_orbit_partition(partition, num_nodes)
     mapping = torch.empty(num_nodes, dtype=torch.long)
     for orbit_id, orbit in enumerate(validated):
@@ -137,33 +134,28 @@ def hyperedge_two_section(
     hyperedge_index: Tensor,
     num_nodes: int,
 ) -> Tensor:
-    """Build an undirected 2-section edge index from hyperedge incidence.
+    """Convert hyperedges to edges between all nodes they contain.
+
+    The result is called the 2-section of the hypergraph.
 
     Parameters
     ----------
-
     hyperedge_index : Tensor
-        See the function signature / summary for ``hyperedge_index``.
+        Pairs of node (row 0) and hyperedge (row 1) with shape ``(2, nnz)``.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes, at least one. Node ids are not checked against it.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        Edge index with shape ``(2, num_edges)`` on the CPU, sorted, in both directions,
+        without self-loops.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid.
-
-    Notes
-    -----
-
-    Nodes that co-appear in any hyperedge become pairwise undirected edges
-    (both directions). Used for ``auto_orbits`` on hypergraph operators."""
+        If ``hyperedge_index`` does not have two rows or ``num_nodes < 1``.
+    """
     if hyperedge_index.ndim != 2 or hyperedge_index.shape[0] != 2:
         msg = (
             "hyperedge_index must have shape (2, nnz), "
@@ -194,27 +186,25 @@ def hyperedge_two_section(
 
 
 def _edge_index_to_networkx(edge_index: Tensor, num_nodes: int):
-    """Build an undirected ``networkx.Graph`` (call-site import).
+    """Build an undirected ``networkx`` graph.
 
     Parameters
     ----------
-
     edge_index : Tensor
-        See the function signature / summary for ``edge_index``.
+        Edge index with shape ``(2, num_edges)``. Self-loops are dropped.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes.
 
     Returns
     -------
-
-    object
-        See summary line.
+    networkx.Graph
+        Graph with nodes ``0`` to ``num_nodes - 1``.
 
     Raises
     ------
-
     ImportError
-        Raised when inputs are invalid."""
+        If networkx is not installed.
+    """
     try:
         import networkx as nx
     except ImportError as exc:
@@ -237,21 +227,23 @@ def _edge_index_to_networkx(edge_index: Tensor, num_nodes: int):
 
 
 def _orbits_from_wl(edge_index: Tensor, num_nodes: int) -> OrbitPartition:
-    """Approximate orbits via Weisfeiler–Lehman color refinement (networkx).
+    """Group nodes by Weisfeiler-Lehman color refinement.
+
+    Nodes in the same orbit always get the same color. Nodes in different orbits can
+    share a color too, so groups may be too large.
 
     Parameters
     ----------
-
     edge_index : Tensor
-        See the function signature / summary for ``edge_index``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes.
 
     Returns
     -------
-
-    OrbitPartition
-        See summary line."""
+    tuple of tuple of int
+        Groups of nodes with equal color.
+    """
     graph = _edge_index_to_networkx(edge_index, num_nodes)
     colors = {node: graph.degree(node) for node in graph.nodes()}
     for _ in range(max(num_nodes, 1)):
@@ -261,7 +253,8 @@ def _orbits_from_wl(edge_index: Tensor, num_nodes: int) -> OrbitPartition:
                 sorted(colors[nbr] for nbr in graph.neighbors(node))
             )
             refined[node] = (colors[node], neighbor_colors)
-        # Relabel colors by sorted unique signatures for stable IDs.
+        # Number the colors in sorted order, so results do not depend on iteration
+        # order.
         signatures = sorted(set(refined.values()))
         mapping = {sig: idx for idx, sig in enumerate(signatures)}
         new_colors = {node: mapping[refined[node]] for node in graph.nodes()}
@@ -277,27 +270,25 @@ def _orbits_from_wl(edge_index: Tensor, num_nodes: int) -> OrbitPartition:
 
 
 def _orbits_from_pynauty(edge_index: Tensor, num_nodes: int) -> OrbitPartition:
-    """Exact automorphism orbits via ``pynauty`` (soft-optional).
+    """Compute the exact orbits with ``pynauty``.
 
     Parameters
     ----------
-
     edge_index : Tensor
-        See the function signature / summary for ``edge_index``.
+        Edge index with shape ``(2, num_edges)``, read as undirected.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes.
 
     Returns
     -------
-
-    OrbitPartition
-        See summary line.
+    tuple of tuple of int
+        Orbits of the symmetry group of the graph.
 
     Raises
     ------
-
     ImportError
-        Raised when inputs are invalid."""
+        If pynauty is not installed.
+    """
     try:
         import pynauty
     except ImportError as exc:
@@ -323,7 +314,7 @@ def _orbits_from_pynauty(edge_index: Tensor, num_nodes: int) -> OrbitPartition:
         directed=False,
         adjacency_dict=adjacency,
     )
-    # pynauty exposes ``autgrp`` (nauty); older docs sometimes said ``autgroup``.
+    # pynauty versions differ in the name of this function.
     aut_fn = getattr(pynauty, "autgrp", None) or getattr(pynauty, "autgroup", None)
     if aut_fn is None:  # pragma: no cover - defensive
         msg = "pynauty.autgrp is unavailable"
@@ -341,23 +332,34 @@ def node_orbit_partition(
     num_nodes: int,
     method: OrbitMethod = "auto",
 ) -> OrbitPartition:
-    """Compute a node-orbit partition for an undirected graph.
+    """Find groups of nodes that the symmetries of a graph map onto each other.
+
+    Edges are read as undirected, and edge weights and node features are not considered.
 
     Parameters
     ----------
     edge_index : Tensor
-        Edge index ``(2, E)`` (undirected graphs may list both directions).
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     method : {"auto", "exact"}, optional
-        ``"exact"`` requires ``pynauty``. ``"auto"`` prefers ``pynauty`` when
-        installed, otherwise Weisfeiler–Lehman via ``networkx``, otherwise the
-        identity partition with a warning.
+        ``"exact"`` needs the ``pynauty`` package. ``"auto"`` (default) uses it when
+        installed. Otherwise it compares neighborhoods with networkx (``symmetry``
+        extra), which can put nodes of different orbits in one group. Without either
+        package every node is its own group, with a warning.
 
     Returns
     -------
     tuple of tuple of int
-        Orbit partition of ``{0, …, N-1}``.
+        Groups ordered by their smallest node.
+
+    Raises
+    ------
+    ValueError
+        If ``method`` is unknown, ``num_nodes`` is below 1, or ``edge_index`` does not
+        have shape ``(2, E)``.
+    ImportError
+        If ``method="exact"`` and ``pynauty`` is not installed.
     """
     if method not in {"auto", "exact"}:
         msg = f"method must be 'auto' or 'exact', got {method!r}"
@@ -396,29 +398,28 @@ def apply_orbit_self(
     orbit_matrices: Sequence[Tensor],
     node_orbit: Tensor,
 ) -> Tensor:
-    """Apply per-orbit self maps: ``z_next[i] = z[i] @ K_{orbit(i)}.T``.
+    """Multiply each node state by the matrix of its orbit.
 
     Parameters
     ----------
-
     z : Tensor
-        See the function signature / summary for ``z``.
-    orbit_matrices : Sequence[Tensor]
-        See the function signature / summary for ``orbit_matrices``.
+        Latent states with shape ``(num_nodes, latent_dim)``.
+    orbit_matrices : sequence of Tensor
+        One matrix with shape ``(latent_dim, latent_dim)`` per orbit.
     node_orbit : Tensor
-        See the function signature / summary for ``node_orbit``.
+        Orbit of each node, with shape ``(num_nodes,)``.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        ``z[i] @ K.T`` for each node, with the shape of ``z``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``z`` does not have two dimensions, or ``node_orbit`` has the wrong shape or
+        an orbit without a matrix.
+    """
     if z.ndim != 2:
         msg = f"z must have shape (num_nodes, latent_dim), got {tuple(z.shape)}"
         raise ValueError(msg)
@@ -426,6 +427,14 @@ def apply_orbit_self(
     if node_orbit.shape != (num_nodes,):
         msg = (
             f"node_orbit must have shape ({num_nodes},), got {tuple(node_orbit.shape)}"
+        )
+        raise ValueError(msg)
+    if num_nodes and not (
+        int(node_orbit.min()) >= 0 and int(node_orbit.max()) < len(orbit_matrices)
+    ):
+        msg = (
+            f"node_orbit entries must lie in [0, {len(orbit_matrices)}), got "
+            f"[{int(node_orbit.min())}, {int(node_orbit.max())}]"
         )
         raise ValueError(msg)
     z_next = torch.empty_like(z)
@@ -442,29 +451,27 @@ def assemble_orbit_self_blocks(
     node_orbit: Tensor,
     num_nodes: int,
 ) -> Tensor:
-    """Stack per-node self blocks ``(N, d, d)`` from orbit matrices.
+    """Return the matrix of every node, given one per orbit.
 
     Parameters
     ----------
-
-    orbit_matrices : Sequence[Tensor]
-        See the function signature / summary for ``orbit_matrices``.
+    orbit_matrices : sequence of Tensor
+        One matrix with shape ``(latent_dim, latent_dim)`` per orbit.
     node_orbit : Tensor
-        See the function signature / summary for ``node_orbit``.
+        Orbit of each node, with shape ``(num_nodes,)``.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes ``N``.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        Matrices with shape ``(N, latent_dim, latent_dim)``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``orbit_matrices`` is empty.
+    """
     if not orbit_matrices:
         msg = "orbit_matrices must be non-empty"
         raise ValueError(msg)

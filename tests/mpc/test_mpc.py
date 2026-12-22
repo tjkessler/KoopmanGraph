@@ -145,7 +145,7 @@ def test_mpc_infeasible_qp_raises() -> None:
         R=torch.eye(1),
         u_min=torch.tensor([-0.01]),
         u_max=torch.tensor([0.01]),
-        # Current state is 0; force an impossible stage-0 output band.
+        # From 0, inputs of at most 0.01 cannot reach this band.
         y_min=torch.tensor([5.0, 5.0]),
         y_max=torch.tensor([6.0, 6.0]),
     )
@@ -198,7 +198,7 @@ def _calibrated_uq(
     _patch_zero_predict(model)
     edge_index = _two_node_edge_index()
     sequences = []
-    for _ in range(8):
+    for _ in range(9):  # smallest set with a finite 90% quantile
         snaps = [Data(x=torch.zeros(2, 2), edge_index=edge_index)]
         for _horizon in range(steps):
             snaps.append(
@@ -323,10 +323,9 @@ def test_mpc_tightened_bounds_strictly_inside() -> None:
     )
     assert a_tight.shape == a_plain.shape
     # Upper bounds for stages with positive margin are strictly smaller.
-    # Layout: H+1 stages × F features of upper bounds only (no u rows).
-    assert u_tight[2] < u_plain[2]  # stage 1, feature 0
-    assert u_tight[4] < u_plain[4]  # stage 2, feature 0
-    assert u_tight[0] == pytest.approx(u_plain[0])  # stage 0 unshrunk
+    # Layout: stages 1..H × F features (no u rows, no stage-0 rows).
+    assert a_tight.shape[0] == 4
+    np.testing.assert_allclose(u_plain - u_tight, [0.1, 0.1, 0.2, 0.2])
 
 
 def test_mpc_tightened_more_conservative_closed_loop() -> None:
@@ -400,7 +399,7 @@ def test_mpc_tightened_reduces_noisy_violations() -> None:
             try:
                 action = controller.solve(current, reference)
             except RuntimeError:
-                # Stage-0 infeasibility after a bound breach counts as a violation.
+                # An infeasible QP counts as a violation.
                 violations += 1
                 break
             with torch.no_grad():
@@ -600,11 +599,11 @@ def test_validate_mpc_model_rejects_unsupported_operators() -> None:
         _validate_mpc_model(continuous)
 
     graph = GraphKoopmanModel(**common, koopman="graph")
-    with pytest.raises(ValueError, match="graph/hypergraph"):
+    with pytest.raises(ValueError, match="couple nodes"):
         _validate_mpc_model(graph)
 
     hyper = GraphKoopmanModel(**common, koopman="hypergraph")
-    with pytest.raises(ValueError, match="graph/hypergraph"):
+    with pytest.raises(ValueError, match="couple nodes"):
         _validate_mpc_model(hyper)
 
     uncontrolled = GraphKoopmanModel(

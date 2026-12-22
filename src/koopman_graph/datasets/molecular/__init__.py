@@ -1,20 +1,11 @@
-"""Molecular / MD dataset helpers (optional ``[md]`` toolchain).
+"""Molecular trajectories as contact graphs.
 
-Capability layout
------------------
-``contact_graph``
-    Unit-aware contact ``edge_index`` builders from coordinates in
-    nanometres (no mdtraj required).
-``synthetic``
-    Seeded two-state Markov teaching trajectory and package-relative FAIR
-    metadata
-    (:func:`~koopman_graph.datasets.molecular.generate_synthetic_two_state`).
-``md_io``
-    Lazy ``[md]`` boundary for mdtraj-backed trajectory I/O stubs.
-    Importing this package does **not** import mdtraj.
-
-Positioning: diagnostic / teaching path — not Folding@home scale and not a
-PyEMMA replacement.
+:func:`~koopman_graph.datasets.molecular.generate_synthetic_two_state` returns a
+trajectory whose slow timescale is known exactly.
+:func:`~koopman_graph.datasets.molecular.load_md_trajectory` reads your own simulation
+(``md`` extra, which installs mdtraj).
+:func:`~koopman_graph.datasets.molecular.contact_edge_index` turns coordinates into a
+contact graph.
 """
 
 from koopman_graph.datasets.molecular.contact_graph import (

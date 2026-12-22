@@ -15,7 +15,7 @@ import koopman_graph.analysis.explain as explain_mod
 
 
 def _unsupported_explain_model(**overrides: object) -> SimpleNamespace:
-    """Return a model-shaped object for explain-MVP validation."""
+    """Return a model-shaped object for the checks of explain_representation."""
     attributes: dict[str, object] = {
         "n_delays": 1,
         "control_dim": 0,
@@ -55,7 +55,7 @@ def test_explain_wrapper_rejects_non_tensor_forecast() -> None:
     [
         (
             _unsupported_explain_model(uses_hetero_koopman=True),
-            "RelGraph / hetero_graph",
+            "one node type",
         ),
         (
             _unsupported_explain_model(uses_hypergraph_koopman=True),
@@ -63,7 +63,7 @@ def test_explain_wrapper_rejects_non_tensor_forecast() -> None:
         ),
         (
             _unsupported_explain_model(adaptive_topology=object()),
-            "adaptive / learned",
+            "learn their edges",
         ),
     ],
 )
@@ -71,7 +71,7 @@ def test_explain_rejects_unsupported_model_modes(
     model: SimpleNamespace,
     message: str,
 ) -> None:
-    """Explain-MVP validation covers hetero, hypergraph, and adaptive."""
+    """Typed, hypergraph, and learned-edge models raise."""
     with pytest.raises(ValueError, match=message):
         explain_mod._reject_unsupported_model(model)  # type: ignore[arg-type]
 

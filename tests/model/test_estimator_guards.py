@@ -117,16 +117,16 @@ def test_estimator_propagation_rollout_and_objectives_gaps() -> None:
         model._rollout(_multiplex_snapshot(), steps=1)
     with pytest.raises(ValueError, match="history / delay embedding"):
         model.predict(_multiplex_snapshot(), steps=1, history=torch.randn(1, 4, 3))
-    with pytest.raises(TypeError, match="requires a HeteroData origin"):
+    with pytest.raises(TypeError, match="requires a HeteroData snapshot"):
         model.predict(torch.randn(4, 3), steps=1)
 
     # Swap RelGraph peers for GNN modules after construction.
     broken = _multiplex_model(num_relations=1)
     broken.encoder = GNNEncoder(3, 8, 4)
     broken.decoder = GNNDecoder(4, 8, 3)
-    with pytest.raises(TypeError, match="HeteroData forward requires"):
+    with pytest.raises(TypeError, match="HeteroData input requires"):
         broken(_multiplex_snapshot())
-    with pytest.raises(TypeError, match="Hetero rollout requires RelGraphEncoder"):
+    with pytest.raises(TypeError, match="forecasts require a RelGraphEncoder"):
         broken._rollout_hetero(_multiplex_snapshot(), steps=1)
 
     op = HeteroGraphKoopmanOperator(2, 1)

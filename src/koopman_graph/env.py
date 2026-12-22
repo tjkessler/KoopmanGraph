@@ -1,32 +1,12 @@
-"""Gymnasium environment wrapper for latent-space graph control.
+"""A Gymnasium environment in which an agent controls a trained model.
 
-Optional dependency convention
-------------------------------
-Gymnasium is an optional ``[rl]`` extra. This module soft-imports it at load
-time so ``import koopman_graph.env`` and
-``from koopman_graph.env import GraphKoopmanEnv``
-succeed without Gymnasium installed. Construction fails at call time via
-:func:`_require_gymnasium` with install guidance. Soft import is required here
-because :class:`GraphKoopmanEnv` subclasses ``gymnasium.Env`` when available.
-
-For optional dependencies that are not base classes (e.g. ``h5py`` in METR-LA
-loaders), prefer a call-site ``import`` that raises ``ImportError`` with the
-same install-guidance style. Never fail the core package import for an optional
-extra.
-
-Heterogeneous observation layout
---------------------------------
-For ``koopman="hetero_graph"`` models the observation is the row-major
-flatten of the latent state. Shared-d path: stacked block ``Z`` with shape
-``(N, d)`` where ``N = Σ_τ N_τ``;
-:meth:`GraphKoopmanEnv.reshape_observation` restores ``(N, d)``. Opt-in
-unequal ``d_τ`` (``latent_dims``): flat vector of length ``Σ_τ N_τ·d_τ``
-(same C-order type blocks as :mod:`koopman_graph.data.hetero_layout`);
-reshape restores that 1-D layout.
+Needs the ``rl`` extra (``pip install koopman-graph[rl]``). Without it, the import
+works, and creating an environment raises an ``ImportError``.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -39,7 +19,9 @@ from koopman_graph.data import GraphSnapshotSequence, HeteroGraphSnapshotSequenc
 from koopman_graph.data.hetero_layout import stack_typed_features, stacked_latent_numel
 from koopman_graph.data.validation import require_no_hyperedges
 from koopman_graph.graph_utils import (
+    TopologyAtFn,
     advance_and_decode,
+    call_topology_at,
     propagate_latent,
     snapshot_edge_weight,
     snapshot_to_device,
@@ -48,6 +30,7 @@ from koopman_graph.nn.heterogeneous import (
     resolve_multiplex_relation_inputs,
     resolve_typed_relation_inputs,
 )
+from koopman_graph.nn.predicted_topology import resolve_rollout_topology_at
 from koopman_graph.protocols import ModeShapeModel
 
 try:
@@ -68,12 +51,12 @@ _GYMNASIUM_IMPORT_ERROR = (
 
 
 def _require_gymnasium() -> tuple[Any, Any]:
-    """Return Gymnasium modules or raise a helpful import error.
+    """Return the Gymnasium modules, or explain how to install them.
 
     Returns
     -------
     tuple
-        ``(gymnasium, spaces)`` modules.
+        The modules ``gymnasium`` and ``gymnasium.spaces``.
 
     Raises
     ------
@@ -86,18 +69,18 @@ def _require_gymnasium() -> tuple[Any, Any]:
 
 
 def flatten_latent(z: Tensor) -> np.ndarray:
-    """Flatten node latent states for Gymnasium observations.
+    """Turn latent states into an observation vector.
 
     Parameters
     ----------
     z : Tensor
-        Shared-d latents ``(num_nodes, latent_dim)``, or rectangular flat
-        latents ``(Σ N_τ·d_τ,)``.
+        Latent states ``(num_nodes, latent_dim)``, or a vector if node types have
+        different widths.
 
     Returns
     -------
     ndarray
-        Observation vector (``float32``) with length ``z.numel()``.
+        Vector of type ``float32`` with all entries, node by node.
     """
     return z.detach().cpu().numpy().astype(np.float32, copy=False).reshape(-1)
 
@@ -109,25 +92,30 @@ def unflatten_latent(
     latent_dim: int,
     obs_numel: int | None = None,
 ) -> Tensor:
-    """Reshape a flattened observation back to latent features.
+    """Turn an observation vector back into latent states.
 
     Parameters
     ----------
     observation : ndarray
-        Flattened latent vector.
+        Observation.
     num_nodes : int
-        Number of graph nodes (stacked ``Σ_τ N_τ`` when hetero).
+        Number of nodes, of all types together.
     latent_dim : int
-        Shared latent width ``d`` (ignored when ``obs_numel`` is set for
-        rectangular layouts).
+        Number of latent coordinates per node.
     obs_numel : int or None, optional
-        When set (rectangular ``Σ N_τ·d_τ``), validate against this length
-        and return a 1-D tensor of that size instead of ``(N, d)``.
+        Length of the observation if node types have different widths. The result is
+        then a vector.
 
     Returns
     -------
     Tensor
-        Latent tensor with shape ``(num_nodes, latent_dim)`` or ``(obs_numel,)``.
+        Latent states ``(num_nodes, latent_dim)``, or a vector of length ``obs_numel``.
+
+    Raises
+    ------
+    ValueError
+        If the length of ``observation`` is not ``obs_numel`` or, without it,
+        ``num_nodes * latent_dim``.
     """
     if obs_numel is not None:
         if observation.size != obs_numel:
@@ -145,17 +133,17 @@ def unflatten_latent(
 
 
 def _reference_num_nodes(sequence: ReferenceSequence) -> int:
-    """Return stacked node count for observation sizing.
+    """Return the number of nodes, of all types together.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Reference trajectory.
+        Sequence from which episodes start.
 
     Returns
     -------
     int
-        ``N`` (homo / multiplex) or ``Σ_τ N_τ`` (typed hetero).
+        Number of nodes.
     """
     if isinstance(sequence, HeteroGraphSnapshotSequence):
         return int(sequence.num_nodes_total)
@@ -163,83 +151,50 @@ def _reference_num_nodes(sequence: ReferenceSequence) -> int:
 
 
 class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[misc]
-    """Gymnasium environment for closed-loop control in Koopman latent space.
+    """Environment in which the control inputs of a model are the actions.
 
-    Requires the optional ``[rl]`` extra (``pip install koopman-graph[rl]``).
-    Importing this class succeeds without Gymnasium; constructing an instance
-    raises ``ImportError`` until the extra is installed.
+    An episode starts from a snapshot of a sequence. The agent sees the latent state as
+    a vector and chooses a control input. The model advances the latent state by one
+    step and decodes it, and your function computes the reward from the decoded
+    snapshot. The model never changes. Since the agent learns from the model and not
+    from the real system, check the resulting controls in a simulator or on data. The
+    approach follows Recursive Koopman Learning (Zhang et al., CoRL 2025).
 
-    The environment exposes flattened latent node states as observations and
-    global control vectors as actions. Each ``step`` applies the learned Koopman
-    operator in latent space, decodes to physical node features, and evaluates
-    a user-supplied reward on the decoded graph snapshot.
+    Limits:
 
-    The encoder and decoder are frozen during interaction; only the action
-    (control input) changes the latent transition. This mirrors latent-space MPC
-    and actor-critic pipelines described in Recursive Koopman Learning
-    (Zhang et al., CoRL 2025): a fixed lifting map provides a low-dimensional
-    linear control interface while rewards are defined on interpretable physical
-    states.
-
-    Heterogeneous models (``koopman="hetero_graph"``) use
-    :class:`~koopman_graph.data.HeteroGraphSnapshotSequence` references.
-    Shared-d observations flatten ``(Σ_τ N_τ) · d`` in the operator
-    ``node_types`` order; :meth:`reshape_observation` restores ``(N, d)``.
-    With opt-in ``latent_dims`` (unequal ``d_τ``), the observation length is
-    ``Σ_τ N_τ·d_τ`` and reshape restores the flat 1-D layout (see module
-    ``Heterogeneous observation layout``). This documents the Gymnasium
-    vector layout only; it does not imply type-balanced rewards or certified
-    control performance. Rewards receive decoded ``HeteroData`` snapshots;
-    there is no silent cast to homogeneous ``Data``. Typed operators
-    currently reject ``control_dim > 0``, so controlled typed envs are
-    unavailable until that operator support lands; multiplex controlled
-    hetero envs work today.
-
-    **Limitations.** Rewards see decoded states that depend on a frozen
-    encoder/decoder trained offline. Global controls with shape
-    ``(control_dim,)`` are supported; per-node action spaces are not. Topology
-    is held fixed from the reset snapshot for the episode; sequences with
-    :attr:`~koopman_graph.data.GraphSnapshotSequence.is_dynamic_topology`
-    ``True`` are rejected at construction. Discrete models advance by one
-    ``K``-step per ``step`` call; only continuous models honor a custom
-    ``delta_t`` integration interval.
+    * The control input is one vector for the whole graph.
+    * The graph of the starting snapshot is kept during the episode, unless the
+      model learns or predicts its edges. Sequences whose graph changes over
+      time are refused.
+    * Models with several edge types work and give ``HeteroData`` snapshots to
+      the reward function. Models with several node types have no control
+      inputs.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Trained controlled model with ``control_dim > 0``.
+        Trained model with ``control_dim > 0`` and ``n_delays=1``.
     reference_sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Sequence supplying reset snapshots and fixed episode topology.
-        Must have ``is_dynamic_topology=False``. Container type must match
-        the model (homo vs hetero).
+        Sequence with a fixed graph from which episodes start, of the type that the
+        model was trained on.
     reward_fn : callable
-        ``reward_fn(decoded_snapshot, step_index) -> float`` where
-        ``decoded_snapshot`` is a PyG ``Data`` (homogeneous) or
-        ``HeteroData`` (hetero) object with physical node features and
-        ``step_index`` counts environment steps since ``reset``.
+        ``reward_fn(decoded_snapshot, step_index) -> float``. ``step_index`` counts the
+        steps of the episode from zero.
     control_low : float or sequence of float, optional
-        Lower bounds for the action space. Default is ``-1.0``.
+        Lower bound of the control input. Default is ``-1.0``.
     control_high : float or sequence of float, optional
-        Upper bounds for the action space. Default is ``1.0``.
+        Upper bound of the control input. Default is ``1.0``.
     max_episode_steps : int, optional
-        Maximum steps per episode. Default is ``50``.
+        Steps per episode. Default is ``50``.
     start_index : int or None, optional
-        Fixed reference-sequence index for every ``reset``. When set,
-        ``random_start`` is ignored.
+        Always start from this snapshot. Replaces ``random_start``.
     random_start : bool, optional
-        Sample a random reference snapshot on each ``reset``. Default is
-        ``True``.
+        Start each episode from a random snapshot. Default is ``True``.
     delta_t : float or None, optional
-        Integration interval for continuous latent advance on each ``step``.
-        When ``None`` (default), uses ``model.time_step`` via
-        :meth:`~koopman_graph.model.GraphKoopmanModel.resolve_delta_t`. For continuous
-        models this enables closed-loop control at a horizon other than the
-        training ``time_step``. For discrete models, ``delta_t`` must be
-        ``None`` or equal to ``model.time_step`` (strict check); irregular
-        stepping is not supported in discrete mode.
+        Time per environment step. ``None`` (default) means the ``time_step`` of the
+        model. Only continuous models accept another value.
     device : torch.device or str or None, optional
-        Device for model inference. Defaults to the model's current parameter
-        device.
+        Device for the data. It must be that of the model, which is the default.
     """
 
     metadata: dict[str, Any] = {"render_modes": []}
@@ -258,34 +213,45 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         delta_t: float | None = None,
         device: torch.device | str | None = None,
     ) -> None:
-        """Initialize the latent-space Gymnasium environment.
+        """Create the environment.
 
         Parameters
         ----------
-        model
-            Value for ``model``.
-        reference_sequence
-            Value for ``reference_sequence``.
-        reward_fn
-            Value for ``reward_fn``.
-        control_low
-            Value for ``control_low``.
-        control_high
-            Value for ``control_high``.
-        max_episode_steps
-            Value for ``max_episode_steps``.
-        start_index
-            Value for ``start_index``.
-        random_start
-            Value for ``random_start``.
-        delta_t
-            Value for ``delta_t``.
-        device
-            Value for ``device``.
+        model : GraphKoopmanModel
+            Trained model with ``control_dim > 0``.
+        reference_sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
+            Sequence with a fixed graph and no hyperedges from which episodes start.
+        reward_fn : callable
+            ``reward_fn(decoded_snapshot, step_index) -> float``.
+        control_low : float or sequence of float, optional
+            Lower bound, one number or one per control input. Default is ``-1.0``.
+        control_high : float or sequence of float, optional
+            Upper bound, one number or one per control input. Default is ``1.0``.
+        max_episode_steps : int, optional
+            Steps per episode, at least 1. Default is ``50``.
+        start_index : int or None, optional
+            Always start from this snapshot. Replaces ``random_start``.
+        random_start : bool, optional
+            Start each episode from a random snapshot. Default is ``True``.
+        delta_t : float or None, optional
+            Time per environment step. ``None`` means the ``time_step`` of the model,
+            the only value that discrete models accept.
+        device : torch.device or str or None, optional
+            Device for the data. It must be that of the model, which is the default.
+
+        Raises
+        ------
+        ImportError
+            If Gymnasium is not installed.
+        TypeError
+            If the model or the sequence has an unsuitable type.
+        ValueError
+            If a size, bound, or index is invalid, the graph changes over time, or
+            ``delta_t`` does not suit the model.
         """
         _require_gymnasium()
-        # Duck-type against the ModeShapeModel / trainable façade surface so
-        # ``env`` does not import ``koopman_graph.model`` (import cycle).
+        # Checked by attributes, because importing ``koopman_graph.model`` here would
+        # be circular.
         required = (
             "encode",
             "decoder",
@@ -304,6 +270,9 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
             and bool(getattr(model.koopman, "is_rectangular", False))
             and int(model.control_dim) == 0
         )
+        if getattr(model, "n_delays", 1) > 1:
+            msg = "GraphKoopmanEnv does not support models with n_delays > 1"
+            raise ValueError(msg)
         if model.control_dim < 0:
             msg = f"model.control_dim must be non-negative, got {model.control_dim}"
             raise ValueError(msg)
@@ -357,7 +326,7 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         if (
             not model.is_continuous
             and delta_t is not None
-            and not np.isclose(delta_t, model.time_step)
+            and not math.isclose(delta_t, model.time_step, rel_tol=1e-4)
         ):
             msg = (
                 "discrete models require delta_t is None or equal to "
@@ -462,6 +431,7 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
 
         self._edge_index: Tensor | None = None
         self._edge_weight: Tensor | None = None
+        self._topology_at: TopologyAtFn | None = None
         self._edge_indices: list[Tensor] | None = None
         self._edge_weights: list[Tensor | None] | None = None
         self._topology_template: HeteroData | None = None
@@ -469,37 +439,21 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         self._step_count = 0
         self._start_index = 0
 
-        self._freeze_model()
-
-    def _freeze_model(self) -> None:
-        """Freeze encoder/decoder and run the model in eval mode.
-
-        Notes
-        -----
-        Internal helper with no parameters.
-        """
         self.model.eval()
-        for parameter in self.model.encoder.parameters():
-            parameter.requires_grad_(False)
-        for parameter in self.model.decoder.parameters():
-            parameter.requires_grad_(False)
 
     def reshape_observation(self, observation: np.ndarray) -> Tensor:
-        """Reshape a flattened observation to model latent layout.
-
-        Shared-d: ``(num_nodes, latent_dim)``. Rectangular hetero: flat
-        ``(Σ N_τ·d_τ,)``. See the module ``Heterogeneous observation layout``
-        section.
+        """Turn an observation back into latent states.
 
         Parameters
         ----------
         observation : ndarray
-            Flattened observation returned by :meth:`reset` or :meth:`step`.
+            Observation from :meth:`reset` or :meth:`step`.
 
         Returns
         -------
         Tensor
-            Latent features matching model ``encode`` layout.
+            Latent states ``(num_nodes, latent_dim)``, or a vector if node types have
+            different widths.
         """
         return unflatten_latent(
             observation,
@@ -514,24 +468,28 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         seed: int | None = None,
         options: dict[str, Any] | None = None,
     ) -> tuple[np.ndarray, dict[str, Any]]:
-        """Reset the environment from a reference snapshot.
+        """Start a new episode.
 
         Parameters
         ----------
         seed : int, optional
-            Random seed forwarded to Gymnasium's RNG.
+            Seed for the random starting snapshot.
         options : dict, optional
-            Optional ``{"start_index": int}`` to override the configured start
-            index for this episode only.
+            ``{"start_index": int}`` chooses the starting snapshot of this episode.
 
         Returns
         -------
         tuple
-            ``(observation, info)`` where ``observation`` is a flattened latent
-            vector and ``info`` contains ``step_index``, ``start_index``, and
-            decoded physical features (see :meth:`_build_info`).
+            ``(observation, info)``. ``info`` has the step number, the starting
+            snapshot, and the decoded node features.
+
+        Raises
+        ------
+        ValueError
+            If ``options["start_index"]`` is not a position in the reference sequence.
         """
         super().reset(seed=seed)
+        self.model.eval()
         options = options or {}
 
         if "start_index" in options:
@@ -560,10 +518,16 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
                 self._latent = self.model.encode(snapshot_device)
             else:
                 assert isinstance(snapshot_device, Data)
-                self._edge_index = snapshot_device.edge_index
-                self._edge_weight = snapshot_edge_weight(snapshot_device)
-                if self._edge_weight is not None:
-                    self._edge_weight = self._edge_weight.to(self._device)
+                edge_index = snapshot_device.edge_index
+                edge_weight = snapshot_edge_weight(snapshot_device)
+                if getattr(self.model, "learns_pairwise_topology", False):
+                    edge_index, edge_weight = self.model.resolve_pairwise_topology(
+                        snapshot_device, edge_index, edge_weight
+                    )
+                self._edge_index, self._edge_weight = edge_index, edge_weight
+                self._topology_at = resolve_rollout_topology_at(
+                    self.model, edge_index, edge_weight
+                )
                 self._edge_indices = None
                 self._edge_weights = None
                 self._topology_template = None
@@ -581,26 +545,25 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         self,
         action: np.ndarray,
     ) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
-        """Apply a control action and advance the latent state.
+        """Apply a control input for one step.
 
         Parameters
         ----------
         action : ndarray
-            Control vector with shape ``(control_dim,)``. Values are clipped to
-            the configured action bounds before application.
+            Control input with shape ``(control_dim,)``. Values outside the bounds are
+            clipped.
 
         Returns
         -------
         tuple
-            ``(observation, reward, terminated, truncated, info)`` in Gymnasium
-            v0.26+ format. Episodes truncate after ``max_episode_steps``.
+            ``(observation, reward, terminated, truncated, info)``. ``truncated`` is
+            ``True`` after ``max_episode_steps`` steps, and ``terminated`` is always
+            ``False``.
 
-        Notes
-        -----
-        Latent advance uses the environment's ``delta_t`` (or
-        ``model.time_step`` when unset). Continuous models integrate the
-        generator over that interval; discrete models always take one
-        ``K``-step. Hetero models advance with cached relation banks.
+        Raises
+        ------
+        RuntimeError
+            If :meth:`reset` has not been called yet.
         """
         if self._latent is None:
             msg = "reset() must be called before step()"
@@ -624,6 +587,7 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
                 device=self._device,
             )
 
+        self.model.eval()
         with torch.no_grad():
             if self._uses_hetero:
                 assert self._edge_indices is not None
@@ -640,7 +604,10 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
                 )
                 prediction = self._decode_hetero_latent(self._latent)
             else:
-                assert self._edge_index is not None
+                assert self._topology_at is not None
+                self._edge_index, self._edge_weight = call_topology_at(
+                    self._topology_at, self._step_count, self._latent
+                )
                 self._latent, prediction = advance_and_decode(
                     self.model.koopman,
                     self.model.decoder,
@@ -663,12 +630,12 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         return observation, reward, terminated, truncated, info
 
     def _cache_hetero_topology(self, snapshot: HeteroData) -> None:
-        """Resolve and cache relation banks from a hetero reset snapshot.
+        """Store the edges per relation of the starting snapshot.
 
         Parameters
         ----------
         snapshot : HeteroData
-            Device-placed reset snapshot.
+            Starting snapshot.
         """
         encoder = self.model.encoder
         if bool(getattr(encoder, "is_typed", False)):
@@ -698,25 +665,24 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         ]
         self._edge_index = None
         self._edge_weight = None
-        # Keep type-local topology for packing rewards (not global banks).
+        # The reward function gets edges numbered within each node type.
         self._topology_template = snapshot.clone().cpu()
 
     def _decode_hetero_latent(
         self,
         latent: Tensor,
     ) -> Tensor | dict[str, Tensor]:
-        """Decode a stacked hetero latent with the RelGraph decoder.
+        """Decode latent states with the relational decoder.
 
         Parameters
         ----------
         latent : Tensor
-            Shared-d stacked block ``(N, d)`` or rectangular flat
-            ``(Σ N_τ·d_τ,)``.
+            Latent states of all nodes.
 
         Returns
         -------
         Tensor or dict of str to Tensor
-            Multiplex tensor or per-type feature mapping.
+            Node features, per type if there are several.
         """
         assert self._edge_indices is not None
         assert self._edge_weights is not None
@@ -731,12 +697,12 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         return decoder(latent, self._edge_indices, self._edge_weights)
 
     def _decode_current(self) -> SnapshotLike:
-        """Decode the current latent state to a physical graph snapshot.
+        """Decode the current latent state.
 
         Returns
         -------
         Data or HeteroData
-            Decoded graph snapshot on CPU.
+            Snapshot on the CPU.
         """
         assert self._latent is not None
         with torch.no_grad():
@@ -755,17 +721,22 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         self,
         prediction: Tensor | Mapping[str, Tensor],
     ) -> SnapshotLike:
-        """Package decoded features into a CPU graph snapshot.
+        """Create a snapshot from decoded features.
 
         Parameters
         ----------
         prediction : Tensor or mapping of str to Tensor
-            Decoded physical node features (per-type when typed hetero).
+            Node features, per type if there are several.
 
         Returns
         -------
         Data or HeteroData
-            Snapshot with CPU tensors and the environment topology.
+            Snapshot on the CPU with the edges of the episode.
+
+        Raises
+        ------
+        TypeError
+            If the graph has several node types and ``prediction`` is a single tensor.
         """
         if self._uses_hetero:
             assert self._topology_template is not None
@@ -794,19 +765,18 @@ class GraphKoopmanEnv(gym.Env if gym is not None else object):  # type: ignore[m
         return Data(**fields)
 
     def _build_info(self, decoded: SnapshotLike) -> dict[str, Any]:
-        """Build the info dictionary returned by reset/step.
+        """Create the ``info`` dictionary.
 
         Parameters
         ----------
         decoded : Data or HeteroData
-            Latest decoded physical snapshot.
+            Decoded snapshot.
 
         Returns
         -------
         dict
-            Info payload with step index and decoded node features.
-            Homogeneous paths expose ``decoded_x``. Hetero paths expose
-            stacked ``decoded_x`` plus ``decoded_x_by_type``.
+            Step number and decoded node features ``decoded_x``. With several edge types
+            also ``decoded_x_by_type``.
         """
         info: dict[str, Any] = {
             "step_index": self._step_count,

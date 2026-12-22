@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
-"""Reference FitCallback adapters for W&B and MLflow (peer installs).
+"""Log training to Weights & Biases or MLflow.
 
-These classes are teaching sketches — not library APIs. Cloud SDKs are
-intentionally not pinned by KoopmanGraph. Install peers yourself when
-needed::
+Copy the class you need into your project, install its package (``pip install wandb`` or
+``pip install mlflow``), and pass an instance to ``fit``::
 
-    pip install wandb
-    pip install mlflow
-    pip install tensorboard   # for TensorBoardFitLogger
+    model.fit(sequence, epochs=100, callbacks=[WandbFitLogger(project="my-grid")])
 
-In-tree loggers (no cloud SDKs)::
-
-    from koopman_graph.tracking import CsvFitLogger, TensorBoardFitLogger
-
-The ``__main__`` block below runs a tiny CSV-logged fit only (no W&B /
-MLflow import), so the script stays usable without optional SDKs.
+The library itself has loggers for CSV files and TensorBoard in
+``koopman_graph.tracking``. Running this file trains a small model with the CSV logger
+and needs neither service.
 """
 
 from __future__ import annotations
@@ -33,10 +27,7 @@ from koopman_graph.training.history import FitHistory, TrainingLossBreakdown
 
 
 class WandbFitLogger:
-    """Sketch :class:`~koopman_graph.FitCallback` that calls ``wandb.log``.
-
-    Requires a peer ``wandb`` install. Not part of ``koopman_graph.tracking``.
-    """
+    """Send the losses of every epoch to Weights & Biases."""
 
     def __init__(self, *, project: str = "koopman-graph", **init_kwargs: Any) -> None:
         self.project = project
@@ -82,10 +73,7 @@ class WandbFitLogger:
 
 
 class MLflowFitLogger:
-    """Sketch :class:`~koopman_graph.FitCallback` that calls ``mlflow.log_metrics``.
-
-    Requires a peer ``mlflow`` install. Not part of ``koopman_graph.tracking``.
-    """
+    """Send the losses of every epoch to MLflow."""
 
     def __init__(self, *, run_name: str | None = None) -> None:
         self.run_name = run_name
@@ -133,12 +121,12 @@ class MLflowFitLogger:
 
 
 def _assert_fit_callback(callback: FitCallback) -> None:
-    """Runtime-check that a sketch satisfies the FitCallback protocol."""
+    """Check that a logger has the methods ``fit`` calls."""
     assert isinstance(callback, FitCallback)
 
 
 def _tiny_sequence() -> GraphSnapshotSequence:
-    """Deterministic five-step path graph for the CSV smoke path."""
+    """Return five snapshots of a decaying path graph."""
     edge_index = torch.tensor(
         [[0, 1, 1, 2, 2, 3, 3, 4], [1, 0, 2, 1, 3, 2, 4, 3]],
         dtype=torch.long,
@@ -149,7 +137,7 @@ def _tiny_sequence() -> GraphSnapshotSequence:
 
 
 def main() -> None:
-    """Run a short CSV-logged fit (no W&B / MLflow required)."""
+    """Train for two epochs and write the losses to a CSV file."""
     out_dir = Path("artifacts") / "tracking_demo"
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / "fit.csv"

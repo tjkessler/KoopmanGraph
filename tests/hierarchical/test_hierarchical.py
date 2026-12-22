@@ -355,13 +355,14 @@ def test_hierarchical_validation_and_resolution_paths(tmp_path: Path) -> None:
     assert torch.equal(restored[0], coarse_x[0])
 
 
-def test_pool_schedule_default_pools_each_snapshot(
+def test_pool_schedule_per_snapshot_pools_each_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Default ``per_snapshot`` calls ``pool_down`` once per timestep."""
+    """``per_snapshot`` calls ``pool_down`` once per timestep."""
     model = _tiny_model()
-    hier = HierarchicalGraphKoopmanModel(model, pool_ratios=(0.5,))
-    assert hier.pool_schedule == "per_snapshot"
+    hier = HierarchicalGraphKoopmanModel(
+        model, pool_ratios=(0.5,), pool_schedule="per_snapshot"
+    )
     sequence = SyntheticDynamicGraphBenchmark.generate(
         num_nodes=8,
         num_timesteps=5,

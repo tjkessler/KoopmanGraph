@@ -159,3 +159,11 @@ def test_ssa_validation(
 def test_ssa_requires_reaction_system() -> None:
     with pytest.raises(TypeError, match="must be a ReactionSystem"):
         gillespie_ssa("dimer", torch.tensor([1, 0]), 1.0)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", [None, "long", math.nan, 0.0])
+def test_unusable_numbers_are_named_in_the_error(value: object) -> None:
+    system = first_order_chain(2)
+    counts = torch.tensor([5, 0])
+    with pytest.raises(ValueError, match="t_end must be finite and > 0"):
+        gillespie_ssa(system, counts, t_end=value, volume=1.0)  # type: ignore[arg-type]

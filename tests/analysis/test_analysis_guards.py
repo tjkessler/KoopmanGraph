@@ -22,9 +22,10 @@ from koopman_graph.analysis import (
 )
 from koopman_graph.analysis.anomaly import AnomalyDetectionResult
 from koopman_graph.analysis.similarity import (
+    _magnitude_distance,
     _resolve_num_modes,
     _subspace_angle_distance,
-    _wasserstein_magnitude_distance,
+    _wasserstein_eigenvalue_distance,
     resolve_spectrum,
 )
 from koopman_graph.baselines import DMDcBaseline
@@ -139,10 +140,9 @@ def test_analysis_metrics_protocol_and_training_gaps() -> None:
         monkey_sig.undo()
     with pytest.raises(ValueError, match="num_modes must be in"):
         _resolve_num_modes(0, 2, 2)
-    assert (
-        float(_wasserstein_magnitude_distance(torch.tensor([]), torch.tensor([])))
-        == 0.0
-    )
+    empty = torch.tensor([])
+    assert float(_magnitude_distance(empty, empty)) == 0.0
+    assert float(_wasserstein_eigenvalue_distance(empty, empty)) == 0.0
     assert float(_subspace_angle_distance(torch.empty(2, 0), torch.empty(2, 0))) == 0.0
     plot_spectrum(torch.tensor([0.1 + 0.2j, 0.3 - 0.1j]), limits="data")
     mismatched = KoopmanSpectrum(

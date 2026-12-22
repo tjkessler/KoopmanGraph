@@ -1,13 +1,7 @@
-"""Opt-in drift–diffusion stepper (Euler–Maruyama / Yosida MVP).
+"""A linear stochastic differential equation in latent space, stepped in time.
 
-The SDE :math:`dz = L z\\,dt + \\Sigma\\,dW` is a discrete-semigroup
-approximation, not certified Itô theory and not stochastic gEDMD / SDMD
-identification (``Xu2025StochasticSemigroup``, ``Zhou2025Yosida``).
-``dynamics_mode="stochastic"`` remains diagonal process noise after a
-discrete :math:`K` (:mod:`koopman_graph.operators.stochastic`).
-
-This module must not import :mod:`koopman_graph.model`,
-:mod:`koopman_graph.data`, or :mod:`koopman_graph.uq`.
+For noise that is added after each step of a discrete model, use
+``dynamics_mode="stochastic"`` instead.
 """
 
 from __future__ import annotations
@@ -31,24 +25,31 @@ __all__ = [
 
 
 def _require_positive_interval(delta_t: float | Tensor) -> float:
-    """Validate a shared integration interval.
+    """Check the length of an interval and return it as a number.
 
     Parameters
     ----------
     delta_t : float or Tensor
-        Step length in the caller time unit.
+        Length of the interval, the same for all rows.
 
     Returns
     -------
     float
-        Accepted interval.
+        Length of the interval.
 
     Raises
     ------
     ValueError
-        If ``delta_t`` is not a finite non-negative scalar.
+        If ``delta_t`` is empty, holds different values, or is negative or not finite.
     """
-    value = float(torch.as_tensor(delta_t).reshape(-1)[0].item())
+    values = torch.as_tensor(delta_t).reshape(-1)
+    if values.numel() == 0 or not bool(torch.all(values == values[0])):
+        msg = (
+            "delta_t must hold one interval shared by every row, got "
+            f"{delta_t!r}; per-node intervals are not supported"
+        )
+        raise ValueError(msg)
+    value = float(values[0].item())
     if not math.isfinite(value) or value < 0.0:
         msg = f"delta_t must be a finite non-negative interval, got {delta_t!r}"
         raise ValueError(msg)
@@ -56,34 +57,35 @@ def _require_positive_interval(delta_t: float | Tensor) -> float:
 
 
 class DriftDiffusionKoopman(nn.Module):
-    """Latent drift–diffusion :math:`dz = Lz\\,dt + F dW` with a discrete step.
+    """Linear drift with diffusion, :math:`dz = Lz\\,dt + F\\,dW`, stepped in time.
 
-    Row-vector convention matches continuous operators
-    (:math:`z \\mapsto z L^{\\top}`). Diffusion is low-rank
-    :math:`\\Sigma\\Sigma^{\\top} = F F^{\\top}` with independent Wiener
-    increments per leading batch / node row. ``forward`` is the
-    conditional-expectation semigroup step (no noise). ``advance`` draws
-    one path increment.
+    ``forward`` returns the mean of the next state. ``advance`` draws one random step,
+    with independent noise for every node and batch entry. The noise covariance per unit
+    time is :math:`F F^{\\top}`.
 
-    Euler–Maruyama uses :math:`z + \\Delta t\\, z L^{\\top}`. Yosida uses
-    the implicit resolvent :math:`z (I - \\Delta t L^{\\top})^{-1}`.
-    Neither is a certified SDE semigroup or SDMD estimator.
+    States are rows. ``"euler_maruyama"`` steps the mean with :math:`z + \\Delta t\\, z
+    L^{\\top}`, which is accurate for small :math:`\\Delta t` only. ``"yosida"`` uses
+    the implicit step :math:`z (I - \\Delta t L^{\\top})^{-1}`, which stays bounded for
+    stable :math:`L` at any :math:`\\Delta t`. Both are first-order approximations of
+    :math:`e^{\\Delta t L}`.
+
+    :class:`~koopman_graph.GraphKoopmanModel` does not build this operator. Set the
+    matrices with :meth:`set_drift` and :meth:`set_diffusion`, or train the module
+    yourself.
 
     Parameters
     ----------
     latent_dim : int
         Latent width :math:`d`.
     diffusion_rank : int, optional
-        Rank of :math:`F` with shape ``(d, rank)``. Default is 1.
+        Number of columns of :math:`F`. Default is ``1``.
     step_kind : {"euler_maruyama", "yosida"}, optional
-        Discrete increment. Default is Euler–Maruyama.
+        How a step is computed. Default is ``"euler_maruyama"``.
 
     Notes
     -----
-    :math:`L` has units of inverse time. :math:`F` has units of latent
-    per square-root time. ``delta_t`` shares the time unit.
-    ``dynamics_mode="stochastic"`` is a different API (diagonal
-    :math:`\\varepsilon` after discrete :math:`K`).
+    :math:`L` has units of inverse time and :math:`F` units of latent state per square
+    root of time, in the time unit of ``delta_t``.
 
     References
     ----------
@@ -104,16 +106,22 @@ class DriftDiffusionKoopman(nn.Module):
         diffusion_rank: int = DEFAULT_DIFFUSION_RANK,
         step_kind: StepKind = DEFAULT_STEP_KIND,
     ) -> None:
-        """Initialize a dense drift and low-rank diffusion factor.
+        """Create the drift ``L = -I`` and a small diffusion matrix ``F``.
 
         Parameters
         ----------
         latent_dim : int
-            Latent width.
+            Width of the latent state.
         diffusion_rank : int, optional
-            Rank of the diffusion factor. Default is 1.
+            Number of columns of :math:`F`. Default is ``1``.
         step_kind : {"euler_maruyama", "yosida"}, optional
-            Discrete increment kind.
+            How a step is computed.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim`` is not a positive integer, ``diffusion_rank`` is not an
+            integer from 1 to ``latent_dim``, or ``step_kind`` is unknown.
         """
         super().__init__()
         if type(latent_dim) is not int or latent_dim < 1:
@@ -138,12 +146,12 @@ class DriftDiffusionKoopman(nn.Module):
         self.diffusion = nn.Parameter(factor)
 
     def set_drift(self, drift: Tensor) -> None:
-        """Write the dense generator :math:`L`.
+        """Overwrite the drift matrix :math:`L`.
 
         Parameters
         ----------
         drift : Tensor
-            Square matrix with shape ``(d, d)`` in inverse-time units.
+            Matrix with shape ``(d, d)``, in units of inverse time.
 
         Raises
         ------
@@ -160,12 +168,13 @@ class DriftDiffusionKoopman(nn.Module):
             self.L.copy_(drift.to(dtype=self.L.dtype, device=self.L.device))
 
     def set_diffusion(self, factor: Tensor) -> None:
-        """Write the low-rank factor :math:`F`.
+        """Overwrite the diffusion matrix :math:`F`.
 
         Parameters
         ----------
         factor : Tensor
-            Matrix with shape ``(d, rank)`` in latent per square-root time.
+            Matrix with shape ``(d, diffusion_rank)``, in latent units per square root
+            of time.
 
         Raises
         ------
@@ -185,29 +194,35 @@ class DriftDiffusionKoopman(nn.Module):
             )
 
     def diffusion_covariance(self) -> Tensor:
-        """Return :math:`F F^{\\top}` with shape ``(d, d)``.
+        """Return the noise covariance per unit time, :math:`F F^{\\top}`.
 
         Returns
         -------
         Tensor
-            Instantaneous diffusion covariance (latent² / time).
+            Matrix with shape ``(d, d)``.
         """
         return self.diffusion @ self.diffusion.transpose(-1, -2)
 
     def mean_advance(self, z: Tensor, delta_t: float | Tensor) -> Tensor:
-        """Conditional-expectation semigroup step (no diffusion).
+        """Return the mean of the next state.
 
         Parameters
         ----------
         z : Tensor
-            Latents with trailing dimension ``latent_dim``.
+            Latent states with last dimension ``latent_dim``.
         delta_t : float or Tensor
-            Interval in the caller time unit. ``0`` returns ``z``.
+            Length of the interval, the same for all rows. ``0`` returns ``z``.
 
         Returns
         -------
         Tensor
-            Mean increment with the same shape as ``z``.
+            Mean state after ``delta_t``, with the shape of ``z``.
+
+        Raises
+        ------
+        ValueError
+            If the last dimension of ``z`` is wrong, or ``delta_t`` is negative, not
+            finite, or not the same for all rows.
         """
         self._check_latent(z)
         interval = _require_positive_interval(delta_t)
@@ -217,7 +232,9 @@ class DriftDiffusionKoopman(nn.Module):
             return z + interval * (z @ self.L.transpose(-1, -2))
         eye = torch.eye(self.latent_dim, dtype=z.dtype, device=z.device)
         left = eye - interval * self.L
-        return torch.linalg.solve(left, z.transpose(-1, -2)).transpose(-1, -2)
+        rows = z.unsqueeze(0) if z.ndim == 1 else z
+        solved = torch.linalg.solve(left, rows.transpose(-1, -2)).transpose(-1, -2)
+        return solved.reshape(z.shape)
 
     def advance(
         self,
@@ -229,30 +246,31 @@ class DriftDiffusionKoopman(nn.Module):
         edge_weight: Tensor | None = None,
         generator: torch.Generator | None = None,
     ) -> Tensor:
-        """Draw one path increment (sampled diffusion).
+        """Draw one random step.
 
         Parameters
         ----------
         z : Tensor
-            Latents with trailing dimension ``latent_dim``.
+            Latent states with last dimension ``latent_dim``.
         delta_t : float, Tensor, or None
-            Required interval in the caller time unit.
+            Length of the interval. Required.
         control : Tensor or None, optional
-            Must be ``None``. The MVP is uncontrolled.
+            Must be ``None``; this operator takes no control.
         edge_index, edge_weight : Tensor or None, optional
-            Ignored (per-node stepper).
+            Ignored; this operator has no neighbor coupling.
         generator : torch.Generator or None, optional
-            Optional RNG for the Wiener increment.
+            Random generator for reproducible draws.
 
         Returns
         -------
         Tensor
-            Sampled latents with the same shape as ``z``.
+            Random draw of the next state, with the shape of ``z``.
 
         Raises
         ------
         ValueError
-            If ``delta_t`` is missing or ``control`` is set.
+            If ``control`` is set, the last dimension of ``z`` is wrong, or ``delta_t``
+            is missing, negative, not finite, or not the same for all rows.
         """
         del edge_index, edge_weight
         if control is not None:
@@ -275,34 +293,34 @@ class DriftDiffusionKoopman(nn.Module):
         return mean + math.sqrt(interval) * (xi @ self.diffusion.transpose(-1, -2))
 
     def forward(self, z: Tensor, delta_t: float | Tensor) -> Tensor:
-        """Module forward: conditional-expectation step.
+        """Return the mean of the next state, the same as :meth:`mean_advance`.
 
         Parameters
         ----------
         z : Tensor
-            Latents with trailing dimension ``latent_dim``.
+            Latent states with last dimension ``latent_dim``.
         delta_t : float or Tensor
-            Interval in the caller time unit.
+            Length of the interval.
 
         Returns
         -------
         Tensor
-            Mean increment (no diffusion).
+            Mean state after ``delta_t``.
         """
         return self.mean_advance(z, delta_t)
 
     def _check_latent(self, z: Tensor) -> None:
-        """Refuse a trailing width that is not ``latent_dim``.
+        """Raise an error if the last dimension of ``z`` is not ``latent_dim``.
 
         Parameters
         ----------
         z : Tensor
-            Candidate latents.
+            Latent states to check.
 
         Raises
         ------
         ValueError
-            If the trailing dimension does not match.
+            If the last dimension is wrong.
         """
         if z.shape[-1] != self.latent_dim:
             msg = (

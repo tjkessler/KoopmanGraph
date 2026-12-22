@@ -1,4 +1,4 @@
-"""Anomaly detection from Koopman spectral distances."""
+"""Detect anomalies by comparing Koopman spectra with reference spectra."""
 
 from __future__ import annotations
 
@@ -22,17 +22,17 @@ AnomalyThresholdMethod = Literal["percentile", "mean_std"]
 
 @dataclass(frozen=True)
 class AnomalyDetectionResult:
-    """Outcome of comparing a test spectrum against reference spectra.
+    """Distance of a spectrum from the references, and whether it is anomalous.
 
     Attributes
     ----------
     is_anomaly : bool
-        ``True`` when ``distance`` exceeds ``threshold``.
+        ``True`` when ``distance`` is larger than the threshold.
     distance : float
-        Mean spectral distance from ``test_spectrum`` to each reference.
+        Mean spectral distance from the tested spectrum to the references.
     reference_mean_distance : float
-        Mean pairwise distance among reference spectra (baseline spread).
-        Useful for calibrating ``threshold`` from in-distribution variation.
+        Mean distance between pairs of references, for comparison with ``distance``.
+        ``0.0`` with a single reference.
     """
 
     is_anomaly: bool
@@ -49,49 +49,48 @@ def calibrate_anomaly_threshold(
     q: float = 95.0,
     k: float = 2.0,
 ) -> float:
-    """Derive an anomaly threshold from pairwise reference-spectrum distances.
+    """Set an anomaly threshold from the distances among reference spectra.
 
-    Builds the upper triangle of :func:`~koopman_graph.analysis.koopman_std`
-    among ``reference_spectra`` and summarizes those in-distribution distances.
-    Pass the returned scalar to :func:`detect_anomaly` as ``threshold``.
+    Computes the distance between every pair of references and returns a high percentile
+    or the mean plus ``k`` standard deviations. Pass the result to
+    :func:`detect_anomaly`.
 
-    Calibration uses only reference replicates. It does not validate operating
-    limits: few replicates, metric choice, and trajectory length all affect the
-    scale. Prefer held-out nominal checks before deploying a threshold.
+    The threshold reflects only the spread among the references. That spread depends on
+    the number of references, the metric, and the trajectory length, so check the
+    threshold on held-out normal data before relying on it.
 
     Parameters
     ----------
     reference_spectra : sequence of KoopmanSpectrum
-        At least two in-distribution reference spectra.
+        At least two spectra of normal operation, for example from separate time
+        windows.
     method : {"percentile", "mean_std"}, optional
-        Summary rule. ``"percentile"`` returns the ``q``-th percentile of
-        pairwise distances. ``"mean_std"`` returns ``mean + k * std`` using the
-        population standard deviation (``unbiased=False``) over the pairwise
-        distances. Default is ``"percentile"``.
-    distance_method : {"wasserstein", "subspace_angle"}, optional
-        Spectral distance forwarded to :func:`~koopman_graph.analysis.koopman_std`.
+        ``"percentile"`` (default) returns the ``q``-th percentile of the pairwise
+        distances. ``"mean_std"`` returns ``mean + k * std`` with the population
+        standard deviation.
+    distance_method : {"wasserstein", "magnitude", "subspace_angle"}, optional
+        Spectral distance, see :func:`~koopman_graph.analysis.spectrum_distance`.
         Default is ``"wasserstein"``.
     num_modes : int or None, optional
-        Leading modes for subspace-angle comparisons.
+        Number of leading modes compared by ``"subspace_angle"``. ``None`` (default)
+        uses half of them.
     q : float, optional
-        Percentile in ``[0, 100]`` when ``method="percentile"``. Default is
-        ``95``.
+        Percentile in ``[0, 100]`` for ``"percentile"``. Default is ``95``.
     k : float, optional
-        Non-negative multiplier for the standard-deviation term when
-        ``method="mean_std"``. Uses the population standard deviation
-        (``unbiased=False``). Default is ``2``.
+        Number of standard deviations for ``"mean_std"``, non-negative. Default is
+        ``2``.
 
     Returns
     -------
     float
-        Scalar threshold in the same units as
-        :func:`~koopman_graph.analysis.spectrum_distance`.
+        Threshold in the units of :func:`~koopman_graph.analysis.spectrum_distance`.
 
     Raises
     ------
     ValueError
-        If fewer than two references are provided, ``method`` is unknown, or
-        ``q`` / ``k`` are out of range.
+        If there are fewer than two references, ``method`` or ``distance_method`` is
+        unknown, ``q`` or ``k`` is out of range, or two spectra cannot be compared, such
+        as a discrete one and a generator spectrum.
     """
     if len(reference_spectra) < 2:
         raise ValueError("reference_spectra must contain at least two spectra")
@@ -129,27 +128,25 @@ def detect_anomaly(
     *,
     num_modes: int | None = None,
 ) -> AnomalyDetectionResult:
-    """Flag a test spectrum as anomalous when it is far from reference dynamics.
+    """Flag a spectrum that lies far from a set of reference spectra.
 
-    ``threshold`` is required. Derive it from in-distribution reference
-    spectra with :func:`calibrate_anomaly_threshold` (percentile or
-    mean-plus-``k``-std of pairwise
-    :func:`~koopman_graph.analysis.koopman_std` distances), or supply a
-    domain-specific operating limit.
+    Get ``threshold`` from normal data with :func:`calibrate_anomaly_threshold`, or
+    supply an operating limit of your own.
 
     Parameters
     ----------
     reference_spectra : sequence of KoopmanSpectrum
-        In-distribution reference spectra (healthy baselines or known regimes).
+        Spectra of normal operation or of known regimes.
     test_spectrum : KoopmanSpectrum
-        Spectrum to evaluate.
+        Spectrum to test.
     threshold : float
         Maximum acceptable mean distance from ``test_spectrum`` to the
         references. Distances above this value are flagged as anomalies.
-    method : {"wasserstein", "subspace_angle"}, optional
+    method : {"wasserstein", "magnitude", "subspace_angle"}, optional
         Distance definition. Default is ``"wasserstein"``.
     num_modes : int or None, optional
-        Leading modes for subspace-angle comparisons.
+        Number of leading modes compared by ``"subspace_angle"``. ``None`` (default)
+        uses half of them.
 
     Returns
     -------
@@ -160,7 +157,9 @@ def detect_anomaly(
     Raises
     ------
     ValueError
-        If ``reference_spectra`` is empty or ``threshold`` is negative.
+        If ``reference_spectra`` is empty, ``threshold`` is negative, ``method`` is
+        unknown, or two spectra cannot be compared, such as a discrete one and a
+        generator spectrum.
     """
     if not reference_spectra:
         raise ValueError("reference_spectra must be non-empty")

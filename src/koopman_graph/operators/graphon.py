@@ -1,16 +1,16 @@
-r"""Graphon sampling and dense-kernel estimation for transfer experiments.
+r"""Draw graphs of any size from one kernel, and estimate the kernel from graphs.
 
-Samples a dense adjacency from a kernel :math:`W:[0,1]^2\to[0,1]` at
-:math:`N` uniform nodes, or estimates a constant / product / low-rank
-kernel from aligned graphs. Theory bounds are cited, not proved
-in-repo. Sparse-graph graphon limits are out of scope
-(``LovaszSzegedy2006``; ``Ruiz2023Transferability``).
+A graphon is a function :math:`W:[0,1]^2\to[0,1]` that gives the probability of an edge
+between two nodes from their positions in :math:`[0,1]`. Graphs of different size drawn
+from the same graphon are similar, which makes them a test bed for transfer between
+graph sizes. The theory covers dense graphs (``LovaszSzegedy2006``;
+``Ruiz2023Transferability``).
 
 References
 ----------
 Lovász, L. and Szegedy, B. (2006). Limits of dense graph sequences.
 *Journal of Combinatorial Theory, Series B* 96:933–957.
-doi:10.1016/j.jctb.2006.05.001 (``LovaszSzegedy2006``).
+doi:10.1016/j.jctb.2006.05.002 (``LovaszSzegedy2006``).
 
 Ruiz, L., Chamon, L. F. O. and Ribeiro, A. (2023). Transferability
 properties of graph neural networks. *IEEE Transactions on Signal
@@ -39,7 +39,7 @@ __all__ = [
 GraphonKernelFamily = Literal["constant", "product", "low_rank"]
 _FAMILIES = frozenset({"constant", "product", "low_rank"})
 MAX_GRAPHON_NODES = 256
-"""Dense teaching ceiling on aligned node count for ``estimate_graphon``."""
+"""Largest number of nodes that :func:`estimate_graphon` accepts."""
 _FAMILIES_DOC = '{"constant", "product", "low_rank"}'
 
 
@@ -51,29 +51,27 @@ def sample_graphon_adjacency(
     generator: torch.Generator | None = None,
     positions: Tensor | None = None,
 ) -> Tensor:
-    r"""Sample a symmetric 0/1 adjacency from a simple graphon.
+    r"""Draw a random undirected graph from a graphon.
 
     Parameters
     ----------
     num_nodes : int
-        Node count :math:`N`.
+        Number of nodes.
     kernel : {"constant", "product"}, optional
-        ``constant`` uses edge probability ``density``; ``product`` uses
-        :math:`W(u,v)=u v` at uniform (or supplied) latent positions.
+        ``"constant"`` (default) gives every edge the probability ``density``.
+        ``"product"`` uses :math:`W(u,v)=u v`.
     density : float, optional
-        Edge probability for the constant graphon. Dimensionless in
-        ``[0, 1]``. Default ``0.3``.
+        Edge probability of the constant kernel, in ``[0, 1]``. Default is ``0.3``.
     generator : torch.Generator or None, optional
-        Optional RNG.
+        Random generator for reproducible draws.
     positions : Tensor or None, optional
-        Latent coordinates ``(N,)`` in ``[0, 1]``. Drawn uniformly when
-        omitted. Used by the product kernel.
+        Node positions with shape ``(N,)`` in ``[0, 1]``, used by the product kernel.
+        Drawn uniformly when omitted.
 
     Returns
     -------
     Tensor
-        Integer ``edge_index`` with shape ``(2, E)`` (undirected, both
-        orientations).
+        Edge index with shape ``(2, E)``, each edge in both directions.
 
     Raises
     ------
@@ -84,10 +82,10 @@ def sample_graphon_adjacency(
 
     Notes
     -----
-    Dense-graph limit viewpoint of Lovász and Szegedy (2006;
-    ``LovaszSzegedy2006``). Transferability of filters / GNNs across
-    sizes is not automatic on arbitrary sparse graphs
-    (``Ruiz2023Transferability``). Bounds are cited, not proved here.
+    Dense graphs drawn this way converge as they grow (Lovász and Szegedy, 2006;
+    ``LovaszSzegedy2006``), and graph filters then transfer between sizes
+    (``Ruiz2023Transferability``). Sparse graphs, such as sensor networks, need not
+    behave this way.
     """
     if num_nodes < 2:
         raise ValueError(f"num_nodes must be >= 2, got {num_nodes}")
@@ -117,24 +115,24 @@ def sample_graphon_adjacency(
 
 
 def _graph_num_nodes(graph: Data) -> int:
-    """Return node count for a homogeneous snapshot.
+    """Return the number of nodes of a graph.
 
     Parameters
     ----------
     graph : Data
-        Homogeneous graph.
+        Graph with a single node and edge type.
 
     Returns
     -------
     int
-        Node count.
+        Number of nodes.
 
     Raises
     ------
     TypeError
-        If ``graph`` is not homogeneous ``Data``.
+        If ``graph`` is not a :class:`~torch_geometric.data.Data` object.
     ValueError
-        If the node count cannot be inferred.
+        If the number of nodes cannot be determined.
     """
     if type(graph) is not Data:
         msg = (
@@ -154,19 +152,24 @@ def _graph_num_nodes(graph: Data) -> int:
 
 
 def _dense_adjacency(graph: Data, num_nodes: int) -> Tensor:
-    """Return a loopless symmetric 0/1 adjacency.
+    """Return the adjacency matrix without weights, directions, or self-loops.
 
     Parameters
     ----------
     graph : Data
-        Homogeneous snapshot.
+        Graph with a single node and edge type.
     num_nodes : int
-        Union size.
+        Number of nodes ``N``.
 
     Returns
     -------
     Tensor
-        Dense ``(N, N)`` adjacency (float64).
+        Matrix of zeros and ones with shape ``(N, N)`` in double precision.
+
+    Raises
+    ------
+    ValueError
+        If an edge uses a node outside 0 to ``num_nodes - 1``.
     """
     adjacency = torch.zeros(num_nodes, num_nodes, dtype=torch.float64)
     edge_index = graph.edge_index
@@ -187,17 +190,17 @@ def _dense_adjacency(graph: Data, num_nodes: int) -> Tensor:
 
 
 def _mean_offdiag(adjacency: Tensor) -> float:
-    """Return the mean of the strict upper triangle.
+    """Return the mean of the entries above the diagonal.
 
     Parameters
     ----------
     adjacency : Tensor
-        Square dense matrix.
+        Square matrix.
 
     Returns
     -------
     float
-        Mean off-diagonal (upper) entry.
+        Mean entry.
     """
     num_nodes = int(adjacency.shape[0])
     tri = torch.triu(adjacency, diagonal=1)
@@ -216,7 +219,7 @@ def _zero_diagonal(matrix: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        Loopless copy.
+        Matrix with a zero diagonal.
     """
     out = matrix.clone()
     out.fill_diagonal_(0.0)
@@ -225,33 +228,31 @@ def _zero_diagonal(matrix: Tensor) -> Tensor:
 
 @dataclass(frozen=True, eq=False)
 class GraphonEstimate:
-    """Dense graphon-family fit on aligned homogeneous graphs.
+    """Kernel estimated by :func:`~koopman_graph.operators.estimate_graphon`.
 
     Attributes
     ----------
     kernel_family : {"constant", "product", "low_rank"}
-        Requested family.
+        Family that was fitted.
     density : float
-        Mean off-diagonal edge probability (dimensionless).
+        Mean edge probability over all pairs of nodes.
     probability_matrix : Tensor
-        Estimated loopless edge probabilities ``(N, N)``.
+        Edge probabilities with shape ``(N, N)`` and a zero diagonal.
     latent_scores : Tensor or None
-        Product-kernel scores ``(N,)`` in ``[0, 1]``.
+        Node positions with shape ``(N,)``, for ``"product"`` only.
     factors : Tensor or None
-        Low-rank factors ``(N, r)``.
+        Factors with shape ``(N, rank)``, for ``"low_rank"`` only.
     rank : int or None
-        Requested SVD rank when ``kernel_family="low_rank"``.
+        Rank that was used, for ``"low_rank"`` only. At most ``N - 1``.
     n_graphs : int
-        Number of input graphs.
+        Number of graphs in the fit.
     num_nodes : int
-        Shared node count.
+        Number of nodes.
 
     Notes
     -----
-    Equality is disabled because the payload holds tensors. This is a
-    teaching estimator, not a unique graphon identifier. Low-rank
-    ``factors`` use non-negative singular values and need not satisfy
-    :math:`P = FF^{\\top}`.
+    ``factors`` come from singular values, so ``F F^T`` need not equal the adjacency
+    they approximate. Two estimates never compare equal, because they hold tensors.
     """
 
     kernel_family: GraphonKernelFamily
@@ -270,39 +271,38 @@ def estimate_graphon(
     kernel_family: GraphonKernelFamily = "low_rank",
     rank: int = 4,
 ) -> GraphonEstimate:
-    """Estimate a constant, product, or low-rank kernel from aligned graphs.
+    """Estimate edge probabilities from graphs on the same nodes.
 
-    Graphs must share a finite node count :math:`N` (dense teaching path).
-    Constant recovery is the mean off-diagonal density. Product recovery
-    uses :math:`\\hat u_i = 2 d_i / (N-1)` on the mean adjacency (for
-    :math:`W(u,v)=uv`). Low-rank is a truncated SVD of that mean
-    adjacency, clipped to ``[0, 1]``. This does **not** identify a unique
-    graphon, does not transfer to arbitrary sparse sensor graphs, and is
-    not Borgs–Chayes–Lovász sparse-graph theory
-    (``LovaszSzegedy2006``; ``Ruiz2023Transferability``).
+    All graphs must have the same nodes in the same order, at most 256 of them. The
+    estimate starts from the average adjacency matrix. ``"constant"`` returns its mean.
+    ``"product"`` estimates node positions as :math:`\\hat u_i = 2 d_i / (N-1)` from the
+    mean degrees :math:`d_i`. ``"low_rank"`` keeps the leading singular values and clips
+    to ``[0, 1]``.
+
+    Several graphons can explain the same graphs, so treat the result as a description
+    of these nodes.
 
     Parameters
     ----------
     graphs : sequence of Data
-        Homogeneous snapshots with a shared ``N``.
+        Graphs with the same number of nodes. Edge weights and self-loops are ignored.
     kernel_family : {"constant", "product", "low_rank"}, optional
-        Family to fit. Default ``"low_rank"``.
+        Family to fit. Default is ``"low_rank"``.
     rank : int, optional
-        SVD rank for ``low_rank``. Default ``4``. Ignored otherwise.
+        Number of singular values for ``"low_rank"``. Default is ``4``.
 
     Returns
     -------
     GraphonEstimate
-        Fitted kernel on the observed node set.
+        Estimated probabilities for the given nodes.
 
     Raises
     ------
     ValueError
-        If the graph list is empty, ``N`` is mixed or outside
-        ``[2, MAX_GRAPHON_NODES]``, or ``kernel_family`` / ``rank`` is
-        invalid.
+        If there are no graphs, their sizes differ or are outside 2 to 256, or
+        ``kernel_family`` or ``rank`` is invalid.
     TypeError
-        If a graph is not homogeneous ``Data``.
+        If a graph is not a :class:`~torch_geometric.data.Data` object.
     """
     if kernel_family not in _FAMILIES:
         raise ValueError(
@@ -324,9 +324,8 @@ def estimate_graphon(
         raise ValueError(f"num_nodes must be >= 2, got {num_nodes}")
     if num_nodes > MAX_GRAPHON_NODES:
         msg = (
-            "estimate_graphon refuses N > "
-            f"{MAX_GRAPHON_NODES} (dense O(N^2) teaching ceiling), "
-            f"got {num_nodes}"
+            f"estimate_graphon supports at most {MAX_GRAPHON_NODES} nodes, because it "
+            f"stores a dense N x N matrix; got {num_nodes}"
         )
         raise ValueError(msg)
     stacked = torch.stack(

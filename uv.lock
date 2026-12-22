@@ -2080,6 +2080,20 @@ docs = [
 equivariance = [
     { name = "e3nn" },
 ]
+examples = [
+    { name = "gymnasium" },
+    { name = "ipykernel" },
+    { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "matplotlib", version = "3.11.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "networkx", version = "3.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "networkx", version = "3.6.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "pandas", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "pandas", version = "3.0.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "pyyaml" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
 explain = [
     { name = "captum" },
 ]
@@ -2131,28 +2145,35 @@ requires-dist = [
     { name = "e3nn", marker = "extra == 'equivariance'", specifier = ">=0.5.1" },
     { name = "furo", marker = "extra == 'docs'", specifier = ">=2024.8.6" },
     { name = "gymnasium", marker = "extra == 'dev'", specifier = ">=1.0.0" },
+    { name = "gymnasium", marker = "extra == 'examples'", specifier = ">=1.0.0" },
     { name = "gymnasium", marker = "extra == 'rl'", specifier = ">=1.0.0" },
     { name = "h5py", marker = "extra == 'dev'", specifier = ">=3.10.0" },
     { name = "ipykernel", marker = "extra == 'dev'", specifier = ">=6.29.0" },
+    { name = "ipykernel", marker = "extra == 'examples'", specifier = ">=6.29.0" },
     { name = "lightning", marker = "extra == 'distributed'", specifier = ">=2.4.0,!=2.6.2,!=2.6.3" },
     { name = "lightning", marker = "extra == 'lightning'", specifier = ">=2.4.0,!=2.6.2,!=2.6.3" },
     { name = "matplotlib", marker = "extra == 'dev'", specifier = ">=3.8.0" },
+    { name = "matplotlib", marker = "extra == 'examples'", specifier = ">=3.8.0" },
     { name = "mdtraj", marker = "extra == 'md'", specifier = ">=1.9.9" },
     { name = "nbmake", marker = "extra == 'dev'", specifier = ">=0.5.0" },
+    { name = "networkx", marker = "extra == 'examples'", specifier = ">=3.0" },
     { name = "networkx", marker = "extra == 'symmetry'", specifier = ">=3.0" },
     { name = "onnx", marker = "extra == 'export'", specifier = ">=1.16.0" },
     { name = "osqp", marker = "extra == 'mpc'", specifier = ">=0.6.0" },
     { name = "pandas", marker = "extra == 'dev'", specifier = ">=2.0.0" },
+    { name = "pandas", marker = "extra == 'examples'", specifier = ">=2.0.0" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.0.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6.0.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6.0" },
     { name = "pyyaml", marker = "extra == 'cli'", specifier = ">=6" },
+    { name = "pyyaml", marker = "extra == 'examples'", specifier = ">=6" },
     { name = "ray", extras = ["train"], marker = "extra == 'distributed'", specifier = ">=2.9.0" },
     { name = "ray", extras = ["train"], marker = "extra == 'ray'", specifier = ">=2.9.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.0" },
     { name = "safetensors", specifier = ">=0.4" },
     { name = "scipy", marker = "extra == 'dev'", specifier = ">=1.11.0" },
+    { name = "scipy", marker = "extra == 'examples'", specifier = ">=1.11.0" },
     { name = "scipy", marker = "extra == 'mpc'", specifier = ">=1.11.0" },
     { name = "scipy", marker = "extra == 'reaction'", specifier = ">=1.11.0" },
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=8.0.0" },
@@ -2162,7 +2183,7 @@ requires-dist = [
     { name = "torch-geometric", specifier = ">=2.6.1" },
     { name = "torchdiffeq", marker = "extra == 'baselines-ode'", specifier = ">=0.2.3" },
 ]
-provides-extras = ["cli", "explain", "dev", "docs", "rl", "symmetry", "mpc", "lightning", "ray", "dask", "md", "msm", "reaction", "cantera", "baselines-ode", "baselines-graphcast", "equivariance", "distributed", "tda", "tdl", "export", "federated", "sparse", "control-lmi", "probabilistic", "benchmark"]
+provides-extras = ["examples", "cli", "explain", "dev", "docs", "rl", "symmetry", "mpc", "lightning", "ray", "dask", "md", "msm", "reaction", "cantera", "baselines-ode", "baselines-graphcast", "equivariance", "distributed", "tda", "tdl", "export", "federated", "sparse", "control-lmi", "probabilistic", "benchmark"]
 
 [[package]]
 name = "lightning"

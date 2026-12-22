@@ -1,14 +1,7 @@
-"""Parameter interpolant of discrete LTI Koopman operators.
+"""An operator that depends on a known parameter, :math:`K(\\mu)`.
 
-Convex combination :math:`K(\\mu)=\\sum_j \\alpha_j(\\mu) K_j` with simplex
-or RBF weights on a bank of per-node maps. Distinct from latent-gated
-:class:`~koopman_graph.operators.mixture.MixtureKoopmanOperator` and
-piecewise :class:`~koopman_graph.operators.switched.SwitchedKoopmanOperator`.
-Select via ``koopman="parametric"``. Carry :math:`\\mu_t` on
+Select it with ``koopman="parametric"`` and give the parameter of every snapshot in
 :attr:`~koopman_graph.data.GraphSnapshotSequence.parameter_trajectory`.
-
-This module must not import :mod:`koopman_graph.model` or
-:mod:`koopman_graph.data`.
 """
 
 from __future__ import annotations
@@ -24,7 +17,12 @@ from torch import Tensor, nn
 from koopman_graph.operators.contract import InitMode, Parameterization
 from koopman_graph.operators.control import ControlMode
 from koopman_graph.operators.discrete import KoopmanOperator
-from koopman_graph.operators.discrete_propagation import advance_step
+from koopman_graph.operators.discrete_propagation import (
+    advance_step,
+    dense_inverse_or_pinv,
+    inverse_step,
+)
+from koopman_graph.operators.joint_stability import common_norm_bound
 from koopman_graph.operators.switched import DEFAULT_NUM_MODES
 
 WeightKind = Literal["rbf", "simplex"]
@@ -33,7 +31,7 @@ DEFAULT_WEIGHT_KIND: WeightKind = "rbf"
 LENGTHSCALE_FLOOR = 1e-6
 _RIDGE_FLOOR = 0.0
 
-#: Parameterizations whose convex combination keeps the declared constraint.
+#: Parameterizations whose convex combinations keep their constraint.
 INTERPOLANT_SAFE_PARAMETERIZATIONS: frozenset[str] = frozenset(
     {"dense", "row_stochastic", "doubly_stochastic"}
 )
@@ -50,17 +48,17 @@ __all__ = [
 
 
 def _reject_interpolant_parameterization(parameterization: str) -> None:
-    """Refuse mixes that would silently drop a structural constraint.
+    """Raise an error for constraints that averaging matrices would break.
 
     Parameters
     ----------
     parameterization : str
-        Shared discrete parameterization of each mode.
+        Parameterization of the matrices.
 
     Raises
     ------
     ValueError
-        If a convex combination does not preserve the constraint.
+        If averages do not keep the constraint.
     """
     if parameterization in INTERPOLANT_SAFE_PARAMETERIZATIONS:
         return
@@ -74,21 +72,21 @@ def _reject_interpolant_parameterization(parameterization: str) -> None:
 
 
 def _ridge_edmd(z: Tensor, z_next: Tensor, *, ridge: float) -> Tensor:
-    """Ridge EDMD for :math:`z_{+} \\approx z K^{\\top}`.
+    """Fit ``K`` by ridge regression.
 
     Parameters
     ----------
     z : Tensor
-        Latents with shape ``(n, d)``.
+        Latent states with shape ``(n, d)``.
     z_next : Tensor
-        Successor latents with the same shape.
+        Next latent states with the same shape.
     ridge : float
-        Tikhonov weight on ``K`` (must be ``>= 0``).
+        Ridge penalty, not negative.
 
     Returns
     -------
     Tensor
-        Estimated ``K`` with shape ``(d, d)``.
+        Matrix with shape ``(d, d)``.
 
     Raises
     ------
@@ -122,66 +120,74 @@ def _ridge_edmd(z: Tensor, z_next: Tensor, *, ridge: float) -> Tensor:
 
 
 def _one_step_mse(z: Tensor, z_next: Tensor, matrix: Tensor) -> Tensor:
-    """Mean squared residual of :math:`z_{+} - z K^{\\top}`.
+    """Return the mean squared error of ``z @ K.T`` against the next states.
 
     Parameters
     ----------
     z, z_next : Tensor
-        Latent pairs with shape ``(n, d)``.
+        Latent states and next latent states with shape ``(n, d)``.
     matrix : Tensor
-        Discrete map ``K`` with shape ``(d, d)``.
+        Matrix ``K`` with shape ``(d, d)``.
 
     Returns
     -------
     Tensor
-        Scalar MSE.
+        Scalar.
     """
     residual = z_next - z @ matrix.T
     return residual.square().mean()
 
 
 class ParametricKoopmanOperator(nn.Module):
-    """Discrete per-node interpolant :math:`K(\\mu)=\\sum_j \\alpha_j(\\mu) K_j`.
+    """Operator interpolated in a parameter, :math:`K(\\mu)=\\sum_j w_j(\\mu) K_j`.
 
-    ``weight_kind="rbf"`` uses L1-normalized Gaussian kernels at learnable
-    anchors. ``weight_kind="simplex"`` uses softmax of a learned affine map
-    of :math:`\\mu`. Both produce simplex weights, so the mix is a convex
-    combination of the mode matrices.
+    Use it when a measured quantity, such as temperature or load, changes the dynamics.
+    The weights are non-negative and sum to one. ``weight_kind="rbf"`` compares
+    :math:`\\mu` with one learned anchor per matrix, so nearby parameters give similar
+    operators. ``weight_kind="simplex"`` uses the softmax of a linear function of
+    :math:`\\mu`.
 
     Parameters
     ----------
     latent_dim : int
-        Latent width of each mode.
+        Width of the latent state.
     num_modes : int, optional
-        Number of LTI maps. Default is 2.
+        Number of matrices. Default is ``2``.
     parameter_dim : int, optional
-        Width :math:`d_\\mu` of the regime coordinate. Default is 1.
+        Number of parameters in :math:`\\mu`. Default is ``1``.
     weight_kind : {"rbf", "simplex"}, optional
-        Interpolation weights. Default is ``"rbf"``.
+        How the weights depend on :math:`\\mu`. Default is ``"rbf"``.
     init_mode, init_scale, parameterization, max_spectral_radius
-        Forwarded to each mode operator.
+        Passed to every :class:`~koopman_graph.KoopmanOperator`. ``parameterization``
+        must be ``"dense"``, ``"row_stochastic"``, or ``"doubly_stochastic"``, because
+        averages of matrices do not keep the constraint of the others.
     control_dim : int, optional
-        Shared control dimension.
+        Number of control inputs. Control enters through the first matrix's ``B``, and
+        ``N``, for all :math:`\\mu`.
     control_mode : {"additive", "bilinear"}, optional
-        Shared control coupling.
+        How controls enter the step.
     bilinear_rank : int or None, optional
-        Shared bilinear rank.
+        Rank of the bilinear matrices, or ``None`` for full matrices.
 
     Raises
     ------
     ValueError
-        If ``num_modes`` / ``parameter_dim`` are invalid, ``weight_kind``
-        is unknown, or ``parameterization`` is not preserved by a convex
-        combination.
+        If ``num_modes`` or ``parameter_dim`` is less than ``1``, or ``weight_kind`` or
+        ``parameterization`` is not allowed.
 
     Notes
     -----
-    This is not a cocycle :math:`K(t)` and not a latent-gated mixture
-    :math:`\\sum_i w_i(z) K_i`. A single stationary spectrum of
-    :attr:`matrix` (equal-weight mix) is generally inappropriate for
-    nonautonomous families (``Macesic2018Nonautonomous``). Export of
-    conditioned maps is refused until a discrete homogeneous subset is
-    traceable.
+    The anchors start between 0 and 1 along the first parameter and at 0 along the
+    others, and the length scale starts near 0.7. Scale :math:`\\mu` to this range, or
+    call :meth:`set_anchors` and :meth:`set_lengthscale`.
+
+    To study the spectrum, use the eigenvalues of :meth:`effective_matrix` at a fixed
+    :math:`\\mu`. When :math:`\\mu` changes over time, no single spectrum describes the
+    dynamics (``Macesic2018Nonautonomous``). :attr:`matrix` is the average with equal
+    weights.
+
+    :func:`~koopman_graph.export.export_inference_module` does not support this
+    operator.
 
     References
     ----------
@@ -206,32 +212,39 @@ class ParametricKoopmanOperator(nn.Module):
         control_mode: ControlMode = "additive",
         bilinear_rank: int | None = None,
     ) -> None:
-        """Initialize the interpolant bank and weight map.
+        """Create the matrices and the parameters of the weights.
 
         Parameters
         ----------
         latent_dim : int
-            Latent width of each component.
+            Width of the latent state.
         num_modes : int, optional
-            Number of LTI maps. Default is 2.
+            Number of matrices. Default is ``2``.
         parameter_dim : int, optional
-            Regime-coordinate width. Default is 1.
+            Number of parameters in :math:`\\mu`. Default is ``1``.
         weight_kind : {"rbf", "simplex"}, optional
-            Interpolation kind. Default is ``"rbf"``.
+            How the weights depend on :math:`\\mu`. Default is ``"rbf"``.
         init_mode : InitMode, optional
-            Weight initialization forwarded to each component.
+            How each matrix starts.
         init_scale : float, optional
-            Initialization scale forwarded to each component.
+            Noise scale of the initialization.
         parameterization : Parameterization, optional
-            Shared discrete parameterization.
+            ``"dense"``, ``"row_stochastic"``, or ``"doubly_stochastic"``.
         max_spectral_radius : float, optional
-            Shared spectral-radius bound.
+            Limit on the spectral radius. The allowed parameterizations do not enforce
+            it.
         control_dim : int, optional
-            Shared control dimension.
+            Number of control inputs.
         control_mode : {"additive", "bilinear"}, optional
-            Shared control coupling.
+            How controls enter the step.
         bilinear_rank : int or None, optional
-            Shared bilinear rank.
+            Rank of the bilinear matrices, or ``None`` for full matrices.
+
+        Raises
+        ------
+        ValueError
+            If ``num_modes`` or ``parameter_dim`` is below 1, or ``weight_kind`` is
+            unknown.
         """
         super().__init__()
         if num_modes < 1:
@@ -280,27 +293,28 @@ class ParametricKoopmanOperator(nn.Module):
 
     @property
     def lengthscale(self) -> Tensor:
-        """Positive RBF length-scale (softplus of a raw parameter).
+        """Width of the RBF weights, in units of :math:`\\mu`.
 
         Returns
         -------
         Tensor
-            Scalar length-scale ``> 0``.
+            Positive scalar.
         """
         return torch.nn.functional.softplus(self._raw_lengthscale) + LENGTHSCALE_FLOOR
 
     def set_lengthscale(self, value: float | Tensor) -> None:
-        """Write a positive length-scale into the unconstrained parameter.
+        """Set the width of the RBF weights.
 
         Parameters
         ----------
         value : float or Tensor
-            Target length-scale (must be ``> 0``).
+            Positive number, in units of :math:`\\mu`. The weights are proportional to
+            ``exp(-(distance / value)²)``.
 
         Raises
         ------
         ValueError
-            If ``value`` is not positive and finite.
+            If ``value`` is not finite or not above ``1e-6``.
         """
         scale = float(value)
         if not math.isfinite(scale) or scale <= 0.0:
@@ -314,22 +328,23 @@ class ParametricKoopmanOperator(nn.Module):
                 f"{LENGTHSCALE_FLOOR:g} after the positivity floor, got {scale}"
             )
             raise ValueError(msg)
-        inverse = math.log(math.expm1(shifted))
+        # This form of log(exp(y) - 1) does not overflow.
+        inverse = shifted + math.log(-math.expm1(-shifted))
         with torch.no_grad():
             self._raw_lengthscale.fill_(inverse)
 
     def set_anchors(self, anchors: Tensor) -> None:
-        """Copy regime anchors in place.
+        """Set the parameter value that belongs to each matrix.
 
         Parameters
         ----------
         anchors : Tensor
-            Shape ``(num_modes, parameter_dim)``.
+            Anchors with shape ``(num_modes, parameter_dim)``.
 
         Raises
         ------
         ValueError
-            If the shape is wrong or values are non-finite.
+            If the shape is wrong or a value is not finite.
         """
         if anchors.shape != (self.num_modes, self.parameter_dim):
             msg = (
@@ -345,33 +360,40 @@ class ParametricKoopmanOperator(nn.Module):
             self.anchors.copy_(anchors.to(dtype=self.anchors.dtype))
 
     def set_parameters(self, parameters: Tensor) -> None:
-        """Store a default :math:`\\mu` used when ``advance`` omits it.
+        """Set the :math:`\\mu` used when a call does not give one.
+
+        It is not saved with the model.
 
         Parameters
         ----------
         parameters : Tensor
-            Regime coordinate with shape ``(parameter_dim,)``.
+            Parameter with shape ``(parameter_dim,)``.
+
+        Raises
+        ------
+        ValueError
+            If the shape is wrong or a value is not finite.
         """
         resolved = self._resolve_parameters(parameters)
         self._stored_parameters = resolved.detach()
 
     def _resolve_parameters(self, parameters: Tensor | None) -> Tensor:
-        """Validate :math:`\\mu` or fall back to the stored coordinate.
+        """Check :math:`\\mu`, or return the stored value.
 
         Parameters
         ----------
         parameters : Tensor or None
-            Caller :math:`\\mu`, or ``None`` to use :meth:`set_parameters`.
+            Parameter, or ``None`` for the value of :meth:`set_parameters`.
 
         Returns
         -------
         Tensor
-            Coordinate with shape ``(parameter_dim,)`` on the module device.
+            Parameter with shape ``(parameter_dim,)``.
 
         Raises
         ------
         ValueError
-            If :math:`\\mu` is missing, has the wrong shape, or is non-finite.
+            If no value is stored, the shape is wrong, or a value is not finite.
         """
         if parameters is None:
             stored = self._stored_parameters
@@ -396,18 +418,24 @@ class ParametricKoopmanOperator(nn.Module):
         return parameters.to(device=self.anchors.device, dtype=self.anchors.dtype)
 
     def interpolation_weights(self, parameters: Tensor | None = None) -> Tensor:
-        """Return simplex weights :math:`\\alpha(\\mu)`.
+        """Return the weight of each matrix at :math:`\\mu`.
 
         Parameters
         ----------
         parameters : Tensor or None, optional
-            Regime coordinate with shape ``(parameter_dim,)``. When omitted,
-            uses :meth:`set_parameters`.
+            Parameter with shape ``(parameter_dim,)``. Defaults to the value of
+            :meth:`set_parameters`.
 
         Returns
         -------
         Tensor
-            Nonnegative weights with shape ``(num_modes,)`` summing to 1.
+            Weights with shape ``(num_modes,)`` that sum to one.
+
+        Raises
+        ------
+        ValueError
+            If no parameter is given or stored, or it has the wrong shape or a value
+            that is not finite.
         """
         mu = self._resolve_parameters(parameters)
         if self.weight_kind == "simplex":
@@ -419,13 +447,13 @@ class ParametricKoopmanOperator(nn.Module):
 
     @property
     def matrix(self) -> Tensor:
-        """Equal-weight mix of mode matrices (state-independent view).
+        """Average of all matrices with equal weights.
 
         Returns
         -------
         Tensor
-            Uniform convex combination of the :math:`K_j`. This is not
-            :math:`K(\\mu)` at a stored coordinate.
+            Matrix with shape ``(latent_dim, latent_dim)``. For :math:`K(\\mu)` use
+            :meth:`effective_matrix`.
         """
         stacked = torch.stack([mode.matrix for mode in self.modes], dim=0)
         weights = torch.full(
@@ -437,27 +465,44 @@ class ParametricKoopmanOperator(nn.Module):
         return torch.einsum("m,mij->ij", weights, stacked)
 
     def bound_metric(self) -> Tensor:
-        """Maximum component bound metric.
+        """Return a bound on the spectral radius for any :math:`\\mu`.
 
         Returns
         -------
         Tensor
-            Scalar bound.
+            Scalar bound from a norm shared by all matrices
+            (:func:`~koopman_graph.operators.joint_stability.common_norm_bound`). With
+            one matrix, the bound of that matrix.
+
+        Notes
+        -----
+        Stable matrices are not enough: two matrices with spectral radius 0.9 can
+        average to one above 1. A bound above one proves neither stability nor
+        instability.
         """
-        return torch.stack([mode.bound_metric() for mode in self.modes]).max()
+        if self.num_modes == 1:
+            return self.modes[0].bound_metric()
+        return common_norm_bound([mode.matrix for mode in self.modes])
 
     def effective_matrix(self, parameters: Tensor | None = None) -> Tensor:
-        """Interpolant matrix :math:`K(\\mu)`.
+        """Return :math:`K(\\mu)`.
 
         Parameters
         ----------
         parameters : Tensor or None, optional
-            Regime coordinate. When omitted, uses :meth:`set_parameters`.
+            Parameter with shape ``(parameter_dim,)``. Defaults to the value of
+            :meth:`set_parameters`.
 
         Returns
         -------
         Tensor
-            Convex combination of mode matrices.
+            Matrix with shape ``(latent_dim, latent_dim)``.
+
+        Raises
+        ------
+        ValueError
+            If no parameter is given or stored, or it has the wrong shape or a value
+            that is not finite.
         """
         weights = self.interpolation_weights(parameters)
         stacked = torch.stack([mode.matrix for mode in self.modes], dim=0)
@@ -470,21 +515,21 @@ class ParametricKoopmanOperator(nn.Module):
         matrix: Tensor,
         control: Tensor | None,
     ) -> Tensor:
-        """Advance with a frozen interpolant matrix and mode-0 control.
+        """Take a step with a given matrix and the first operator's control terms.
 
         Parameters
         ----------
         z : Tensor
             Latent states.
         matrix : Tensor
-            Effective ``K``.
+            Matrix of the step.
         control : Tensor or None
-            Control input.
+            Control for this step.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            Next latent states.
         """
         active = self.modes[0]
         coupling = (
@@ -511,27 +556,33 @@ class ParametricKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Advance with :math:`K(\\mu)`.
+        """Advance latent states by one step with :math:`K(\\mu)`.
 
         Parameters
         ----------
         z : Tensor
-            Latent states.
+            Latent states with last dimension ``latent_dim``.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Control input.
+            Control for this step. Required when ``control_dim > 0``.
         parameters : Tensor or None, optional
-            Regime coordinate with shape ``(parameter_dim,)``.
+            Parameter with shape ``(parameter_dim,)``. Defaults to the value of
+            :meth:`set_parameters`.
         edge_index : Tensor or None, optional
-            Ignored.
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
             Ignored.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            Next latent states with the shape of ``z``.
+
+        Raises
+        ------
+        ValueError
+            If the parameter or ``control`` is missing, or a shape is wrong.
         """
         del delta_t, edge_index, edge_weight
         matrix = self.effective_matrix(parameters)
@@ -548,35 +599,49 @@ class ParametricKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Inverse of the interpolant at :math:`\\mu` (not a mix of inverses).
+        """Recover the previous latent state with the inverse of :math:`K(\\mu)`.
 
         Parameters
         ----------
         z : Tensor
-            Latent states.
+            Latent states after the forward step.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Control input.
+            Control applied during the forward step.
         inverse_matrix : Tensor or None, optional
-            Optional precomputed inverse of :math:`K(\\mu)`.
+            Precomputed inverse of :math:`K(\\mu)`. Ignored with bilinear control, whose
+            matrix also depends on ``control``.
         parameters : Tensor or None, optional
-            Regime coordinate.
+            Parameter of the step. Defaults to the value of :meth:`set_parameters`.
         edge_index : Tensor or None, optional
-            Ignored.
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
             Ignored.
 
         Returns
         -------
         Tensor
-            Inverse-advanced latents.
+            Previous latent states.
         """
         del delta_t, edge_index, edge_weight
-        if inverse_matrix is None:
-            inverse_matrix = torch.linalg.inv(self.effective_matrix(parameters))
-        return self.modes[0].inverse_advance(
-            z, control=control, inverse_matrix=inverse_matrix
+        active = self.modes[0]
+        bilinear = self.control_mode == "bilinear"
+        matrix = active.matrix
+        if bilinear or inverse_matrix is None:
+            matrix = self.effective_matrix(parameters)
+        if inverse_matrix is None and not bilinear:
+            inverse_matrix = dense_inverse_or_pinv(matrix)
+        return inverse_step(
+            z,
+            control=control,
+            matrix=matrix,
+            control_matrix=active.B if self.control_dim > 0 else None,
+            control_dim=self.control_dim,
+            control_mode=self.control_mode,
+            latent_dim=self.latent_dim,
+            coupling=active.bilinear_matrices() if bilinear else None,
+            inverse_matrix=inverse_matrix,
         )
 
     def forward(
@@ -586,43 +651,44 @@ class ParametricKoopmanOperator(nn.Module):
         *,
         parameters: Tensor | None = None,
     ) -> Tensor:
-        """Module forward.
+        """Advance latent states by one step, the same as :meth:`advance`.
 
         Parameters
         ----------
         z : Tensor
-            Latent states.
+            Latent states with last dimension ``latent_dim``.
         control : Tensor or None, optional
-            Control input.
+            Control for this step. Required when ``control_dim > 0``.
         parameters : Tensor or None, optional
-            Regime coordinate.
+            Parameter with shape ``(parameter_dim,)``. Defaults to the value of
+            :meth:`set_parameters`.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            Next latent states with the shape of ``z``.
         """
         return self.advance(z, control=control, parameters=parameters)
 
 
 @dataclass(frozen=True, eq=False)
 class LeaveOneRegimeOutReport:
-    """One-step comparison of an interpolant against pooled LTI EDMD.
+    """Error at an unseen parameter: interpolated operator against one fixed operator.
 
     Attributes
     ----------
     held_out_mu : Tensor
-        Regime coordinate that was held out, shape ``(d_mu,)``.
+        Parameter that was held out, with shape ``(parameter_dim,)``.
     interpolant_mse : float
-        Hold-out one-step MSE of the RBF interpolant.
+        One-step mean squared error of the interpolated operator.
     pooled_lti_mse : float
-        Hold-out one-step MSE of ridge EDMD on concatenated train pairs.
+        One-step mean squared error of a single operator fitted to all training data.
     n_train_pairs : int
-        Number of latent pairs used to fit the interpolant and the pooled map.
+        Number of training pairs.
     n_holdout_pairs : int
-        Number of hold-out pairs.
+        Number of held-out pairs.
     ridge : float
-        Tikhonov weight used for both EDMD fits.
+        Ridge penalty of the least-squares fits.
     """
 
     held_out_mu: Tensor
@@ -639,34 +705,33 @@ def leave_one_regime_out(
     hold_out: int,
     ridge: float = 1e-4,
 ) -> LeaveOneRegimeOutReport:
-    """Fit an RBF interpolant on all but one :math:`\\mu` and compare to pooled LTI.
+    """Test whether interpolating in :math:`\\mu` helps at an unseen parameter.
 
-    Each regime is ``(mu, z, z_next)`` with ``mu`` shape ``(d_mu,)`` and
-    latent pairs shape ``(n_j, d)``. Train regimes receive per-regime ridge
-    EDMD maps placed at those :math:`\\mu` as RBF anchors. The pooled map is
-    ridge EDMD on the concatenated train pairs. Both are scored by one-step
-    MSE on the held-out regime. This is an identification helper on latents,
-    not a GNN forecast claim.
+    Fits one matrix per training regime by ridge regression, interpolates them at the
+    held-out :math:`\\mu` with RBF weights, and compares the one-step error with that of
+    one matrix fitted to all training data. The RBF width is the median distance between
+    the training parameters.
 
     Parameters
     ----------
-    regimes : sequence of (Tensor, Tensor, Tensor)
-        Per-regime ``(mu, z, z_next)``. At least two regimes are required.
+    regimes : sequence of tuple of Tensor
+        One ``(mu, z, z_next)`` per regime, with shapes ``(parameter_dim,)``,
+        ``(n, d)``, and ``(n, d)``. At least two.
     hold_out : int
-        Index of the held-out regime.
+        Index of the regime to hold out.
     ridge : float, optional
-        Tikhonov weight. Default is ``1e-4``.
+        Ridge penalty. Default is ``1e-4``.
 
     Returns
     -------
     LeaveOneRegimeOutReport
-        Hold-out MSEs and pair counts.
+        Both errors and the numbers of pairs.
 
     Raises
     ------
     ValueError
-        If there are fewer than two regimes, ``hold_out`` is out of range,
-        widths disagree, or a train regime is empty.
+        If there are fewer than two regimes, ``hold_out`` is out of range, shapes do not
+        match, or a training regime is empty.
     """
     n_regimes = len(regimes)
     if n_regimes < 2:
@@ -717,6 +782,7 @@ def leave_one_regime_out(
         init_mode="identity",
         control_dim=0,
     )
+    interpolant.to(dtype=train_maps[0].dtype, device=train_maps[0].device)
     interpolant.set_anchors(torch.stack(train_mus, dim=0))
     pairwise = torch.cdist(interpolant.anchors, interpolant.anchors)
     off = pairwise[pairwise > 0]

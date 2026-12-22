@@ -1,15 +1,10 @@
-"""Linear-Gaussian latent forecast UQ for GraphKoopman models.
+"""Prediction intervals from Gaussian noise propagated in latent space.
 
-Propagates a Gaussian latent state under the linear (or locally linearized)
-Koopman map and forms observation-space predictive intervals by Monte Carlo
-decoding. Optional mid-horizon observations apply a Kalman update in the
-same process-model convention as
+Under a linear operator a Gaussian latent state stays Gaussian, so its mean and
+covariance have a closed form at every step. Samples of the latent state are decoded to
+obtain intervals for the node features. Observations that arrive during the forecast can
+correct the state with a Kalman update, as in
 :class:`~koopman_graph.adaptation.KoopmanObserver`.
-
-This is **not** Deep Probabilistic Koopman (DPK), which typically predicts
-time-varying distribution parameters, and **not** a full K²VAE
-(VAE encoder + KalmanNet). It is a linear-Gaussian / Kalman-refined latent
-forecast peer related to the Kalman half of K²VAE-style pipelines.
 """
 
 from __future__ import annotations
@@ -22,6 +17,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.graph_utils import (
     call_topology_at,
     propagate_latent,
@@ -34,6 +30,7 @@ from koopman_graph.operators import (
     GraphKoopmanOperator,
     KoopmanOperator,
 )
+from koopman_graph.operators.stochastic import suspend_process_noise
 from koopman_graph.uq.common import (
     PredictionInterval,
     quantile_levels,
@@ -43,20 +40,15 @@ from koopman_graph.uq.common import (
 
 @dataclass(frozen=True)
 class LatentGaussianForecast:
-    """Closed-form latent means and covariances for a Gaussian forecast.
-
-    Public result types in this package are frozen dataclasses with attribute
-    access (not mapping/dict styles).
+    """Mean and covariance of the latent state at each forecast step.
 
     Attributes
     ----------
     means : Tensor
-        Latent means with shape ``(steps, num_nodes, latent_dim)``.
+        Means with shape ``(steps, num_nodes, latent_dim)``.
     covariances : Tensor
-        Flattened-state covariances with shape
-        ``(steps, num_nodes * latent_dim, num_nodes * latent_dim)``.
-        Node blocks are stacked in row-major order matching
-        ``means.reshape(steps, -1)``.
+        Covariances with shape ``(steps, num_nodes * latent_dim, num_nodes *
+        latent_dim)``, in the order of ``means.reshape(steps, -1)``.
     """
 
     means: Tensor
@@ -68,21 +60,27 @@ def propagate_gaussian_covariance(
     covariance: Tensor,
     process_noise: Tensor | float,
 ) -> Tensor:
-    """One-step linear-Gaussian covariance update ``A P Aᵀ + Q``.
+    """Advance a covariance by one linear step, ``A P Aᵀ + Q``.
 
     Parameters
     ----------
     transition : Tensor
-        Discrete transition matrix ``A`` with shape ``(D, D)``.
+        Transition matrix ``A`` with shape ``(D, D)``.
     covariance : Tensor
-        Prior covariance ``P`` with shape ``(D, D)``.
+        Covariance ``P`` before the step, with shape ``(D, D)``.
     process_noise : Tensor or float
-        Process-noise covariance ``Q``. A scalar ``q`` means ``Q = q I``.
+        Covariance ``Q`` of the noise added in the step. A number ``q`` means ``q I``.
 
     Returns
     -------
     Tensor
-        Posterior predictive covariance, symmetrized.
+        Covariance after the step, symmetric.
+
+    Raises
+    ------
+    ValueError
+        If ``transition``, ``covariance``, and a ``process_noise`` matrix do not have
+        the same shape.
     """
     if transition.shape != covariance.shape:
         msg = (
@@ -108,19 +106,24 @@ def propagate_gaussian_covariance(
 
 
 def dense_nodewise_transition(k_matrix: Tensor, num_nodes: int) -> Tensor:
-    """Build ``A = I_N ⊗ K`` for independent per-node dense Koopman maps.
+    """Build the transition ``I_N ⊗ K`` of a network from a per-node operator.
 
     Parameters
     ----------
     k_matrix : Tensor
-        Dense Koopman matrix ``K`` with shape ``(d, d)``.
+        Operator ``K`` with shape ``(d, d)``.
     num_nodes : int
-        Number of graph nodes ``N``.
+        Number of nodes ``N``.
 
     Returns
     -------
     Tensor
-        Flattened-state transition with shape ``(N d, N d)``.
+        Transition with shape ``(N d, N d)``.
+
+    Raises
+    ------
+    ValueError
+        If ``num_nodes`` is below 1.
     """
     if num_nodes < 1:
         msg = f"num_nodes must be positive, got {num_nodes}"
@@ -130,34 +133,40 @@ def dense_nodewise_transition(k_matrix: Tensor, num_nodes: int) -> Tensor:
 
 
 class LatentGaussianKoopmanUQ:
-    """Linear-Gaussian latent forecast with optional Kalman refinement.
+    """Prediction intervals for noise levels that you supply.
 
-    Composes a fitted :class:`~koopman_graph.model.GraphKoopmanModel` without
-    subclassing or forking latent rollout helpers. Open-loop forecasts
-    propagate ``z ↦ Kz`` (or continuous ``exp(L Δt)``) with covariance
-    ``P ← A P Aᵀ + Q``. Observation-space intervals are Monte Carlo quantiles
-    of decoded latent samples — not a claim of exact KF coverage under a
-    nonlinear GNN decoder.
+    Use it when you know the noise of the process and of the measurements, or want to
+    correct a forecast with new observations. The latent covariance advances as ``P ← A
+    P Aᵀ + Q``, and intervals are quantiles of decoded samples.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Fitted (or seeded) model providing encode / decode / Koopman step.
+        Fitted model with a discrete or continuous per-node operator, or a discrete
+        graph operator, and without bilinear control.
     process_noise : float, optional
-        Isotropic process-noise scale ``q`` with ``Q = q I``. Default ``1e-3``.
+        Variance ``q`` added to each latent coordinate per step, ``Q = q I``. Default is
+        ``1e-3``.
     observation_noise : float, optional
-        Isotropic observation-noise scale ``r`` with ``R = r I`` on encoded
-        measurement rows when ``observations`` are supplied. Default ``1e-2``.
+        Variance ``r`` of encoded observations, ``R = r I``, used when ``observations``
+        are given. Default is ``1e-2``.
     initial_covariance : float, optional
-        Initial covariance scale ``P_0 = p_0 I``. Default ``1.0``.
+        Variance ``p_0`` of the encoded starting state, ``P_0 = p_0 I``. The default
+        ``1.0`` is large when latent states are of order one and then dominates the
+        first intervals.
     n_samples : int, optional
-        Monte Carlo draws for observation-space quantiles. Default ``64``.
+        Number of latent samples decoded per step. Default is ``64``.
 
     Notes
     -----
-    Bilinear ``control_mode`` is unsupported (state-dependent process model).
-    Networked :class:`~koopman_graph.operators.GraphKoopmanOperator` uses
-    :meth:`~koopman_graph.operators.GraphKoopmanOperator.effective_matrix`.
+    The noise levels are inputs, not estimates. The noise scale learned by stochastic
+    operators is not used. Tune them so that
+    :func:`~koopman_graph.uq.empirical_coverage` on held-out data matches the requested
+    level. The intervals describe the decoded state without measurement noise, so they
+    are too narrow for noisy observations unless ``process_noise`` accounts for it.
+
+    The covariance has ``(num_nodes * latent_dim)²`` entries, which limits the method to
+    small networks.
     """
 
     def __init__(
@@ -169,26 +178,28 @@ class LatentGaussianKoopmanUQ:
         initial_covariance: float = 1.0,
         n_samples: int = 64,
     ) -> None:
-        """Validate noise scales and store the composed model.
+        """Check and store the noise levels.
 
         Parameters
         ----------
-
         model : GraphKoopmanModel
-            See the function signature / summary for ``model``.
+            Fitted model without bilinear control.
         process_noise : float
-            See the function signature / summary for ``process_noise``.
+            Variance added to each latent coordinate per step, greater than 0. Default
+            is ``1e-3``.
         observation_noise : float
-            See the function signature / summary for ``observation_noise``.
+            Variance of encoded observations, greater than 0. Default is ``1e-2``.
         initial_covariance : float
-            See the function signature / summary for ``initial_covariance``.
+            Variance of the starting state, greater than 0. Default is ``1.0``.
         n_samples : int
-            See the function signature / summary for ``n_samples``.
+            Number of latent samples per step, at least 1. Default is ``64``.
 
-        Notes
-        -----
-
-        Constructor parameters are documented on the class."""
+        Raises
+        ------
+        ValueError
+            If a variance or ``n_samples`` is out of range, or the model has bilinear
+            control.
+        """
         if process_noise <= 0.0:
             msg = f"process_noise must be positive, got {process_noise}"
             raise ValueError(msg)
@@ -226,32 +237,41 @@ class LatentGaussianKoopmanUQ:
         observations: Sequence[Data] | None = None,
         topology_policy: str = "auto",
     ) -> LatentGaussianForecast:
-        """Propagate latent means and covariances for ``steps`` forecasts.
+        """Compute the latent mean and covariance at each forecast step.
 
         Parameters
         ----------
         initial_graph : Tensor or Data
-            Initial graph snapshot.
+            Snapshot from which the forecast starts.
         steps : int
-            Number of forecast steps (must be >= 1).
+            Number of forecast steps, at least 1.
         edge_index, edge_weight, controls, future_topologies, history
-            Forwarded to encoding / topology resolution (same semantics as
-            :meth:`~koopman_graph.model.GraphKoopmanModel.predict`).
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
         observations : sequence of Data or None, optional
-            Optional mid-horizon observations (length ``steps``). When
-            provided, each step applies a Kalman update after the predict
-            step using ``latent_encode`` measurements (heuristic under
-            nonlinear encoders).
+            One observed snapshot per forecast step. Each is encoded and used to correct
+            the state after the step (Kalman update). The update treats the encoded
+            observation as a noisy measurement of the latent state, which is approximate
+            for nonlinear encoders.
         topology_policy : {"auto", "recursive", "hold_last"}, optional
-            Same semantics as :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`. Default is
+            ``"auto"``.
 
         Returns
         -------
         LatentGaussianForecast
-            Closed-form latent means and covariances.
+            Latent means and covariances.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1, or ``observations`` does not have ``steps``
+            entries.
         """
         if steps < 1:
             msg = f"steps must be >= 1; got {steps}"
+            raise ValueError(msg)
+        if observations is not None and getattr(self.model, "n_delays", 1) > 1:
+            msg = "observations are not supported for models with n_delays > 1"
             raise ValueError(msg)
         if observations is not None and len(observations) != steps:
             msg = (
@@ -290,35 +310,36 @@ class LatentGaussianKoopmanUQ:
         observations: Sequence[Data] | None = None,
         topology_policy: str = "auto",
     ) -> list[Data]:
-        """Decode the latent-mean forecast.
+        """Forecast by decoding the latent mean.
 
         Parameters
         ----------
-
-        initial_graph : Tensor | Data
-            See the function signature / summary for ``initial_graph``.
+        initial_graph : Tensor or Data
+            Snapshot from which the forecast starts, or features with shape
+            ``(num_nodes, channels)``.
         steps : int
-            See the function signature / summary for ``steps``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
-        controls : Sequence[Tensor] | None
-            See the function signature / summary for ``controls``.
-        future_topologies : Sequence[Data] | None
-            See the function signature / summary for ``future_topologies``.
-        history : Sequence[Data] | None
-            See the function signature / summary for ``history``.
-        observations : Sequence[Data] | None
-            See the function signature / summary for ``observations``.
+            Number of forecast steps, at least 1.
+        edge_index : Tensor or None
+            Edges with shape ``(2, E)``, required for tensor input.
+        edge_weight : Tensor or None
+            Edge weights with shape ``(E,)``.
+        controls : sequence of Tensor or None
+            One control per step.
+        future_topologies : sequence of Data or None
+            Known graphs of the forecast steps.
+        history : sequence of Data or None
+            Earlier snapshots for delay models.
+        observations : sequence of Data or None
+            One observed snapshot per step, used to correct that step.
         topology_policy : {"auto", "recursive", "hold_last"}, optional
-            Same semantics as :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`. Default is
+            ``"auto"``.
 
         Returns
         -------
-
         list of Data
-            Mean forecast snapshots using the model's topology contract."""
+            One snapshot per step.
+        """
         interval = self.predict_interval(
             initial_graph,
             steps,
@@ -349,33 +370,38 @@ class LatentGaussianKoopmanUQ:
         topology_policy: str = "auto",
         **kwargs: Any,
     ) -> PredictionInterval:
-        """Return mean decode plus Monte Carlo predictive quantiles.
+        """Forecast with lower and upper bounds from latent samples.
 
         Parameters
         ----------
         initial_graph : Tensor or Data
-            Initial graph snapshot for the rollout.
+            Snapshot from which the forecast starts.
         steps : int
-            Number of forecast steps.
+            Number of forecast steps, at least 1.
         *args, **kwargs
-            Accepted for :class:`~koopman_graph.uq.IntervalForecastModel`
-            compatibility; unexpected keywords raise ``TypeError``.
+            Not used. Any value raises ``TypeError``.
         edge_index, edge_weight, controls, future_topologies, history
-            Same semantics as :meth:`forecast_latents`.
+            As for :meth:`forecast_latents`.
         observations : sequence of Data or None, optional
-            Optional mid-horizon Kalman updates.
+            One observed snapshot per step, used to correct that step.
         level : float, optional
-            Nominal central coverage in ``(0, 1)``. Default ``0.9``.
+            Requested coverage in ``(0, 1)``. Default is ``0.9``.
         generator : torch.Generator or None, optional
-            RNG for latent Monte Carlo draws.
+            Random generator for the latent samples.
         topology_policy : {"auto", "recursive", "hold_last"}, optional
-            Same semantics as :meth:`forecast_latents`.
+            As for :meth:`forecast_latents`.
 
         Returns
         -------
         PredictionInterval
-            Mean forecast plus lower/upper empirical quantiles. The
-            ``n_members`` field reports :attr:`n_samples` (Monte Carlo draws).
+            Decoded mean with lower and upper sample quantiles. ``n_members`` is the
+            number of latent samples.
+
+        Raises
+        ------
+        TypeError
+            If arguments after ``steps`` are passed by position, or an unknown keyword
+            argument is given.
         """
         if args:
             msg = (
@@ -389,6 +415,17 @@ class LatentGaussianKoopmanUQ:
             )
             raise TypeError(msg)
 
+        initial_graph, edge_index, edge_weight, controls, future_topologies, history = (
+            self.model._on_model_device(
+                initial_graph,
+                edge_index,
+                edge_weight,
+                controls,
+                future_topologies,
+                history,
+            )
+        )
+        observations = self.model._on_model_device(observations)[0]
         lower_q, upper_q = quantile_levels(level)
         forecast = self.forecast_latents(
             initial_graph,
@@ -449,9 +486,7 @@ class LatentGaussianKoopmanUQ:
                             device=stacked.device,
                             dtype=stacked.dtype,
                         )
-                        bounds = torch.quantile(stacked.float(), q, dim=0).to(
-                            dtype=stacked.dtype
-                        )
+                        bounds = torch.quantile(stacked, q, dim=0)
                         lower_x = bounds[0]
                         upper_x = bounds[1]
                     mean_snaps.append(snapshot_with_features(template, mean_x))
@@ -482,35 +517,34 @@ class LatentGaussianKoopmanUQ:
         observations: Sequence[Data] | None,
         topology_policy: str = "auto",
     ) -> LatentGaussianForecast:
-        """Propagate latent moments while the caller manages evaluation mode.
+        """Compute latent means and covariances without changing the model mode.
 
         Parameters
         ----------
-
-        initial_graph : Tensor | Data
-            See the function signature / summary for ``initial_graph``.
+        initial_graph : Tensor or Data
+            Snapshot from which the forecast starts.
         steps : int
-            See the function signature / summary for ``steps``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
-        controls : Sequence[Tensor] | None
-            See the function signature / summary for ``controls``.
-        future_topologies : Sequence[Data] | None
-            See the function signature / summary for ``future_topologies``.
-        history : Sequence[Data] | None
-            See the function signature / summary for ``history``.
-        observations : Sequence[Data] | None
-            See the function signature / summary for ``observations``.
+            Number of forecast steps.
+        edge_index : Tensor or None
+            Edges, required for tensor input.
+        edge_weight : Tensor or None
+            Edge weights for ``edge_index``.
+        controls : sequence of Tensor or None
+            One control per step.
+        future_topologies : sequence of Data or None
+            Known graphs of the forecast steps.
+        history : sequence of Data or None
+            Earlier snapshots for delay models.
+        observations : sequence of Data or None
+            One observed snapshot per step.
         topology_policy : {"auto", "recursive", "hold_last"}, optional
-            Same semantics as :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
 
         Returns
         -------
-
         LatentGaussianForecast
-            Per-step latent means and covariances."""
+            Latent means and covariances.
+        """
         device = next(self.model.parameters()).device
         dtype = next(self.model.parameters()).dtype
 
@@ -583,31 +617,38 @@ class LatentGaussianKoopmanUQ:
         device: torch.device,
         dtype: torch.dtype,
     ) -> tuple[Tensor, Tensor]:
-        """Build transition and additive control bias on flattened state.
+        """Build the transition matrix and control offset of one step.
 
         Parameters
         ----------
-
         n_nodes : int
-            See the function signature / summary for ``n_nodes``.
+            Number of nodes ``N``.
         edge_index : Tensor
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
-        control : Tensor | None
-            See the function signature / summary for ``control``.
-        default_delta_t : float | Tensor
-            See the function signature / summary for ``default_delta_t``.
+            Edges with shape ``(2, E)``.
+        edge_weight : Tensor or None
+            Edge weights with shape ``(E,)``.
+        control : Tensor or None
+            Control for this step.
+        default_delta_t : float or Tensor
+            Time step of a continuous operator.
         device : torch.device
-            See the function signature / summary for ``device``.
+            Device of the result.
         dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+            Data type of the result.
 
         Returns
         -------
+        transition : Tensor
+            Matrix with shape ``(N d, N d)``.
+        bias : Tensor
+            Offset with shape ``(N d,)``, zero without control.
 
-        tuple of Tensor
-            Dense state transition and flattened additive bias."""
+        Raises
+        ------
+        TypeError
+            If the operator is neither a per-node operator nor a discrete graph
+            operator.
+        """
         koopman = self.model.koopman
         d = self.model.latent_dim
         state_dim = n_nodes * d
@@ -620,7 +661,7 @@ class LatentGaussianKoopmanUQ:
                 edge_weight=edge_weight,
             ).to(device=device, dtype=dtype)
         elif isinstance(koopman, ContinuousKoopmanOperator):
-            phi = torch.linalg.matrix_exp(koopman.L.detach() * float(delta))
+            phi = _linalg.matrix_exp(koopman.L.detach() * float(delta))
             transition = dense_nodewise_transition(
                 phi.to(device=device, dtype=dtype), n_nodes
             )
@@ -637,15 +678,17 @@ class LatentGaussianKoopmanUQ:
         bias = torch.zeros(state_dim, dtype=dtype, device=device)
         if control is not None and getattr(self.model, "control_dim", 0) > 0:
             z0 = torch.zeros(n_nodes, d, dtype=dtype, device=device)
-            z1 = propagate_latent(
-                self.model.koopman,
-                z0,
-                control=control,
-                delta_t=self.model.resolve_delta_t(delta),
-                default_delta_t=default_delta_t,
-                edge_index=edge_index,
-                edge_weight=edge_weight,
-            )
+            # The offset is a mean, so stochastic operators must not add noise here.
+            with suspend_process_noise(self.model.koopman):
+                z1 = propagate_latent(
+                    self.model.koopman,
+                    z0,
+                    control=control,
+                    delta_t=self.model.resolve_delta_t(delta),
+                    default_delta_t=default_delta_t,
+                    edge_index=edge_index,
+                    edge_weight=edge_weight,
+                )
             bias = z1.reshape(-1)
         return transition, bias
 
@@ -658,27 +701,28 @@ class LatentGaussianKoopmanUQ:
         device: torch.device,
         dtype: torch.dtype,
     ) -> tuple[Tensor, Tensor]:
-        """Apply a Kalman update using an encoded latent measurement.
+        """Correct the latent state with an encoded observation.
 
         Parameters
         ----------
-
         mean : Tensor
-            See the function signature / summary for ``mean``.
+            Latent mean with shape ``(N d,)``.
         cov : Tensor
-            See the function signature / summary for ``cov``.
+            Latent covariance with shape ``(N d, N d)``.
         observation : Data
-            See the function signature / summary for ``observation``.
+            Observed snapshot.
         device : torch.device
-            See the function signature / summary for ``device``.
+            Device of the calculation.
         dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+            Data type of the calculation.
 
         Returns
         -------
-
-        tuple of Tensor
-            Updated latent mean and covariance."""
+        mean : Tensor
+            Corrected mean.
+        cov : Tensor
+            Corrected covariance.
+        """
         with torch.no_grad():
             z_meas = self.model.encode(observation).to(device=device, dtype=dtype)
         y = z_meas.reshape(-1)
@@ -710,9 +754,9 @@ class LatentGaussianKoopmanUQ:
         mean : Tensor
             Latent mean with shape ``(num_nodes, latent_dim)``.
         covariance : Tensor
-            Flattened covariance with shape ``(N d, N d)``.
+            Covariance with shape ``(N d, N d)``.
         generator : torch.Generator or None
-            Optional RNG.
+            Random generator, or ``None`` for the global one.
 
         Returns
         -------
@@ -722,7 +766,7 @@ class LatentGaussianKoopmanUQ:
         n_nodes, d = mean.shape
         flat_mean = mean.reshape(-1)
         state_dim = flat_mean.shape[0]
-        # Jitter for numerical Cholesky stability.
+        # A small diagonal term keeps the Cholesky factorization stable.
         jitter = 1e-6 * torch.eye(
             state_dim, dtype=covariance.dtype, device=covariance.device
         )

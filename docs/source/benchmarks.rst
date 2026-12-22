@@ -1,46 +1,217 @@
-Identity-bound benchmarks
-=========================
+Benchmarks
+==========
 
-A **benchmark** in this library is a frozen protocol record plus an
-identity-bound summary, not a trained forecast table. The runner hashes
-dataset bytes and declared methods; it does **not** fit
-:class:`~koopman_graph.model.GraphKoopmanModel` or invent MAE / RMSE.
+Two experiments answer the questions most readers ask: does a model carry over to a
+network it has never seen, and how does it compare with simple alternatives on real
+data? Scripts, settings, seeds, and complete records are in
+`benchmarks/ <https://github.com/tjkessler/KoopmanGraph/tree/main/benchmarks>`_.
 
-What ships
-----------
+**In short:** fit :class:`~koopman_graph.baselines.GraphDMDBaseline` first. It is exact on a
+linear network of its own form and ties with the neural model on nonlinear oscillators. If you
+only care about the network you recorded, fit plain DMD as well: on the oscillators it was
+better. On traffic, least squares with twelve lags has the lowest error, and the graph does
+not add to it. A neural lift needs the ``"stable"`` operator for long forecasts.
 
-:class:`~koopman_graph.benchmark.ExperimentManifest` (schema
-``benchmark_manifest_v1``) records dataset SHA-256, seeds, horizons,
-declared metric *names*, and method rows. Teaching GNN methods require
-non-empty ``deviations``. JSON always loads; YAML needs
-``pip install "koopman-graph[cli]"`` (PyYAML).
+Networks not seen in training
+-----------------------------
 
-``koopman-graph benchmark run`` writes ``summary.json`` (schema
-``benchmark_summary_v1``) with ``executed=False`` and a canonical
-SHA-256 of the identity fields. ``verify`` recomputes that digest and
-fails on a tampered hash or a dataset-byte mismatch. Types live under
-:mod:`koopman_graph.benchmark` (off root ``__all__``). No other
-package imports ``benchmark`` at module load; the CLI lazy-imports
-handlers.
+Every method is trained on eight random networks of 15 nodes with 12 snapshots each, and
+tested on five networks of 60 nodes. The first system is linear, so its exact spectrum is
+known. The second is a network of Kuramoto phase oscillators, which is nonlinear. Each
+oscillator is observed as the cosine and sine of its phase, and every model also gets its
+natural frequency, as a third feature that never changes. Errors count the cosine and sine
+only.
 
-Tracked smoke fixtures live under ``benchmarks/v0.15/`` (telemetry-like,
-multiphysics, topology transfer). Payloads are tiny hashed UTF-8
-stand-ins, not METR-LA HDF5. Default CI runs ``benchmark verify`` on
-those stubs.
+.. figure:: _static/figures/transfer.png
+   :alt: On unseen oscillator networks, the stable neural operator and quadratic least squares have the lowest forecast error. The unconstrained neural operator diverges.
+   :width: 90%
 
-Reaction-network manifests live under ``benchmarks/v0.16/``:
-Michaelis-Menten and an isothermal Van de Vusse CSTR with a dilution-rate
-input (``multiphysics``), and a family of twelve random mass-action
-networks (``topology_transfer``). Their payloads are compact
-:class:`~koopman_graph.datasets.reaction.ReactionDataset` files, each
-under 300 kB, bound by file SHA-256 (the family is bound by the SHA-256
-of its ``index.json``). ``scripts/build_reaction_payloads.py --check``
-regenerates them and compares within ``rtol=1e-5``. Default CI verifies
-these three manifests too; their summaries are identity records, not
-forecast scores. See :doc:`data` for the dataset cards.
+   Kuramoto oscillators: median error over the five unseen networks and three seeds, with
+   the range over seeds. At 1 a forecast is no better than predicting zero. The stable model
+   stays below that for all 30 steps. Least squares passes it at step 21 with linear
+   features and at step 27 with quadratic ones. The unconstrained model passes it at step 15
+   and leaves the chart at step 20. The table below uses five seeds and averages over the
+   networks.
 
-How to use it
--------------
+.. list-table:: Relative squared forecast error over 20 steps, median (range) over five seeds
+   :header-rows: 1
+
+   * - Method
+     - Linear network
+     - Spectrum error
+     - Kuramoto oscillators
+   * - Neural, coupled, stable
+     - 0.0024 (0.0016–0.0033)
+     - 0.0025
+     - 0.26 (0.20–0.28)
+   * - Neural, coupled, unconstrained
+     - 0.0030 (0.0017–0.0051)
+     - 0.0019
+     - 1.3 (0.76–2.3)
+   * - Neural, no coupling in the operator
+     - 0.049 (0.016–0.056)
+     - 0.055
+     - 0.67 (0.57–1.1)
+   * - Neural, trained on one-step error
+     - 1757 (513–4110)
+     - 0.25
+     - 3322 (650–23240)
+   * - Least squares, quadratic features
+     - 4e-15
+     - 9e-9
+     - 0.28 (0.24–0.30)
+   * - Least squares, measurements only
+     - 4e-15
+     - 9e-9
+     - 0.43 (0.41–0.48)
+   * - Hold last value
+     - 11
+     - –
+     - 2.1
+
+"Spectrum error" is the mean distance from each exact eigenvalue to the nearest learned
+one. It does not count spurious eigenvalues, of which the neural models have many: 960
+eigenvalues for 120 exact ones. Training on one-step error alone gives forecasts that
+explode and eigenvalues that are wrong; :doc:`concepts` explains why.
+
+If you recorded the network itself
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An operator shared by all nodes is not always the best choice when you only care about one
+network and have recorded it. Here every model is fitted to the first 12 snapshots of a
+15-node network and forecasts the next nine.
+
+.. list-table:: Relative squared error over 9 steps, median (range) over ten networks
+   :header-rows: 1
+
+   * - Method
+     - Linear network
+     - Kuramoto oscillators
+   * - Plain DMD, one large matrix
+     - 4.5e-4 (2e-4–8e-4)
+     - 0.050 (0.005–0.24)
+   * - Least squares with the graph, measurements only
+     - 3e-15
+     - 0.16 (0.06–0.39)
+   * - Least squares with the graph, quadratic features
+     - 1e-14
+     - 0.15 (0.08–0.22)
+   * - The same, fitted to eight other networks instead
+     - 3e-15
+     - 0.075 (0.03–0.19)
+
+Where the dynamics have the form the operator assumes, as in the linear network, sharing is
+exact. The oscillators do not have it. Plain DMD gives every pair of nodes its own
+coefficients, which a shared operator cannot. This is not only because the oscillators turn at
+different rates: when we gave all of them the same rate, plain DMD still had the lowest error.
+So fit :class:`~koopman_graph.baselines.DMDBaseline` too if you do not need another network,
+and compare on held-out snapshots.
+
+.. code-block:: bash
+
+   python benchmarks/network_transfer/run.py --quick   # a few seconds, smaller settings
+   python benchmarks/network_transfer/run.py           # the table above, about ten minutes
+
+Traffic flow
+------------
+
+Fifty connected sensors of the public PEMS07 dataset over six weeks, split 6:2:2 in time.
+From twelve five-minute readings, forecast the next twelve. Every trained model also
+receives the weekly average of the training period. This is a subset of the dataset, so
+the numbers are not comparable with published leaderboards.
+
+.. figure:: _static/figures/traffic.png
+   :alt: Mean absolute error of eight methods on PEMS07 traffic flow. Three least-squares models are lowest, with and without the graph.
+   :width: 90%
+
+   Error over the next hour. Black lines: standard deviation over three seeds, for the
+   trained networks.
+
+.. list-table:: Mean absolute error, vehicles per five minutes; mean ± standard deviation over three seeds
+   :header-rows: 1
+
+   * - Method
+     - 15 min
+     - 30 min
+     - 60 min
+     - Average over the hour
+   * - Autoregression per sensor, no graph
+     - 27.6
+     - 29.6
+     - 31.8
+     - 29.6
+   * - Autoregression shared by all sensors, no graph
+     - 27.8
+     - 29.9
+     - 32.0
+     - 29.8
+   * - Graph Koopman operator, least squares, 12 delays
+     - 28.0
+     - 30.0
+     - 32.1
+     - 29.9
+   * - STGCN, compact version, 40 epochs
+     - 29.3
+     - 31.0
+     - 32.9
+     - 31.0 ± 0.1
+   * - Linear graph filter
+     - 29.6
+     - 31.5
+     - 33.4
+     - 31.4
+   * - Graph Koopman operator, neural lift
+     - 32.2
+     - 33.6
+     - 34.9
+     - 33.4 ± 0.7
+   * - Per-node Koopman operator, neural lift
+     - 32.0
+     - 33.7
+     - 35.3
+     - 33.5 ± 1.0
+   * - Weekly average
+     - 34.8
+     - 34.8
+     - 34.7
+     - 34.9
+   * - Hold last value
+     - 38.5
+     - 49.4
+     - 71.9
+     - 51.4
+
+Three facts stand out:
+
+* **The graph does not help here.** Four kinds of coupling with one to three hops gave
+  29.9 to 30.1, and none improved on a sensor's own history (29.8). Five minutes and one road segment are apparently too
+  coarse for the neighbors to add news. Always fit ``filter_degree=0`` as a control.
+* **The neural Koopman models lose to least squares** and beat the weekly average only
+  slightly. The coupled and per-node versions cannot be told apart.
+* **STGCN is a compact version**, :class:`~koopman_graph.baselines.gnn.STGCNBaseline`, with 21
+  thousand parameters. Two of its three seeds were still improving near the limit of 40
+  epochs, so longer training may lower its error.
+
+.. code-block:: bash
+
+   python benchmarks/pems07/run_pems07.py --quick
+   python benchmarks/pems07/run_pems07.py --num-nodes 50 --days 42
+
+Your own comparison
+-------------------
+
+:func:`~koopman_graph.metrics.evaluate_forecast` scores any model with a ``predict``
+method at several horizons and reports the error of holding the last value next to it.
+:func:`~koopman_graph.metrics.reference_forecasts` adds damped persistence, a seasonal
+average, and a linear graph filter, scored on the same origins, targets, and masks.
+
+Protocol records
+----------------
+
+``koopman-graph benchmark`` stores what an experiment consists of (dataset hash, seeds,
+horizons, metrics, methods) in a manifest and checks later that nothing changed. It does
+not train models or compute scores. The manifests in ``benchmarks/v0.15`` and
+``benchmarks/v0.16`` are small examples.
 
 .. code-block:: bash
 
@@ -48,18 +219,5 @@ How to use it
      --manifest benchmarks/v0.15/smoke_telemetry.yaml \
      --against benchmarks/v0.15/summaries/smoke_telemetry.json
 
-A Python walkthrough is ``examples/47_benchmark_manifest.ipynb``. Full
-telemetry remains a documented extra, not default CI.
-
-Ceilings
---------
-
-* ``run`` / ``verify`` do not train, download METR-LA, or host a
-  LibCity / BasicTS leaderboard (``LibCity2021``, ``BasicTS2024``).
-* Identity-bound summaries are **not** forecast scores. Declared metric
-  names are labels on the protocol, not computed errors.
-* The ``[benchmark]`` extra is empty. YAML is the only optional
-  dependency (``[cli]``).
-
-See :doc:`cli` for flags, :doc:`limitations` for the honesty boundary,
-and :doc:`tutorials` for the gallery row.
+From Python, use :class:`~koopman_graph.benchmark.ExperimentManifest` and
+:mod:`koopman_graph.benchmark`. See :doc:`limitations` for the scope of these results.

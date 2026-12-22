@@ -6,6 +6,7 @@ import ast
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from tests.mpc.test_mpc import _calibrated_uq, _identity_plant_model, _origin
@@ -238,6 +239,37 @@ def test_ensemble_residual_radii_from_interval() -> None:
     )
     action = controller.solve(_origin(), torch.tensor([0.0, 0.0]))
     assert action.shape == (1,)
+
+
+def test_solver_failure_shifts_the_previous_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without any QP solution, reuse the last plan, then hold clipped zero."""
+    model = _identity_plant_model()
+    y_min, y_max = _nominal_boxes()
+    controller = TubeKoopmanMPC(
+        model,
+        horizon=3,
+        Q=torch.eye(2),
+        R=torch.eye(1),
+        residual_source=torch.zeros(3),
+        u_min=torch.tensor([0.1]),
+        y_min=y_min,
+        y_max=y_max,
+    )
+
+    def _fail(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("no solution")
+
+    monkeypatch.setattr(controller._controller, "_solve_plan", _fail)
+    reference = torch.tensor([0.0, 0.0])
+    plan = np.array([[1.0], [2.0], [3.0]])
+    shifted, feasible = controller._plan_step(_origin(), reference, plan)
+    assert not feasible
+    np.testing.assert_allclose(shifted, [[2.0], [3.0], [3.0]])
+    held, feasible = controller._plan_step(_origin(), reference, None)
+    assert not feasible
+    np.testing.assert_allclose(held, 0.1, atol=1e-7)
 
 
 def test_tube_solve_matches_koopman_mpc_without_residuals() -> None:

@@ -1,14 +1,4 @@
-"""Encoder vs discrete-graph-operator receptive-field check.
-
-Compares spatial hop radii. Encoder neighborhood mixing does **not**
-compensate for a one-hop (or shorter) Koopman factor. The helper warns
-and never fails the call. Operators without
-``receptive_field_hops`` (per-node, continuous graph, hetero,
-hypergraph) are skipped. Decoder hops are ignored.
-
-``nn`` duck-types the operator and must **not** import
-:mod:`koopman_graph.operators`.
-"""
+"""Comparison of how far the encoder and the operator look along the graph."""
 
 from __future__ import annotations
 
@@ -25,33 +15,27 @@ __all__ = [
 
 
 class ReceptiveFieldMismatchWarning(UserWarning):
-    """Encoder hops exceed the discrete graph operator hop degree.
+    """The encoder looks further along the graph than the operator.
 
-    Emitted by :func:`check_encoder_operator_receptive_field` and
-    :meth:`~koopman_graph.model.GraphKoopmanModel.fit`. Training still
-    proceeds. Encoder neighborhood mixing does not compensate for a
-    one-hop Koopman factor.
-
-    Notes
-    -----
-    Filter with ``warnings.filterwarnings`` on this class. Operators
-    without ``receptive_field_hops`` do not emit the warning.
+    This does not hurt forecasts. It matters if you read the neighbor matrix of a graph
+    operator as the physical coupling, because the encoder then already contains part of
+    it. For that purpose, use an encoder with as many layers as
+    ``koopman_filter_degree`` (one by default).
     """
 
 
 @dataclass(frozen=True)
 class ReceptiveFieldReport:
-    """Hop counts from :func:`check_encoder_operator_receptive_field`.
+    """Hops of the encoder and the operator.
 
     Attributes
     ----------
     encoder_hops : int or None
-        Spatial encoder radius, or ``None`` when unknown.
+        Hops of the encoder, or ``None`` if unknown.
     operator_hops : int or None
-        Discrete graph operator radius ``P``, or ``None`` when the
-        operator does not expose ``receptive_field_hops``.
+        Hops of the operator, or ``None`` if it is not a discrete graph operator.
     warned : bool
-        ``True`` when a :class:`ReceptiveFieldMismatchWarning` was emitted.
+        Whether a :class:`~koopman_graph.nn.ReceptiveFieldMismatchWarning` was raised.
     """
 
     encoder_hops: int | None
@@ -60,17 +44,17 @@ class ReceptiveFieldReport:
 
 
 def _as_hop_count(value: object) -> int | None:
-    """Return a non-negative hop integer, or ``None`` if unusable.
+    """Return a number of hops, or ``None`` if the value is not one.
 
     Parameters
     ----------
     value : object
-        Candidate hop count.
+        Value to check.
 
     Returns
     -------
     int or None
-        ``value`` when it is a non-negative ``int`` (not ``bool``).
+        The value if it is a non-negative integer.
     """
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -80,17 +64,17 @@ def _as_hop_count(value: object) -> int | None:
 
 
 def _encoder_hops(encoder: nn.Module) -> int | None:
-    """Infer spatial hops from an encoder (unwrap delay wrappers).
+    """Return the number of hops of an encoder, looking inside delay wrappers.
 
     Parameters
     ----------
     encoder : nn.Module
-        Topology-aware encoder or delay wrapper.
+        Encoder of a model.
 
     Returns
     -------
     int or None
-        Hop radius, or ``None`` when the encoder has no graph radius.
+        Number of hops, or ``None`` if the encoder does not report it.
     """
     current: nn.Module = encoder
     for _ in range(8):
@@ -117,17 +101,17 @@ def _encoder_hops(encoder: nn.Module) -> int | None:
 
 
 def _operator_hops(operator: nn.Module) -> int | None:
-    """Return ``operator.receptive_field_hops()`` when that method exists.
+    """Return the number of hops of an operator, if it has one.
 
     Parameters
     ----------
     operator : nn.Module
-        Koopman operator. Duck-typed; no operator-package import.
+        Operator of a model.
 
     Returns
     -------
     int or None
-        Operator hop degree, or ``None`` to skip the check.
+        Number of hops, or ``None``.
     """
     getter = getattr(operator, "receptive_field_hops", None)
     if not callable(getter):
@@ -144,34 +128,30 @@ def check_encoder_operator_receptive_field(
     *,
     stacklevel: int = 2,
 ) -> ReceptiveFieldReport:
-    """Warn when encoder hops exceed discrete graph operator hops.
+    """Warn when the encoder looks further along the graph than the operator.
 
-    GCN/GAT/SAGE/Transformer stacks count one hop per layer. DiffConv
-    counts ``num_layers * diffusion_steps``. Delay wrappers contribute
-    no spatial hops. Decoder depth is ignored. Missing hop metadata
-    skips the warning (per-node and non-graph operators).
+    Each graph layer counts as one hop, and each diffusion layer as ``diffusion_steps``
+    hops. Operators other than the discrete graph operator are not checked. The decoder
+    is ignored.
 
     Parameters
     ----------
     encoder : nn.Module
-        Encoder (or delay wrapper around one).
+        Encoder of the model.
     operator : nn.Module
-        Koopman operator. Checked only when it exposes
-        ``receptive_field_hops``.
+        Operator of the model.
     stacklevel : int, optional
-        ``warnings.warn`` stacklevel. Default ``2`` points at the
-        caller. ``GraphKoopmanModel.fit`` passes ``3``.
+        Stack level for the warning. Default is ``2``, which points at the caller.
 
     Returns
     -------
     ReceptiveFieldReport
-        Hop counts and whether a warning was emitted.
+        The two numbers of hops, and whether the warning was raised.
 
     Warnings
     --------
     ReceptiveFieldMismatchWarning
-        Encoder hops exceed operator hops. Fit still proceeds. Encoder
-        mixing does not compensate for a one-hop Koopman factor.
+        If the encoder has more hops.
     """
     encoder_hops = _encoder_hops(encoder)
     operator_hops = _operator_hops(operator)

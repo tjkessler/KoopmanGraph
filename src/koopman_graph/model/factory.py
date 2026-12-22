@@ -1,8 +1,7 @@
-"""Koopman operator factory and injection validation for GraphKoopmanModel.
+"""Construction of the encoder, decoder, and operator of a model.
 
-Shallow peer of :mod:`koopman_graph.model.estimator`. Prefer constructing operators
-through :class:`~koopman_graph.model.GraphKoopmanModel`; these helpers exist so
-the estimator stays orchestration-focused without cross-module private imports.
+Used by :class:`~koopman_graph.model.GraphKoopmanModel`, which is the class to create in
+your own code.
 """
 
 from __future__ import annotations
@@ -121,8 +120,7 @@ KoopmanModule = (
     | ContinuousGraphKoopmanOperator
     | ContinuousHeteroGraphKoopmanOperator
 )
-#: Both multiplex/typed hetero operator families (discrete and continuous),
-#: for isinstance checks that treat them identically (RelGraph peer wiring).
+# Operators with several edge types, discrete and continuous.
 HeteroKoopmanOperator = (
     HeteroGraphKoopmanOperator | ContinuousHeteroGraphKoopmanOperator
 )
@@ -172,28 +170,32 @@ def _resolve_isotypic_symmetry(
     koopman_orbit_method: OrbitMethod,
     koopman_latent_dims: Mapping[str, int] | None,
 ) -> bool:
-    """Validate ``koopman_symmetry`` and return whether isotypic mode is on.
+    """Check ``koopman_symmetry`` and return whether it is ``"isotypic"``.
 
     Parameters
     ----------
-    koopman_symmetry
-        See signature.
-    kind
-        See signature.
-    dynamics_mode
-        See signature.
-    koopman_orbit_partition
-        See signature.
-    koopman_auto_orbits
-        See signature.
-    koopman_orbit_method
-        See signature.
-    koopman_latent_dims
-        See signature.
+    koopman_symmetry : str or None
+        Requested symmetry.
+    kind : str
+        Operator kind.
+    dynamics_mode : str
+        Must be ``"discrete"``.
+    koopman_orbit_partition, koopman_auto_orbits, koopman_orbit_method
+        Orbit options, which cannot be combined with ``"isotypic"``.
+    koopman_latent_dims : mapping of str to int or None
+        Must be ``None``.
 
     Returns
     -------
-        See signature."""
+    bool
+        ``True`` for ``"isotypic"``.
+
+    Raises
+    ------
+    ValueError
+        If ``koopman_symmetry`` is unknown, or if it is combined with an option that
+        ``"isotypic"`` does not allow.
+    """
     if koopman_symmetry is None:
         return False
     if koopman_symmetry != "isotypic":
@@ -213,8 +215,8 @@ def _resolve_isotypic_symmetry(
         raise ValueError(msg)
     if kind != "graph":
         msg = (
-            "koopman_symmetry='isotypic' requires koopman='graph' "
-            f"(K_self MVP); got koopman={kind!r}"
+            "koopman_symmetry='isotypic' requires koopman='graph', "
+            f"got koopman={kind!r}"
         )
         raise ValueError(msg)
     if dynamics_mode != "discrete":
@@ -234,18 +236,32 @@ def _resolve_isotypic_symmetry(
 
 @dataclass(frozen=True, slots=True)
 class ResolvedModelComponents:
-    """Validated encoder / decoder / physics / operator bundle for construction.
+    """Checked parts of a model, ready to be assigned.
 
     Attributes
     ----------
-    encoder : nn.Module
-        Topology-aware encoder module.
-    decoder : nn.Module
-        Topology-aware decoder module.
-    physics : Any | None
-        Optional physics residual helper.
-    koopman : Any
-        Assembled or injected Koopman operator.
+    encoder, decoder : nn.Module
+        The networks.
+    latent_dim : int
+        Latent width per node, physics observables included.
+    gnn_latent_dim : int
+        Latent width of the encoder alone.
+    physics_dim, physics_preset, physics_lifting_fn, physics_position
+        Settings of the physics observables.
+    time_step : float
+        Time between snapshots.
+    control_dim, control_mode, bilinear_rank
+        Settings of the control inputs.
+    dynamics_mode : {"discrete", "continuous", "stochastic"}
+        Time model.
+    n_delays : int
+        Number of snapshots the encoder sees.
+    koopman : KoopmanOperatorContract
+        The operator.
+    koopman_kind : str
+        Its kind.
+    synthesize_reverse_relations : bool
+        Whether reverse relations were added.
     """
 
     encoder: Encoder
@@ -271,24 +287,28 @@ def _relgraph_edge_types_match(
     module: RelGraphEncoder | RelGraphDecoder,
     edge_types: tuple[tuple[str, str, str], ...],
 ) -> bool:
-    """Return whether a RelGraph peer's declared edge types match ``edge_types``.
+    """Return whether the edge types of a relational module match.
 
     Parameters
     ----------
-    module
-        Value for ``module``.
-    edge_types
-        Value for ``edge_types``.
+    module : RelGraphEncoder or RelGraphDecoder
+        Module to check.
+    edge_types : tuple of tuple of str
+        Expected ``(source, relation, target)`` triples.
 
     Returns
     -------
-    object
-        Function result.
+    bool
+        ``True`` if they match or the module declares none.
     """
     declared = module.edge_types
     if declared is None:
         return True
-    return tuple(tuple(edge_type) for edge_type in declared) == edge_types
+    names = [tuple(edge_type) for edge_type in declared]
+    if module.node_types is None or len(module.node_types) == 1:
+        # Relations of a single node type are read sorted by name, in any order given.
+        return sorted(names) == sorted(edge_types)
+    return names == list(edge_types)
 
 
 def _rebuild_relgraph_peers_for_edge_types(
@@ -298,23 +318,25 @@ def _rebuild_relgraph_peers_for_edge_types(
     *,
     latent_dims: Mapping[str, int] | None = None,
 ) -> tuple[RelGraphEncoder, RelGraphDecoder]:
-    """Rebuild RelGraph peers for an expanded edge-type schema.
+    """Create a relational encoder and decoder for another list of edge types.
+
+    Sizes and options are copied. Weights are new.
 
     Parameters
     ----------
-    encoder
-        Value for ``encoder``.
-    decoder
-        Value for ``decoder``.
-    edge_types
-        Value for ``edge_types``.
-    latent_dims
-        Value for ``latent_dims``.
+    encoder : RelGraphEncoder
+        Encoder to copy the options from.
+    decoder : RelGraphDecoder
+        Decoder to copy the options from.
+    edge_types : tuple of tuple of str
+        New ``(source, relation, target)`` triples.
+    latent_dims : mapping of str to int or None
+        Latent width per node type. ``None`` keeps that of the encoder.
 
     Returns
     -------
-    object
-        Function result.
+    tuple of RelGraphEncoder and RelGraphDecoder
+        The new modules.
     """
     num_relations = len(edge_types)
     resolved_dims = latent_dims if latent_dims is not None else encoder.latent_dims
@@ -352,26 +374,26 @@ def _align_relgraph_latent_dims(
     decoder: RelGraphDecoder,
     latent_dims: Mapping[str, int] | None,
 ) -> tuple[RelGraphEncoder, RelGraphDecoder]:
-    """Rebuild RelGraph peers when factory ``latent_dims`` disagree with them.
+    """Rebuild a relational encoder and decoder if their latent widths differ.
 
     Parameters
     ----------
     encoder : RelGraphEncoder
-        Current encoder peer.
+        Encoder of the model.
     decoder : RelGraphDecoder
-        Current decoder peer.
+        Decoder of the model.
     latent_dims : mapping of str to int or None
-        Target opt-in widths (``None`` keeps shared-d peers).
+        Latent width per node type. ``None`` means one width for all.
 
     Returns
     -------
     tuple of RelGraphEncoder and RelGraphDecoder
-        Peers whose ``latent_dims`` match ``latent_dims``.
+        Modules with these widths. The given ones if they already match.
 
     Raises
     ------
     ValueError
-        If encoder and decoder disagree with each other on ``latent_dims``.
+        If the encoder and decoder have different ``latent_dims``.
     """
     enc_dims = encoder.latent_dims
     dec_dims = decoder.latent_dims
@@ -388,8 +410,8 @@ def _align_relgraph_latent_dims(
     edge_types = encoder.edge_types
     if edge_types is None:
         msg = (
-            "RelGraph peers require explicit edge_types when aligning "
-            "koopman_latent_dims"
+            "koopman_latent_dims needs a RelGraphEncoder and RelGraphDecoder with "
+            "explicit edge_types"
         )
         raise ValueError(msg)
     return _rebuild_relgraph_peers_for_edge_types(
@@ -405,28 +427,25 @@ def validate_typed_relgraph_peers(
     decoder: Decoder,
     operator: HeteroKoopmanOperator,
 ) -> None:
-    """Validate typed RelGraph peers against the hetero operator schema.
+    """Check that a relational encoder, decoder, and operator fit together.
 
-    Encoder and decoder node-type order must equal the operator's
-    ``node_types`` so latent slices line up with per-type self blocks.
-    Opt-in ``latent_dims`` / rectangular mode must agree across peers and
-    the discrete or continuous hetero operator.
+    All three must list the same node types in the same order, the same edge types, and
+    the same latent widths.
 
     Parameters
     ----------
     encoder : RelGraphEncoder
-        Resolved relational encoder.
+        Encoder of the model.
     decoder : Decoder
-        Resolved decoder (validated only when it is a ``RelGraphDecoder``).
+        Decoder of the model.
     operator : HeteroGraphKoopmanOperator or ContinuousHeteroGraphKoopmanOperator
-        Resolved discrete or continuous hetero Koopman operator.
+        Operator of the model.
 
     Raises
     ------
     ValueError
-        If typed node-type order mismatches the operator, if only one of the
-        peers is typed, if the operator is typed while the peers are not, or
-        if ``latent_dims`` / rectangular flags disagree.
+        If node types, edge types, or latent widths differ, or if only some of the three
+        distinguish node types.
     """
     operator_types = tuple(operator.node_types)
     encoder_typed = bool(encoder.is_typed)
@@ -441,8 +460,8 @@ def validate_typed_relgraph_peers(
         if len(operator_types) > 1:
             msg = (
                 "HeteroGraphKoopmanOperator declares node types "
-                f"{operator_types!r} but RelGraph peers use a single shared "
-                "in_channels; pass a mapping of per-type feature widths"
+                f"{operator_types!r}, but the RelGraph encoder and decoder have one "
+                "in_channels for all; pass a mapping from node type to feature width"
             )
             raise ValueError(msg)
         return
@@ -538,110 +557,68 @@ def resolve_model_components(
     koopman_parameter_dim: int = DEFAULT_KOOPMAN_PARAMETER_DIM,
     koopman_weight_kind: WeightKind = DEFAULT_KOOPMAN_WEIGHT_KIND,
 ) -> ResolvedModelComponents:
-    """Validate and assemble encoder / physics / Koopman construction inputs.
+    """Check the arguments of a model and build its parts.
+
+    The options are described in :class:`~koopman_graph.model.GraphKoopmanModel`.
 
     Parameters
     ----------
-    encoder : Encoder
-        Encoder module passed to the façade.
-    decoder : Decoder
-        Decoder module passed to the façade.
+    encoder : nn.Module
+        Encoder of the model.
+    decoder : nn.Module
+        Decoder of the model.
     latent_dim : int
-        Latent state dimension.
+        Latent width per node.
     time_step : float
-        Nominal discrete time step.
-    dynamics_mode : DynamicsMode
-        ``"discrete"`` or ``"continuous"`` operator family.
-    koopman : KoopmanArg
-        String kind or injected operator instance.
-    koopman_init_mode : InitMode
-        Operator initialization mode.
-    koopman_init_scale : float
-        Initialization scale for random operator fills.
-    koopman_parameterization : Parameterization
-        Dense / ODO / Schur / dissipative / Lyapunov parameterization.
-    koopman_max_spectral_radius : float
-        Spectral-radius clamp for discrete operators.
-    koopman_auxiliary_hidden_dims : Sequence[int] or None
-        Hidden widths for auxiliary-spectral operators.
-    koopman_sparsity : str
-        Networked sparsity mode (``dense`` / ``block_diagonal`` /
-        ``distributed``). ``distributed`` selects matrix-free inverse /
-        Arnoldi spectrum helpers on discrete graph and multiplex hetero; it
-        is **not** :mod:`koopman_graph.distributed` trainer DDP /
-        ``[distributed]`` extras and does **not** enable multi-GPU training.
-    koopman_adjacency : {"symmetric", "random_walk", "dual_random_walk"}
-        Neighbor-coupling normalization for ``koopman="graph"`` /
-        ``"continuous_graph"``. Default ``"symmetric"``.
-    koopman_filter_degree : int, optional
-        Monomial hop degree for discrete ``koopman="graph"``. Default ``1``
-        (one-tap). Rejected for other kinds and for continuous graph.
+        Time between snapshots.
+    dynamics_mode : {"discrete", "continuous", "stochastic"}
+        Time model.
+    koopman : str, KoopmanOperatorContract, or None
+        Operator kind or module.
+    koopman_init_mode, koopman_init_scale
+        Initialization of the operator.
+    koopman_parameterization, koopman_max_spectral_radius
+        Constraint on the matrices.
+    koopman_auxiliary_hidden_dims : sequence of int or None
+        Hidden widths for ``"auxiliary_spectral"``.
+    koopman_sparsity : {"dense", "block_diagonal", "distributed"}
+        How inverses and spectra are computed.
+    koopman_adjacency, koopman_filter_degree
+        Adjacency normalization and number of hops of ``koopman="graph"``.
     koopman_hypergraph_incidence_mode : str
-        Incidence normalization for ``koopman="hypergraph"``
-        (``zhou_symmetric`` / ``forward_random_walk`` / ``dual_random_walk``).
-        Default ``"zhou_symmetric"``.
+        Normalization of ``koopman="hypergraph"``.
     koopman_local_window, koopman_local_rank, koopman_local_hidden_dims
-        Global/local operator hyperparameters.
-    koopman_orbit_partition, koopman_auto_orbits, koopman_orbit_method
-        Symmetry / orbit-tying configuration.
-    koopman_symmetry : {None, "isotypic"}, optional
-        Representation-theoretic symmetry mode. ``"isotypic"`` ties
-        ``K_self`` via exact ``Aut(G)`` orbits on ``koopman="graph"``
-        (mutually exclusive with orbit kwargs). Default ``None``.
-    control_dim : int
-        Control input dimension (``0`` for uncontrolled).
-    control_mode : ControlMode
-        ``"additive"`` or ``"bilinear"`` control.
-    bilinear_rank : int or None
-        Low-rank bilinear size when ``control_mode="bilinear"``.
-    physics_lifting_fn : PhysicsLiftingFn or None
-        Optional physics feature map.
-    physics_preset : str or None
-        Named physics lifting preset.
-    physics_dim : int
-        Physics feature dimension.
-    physics_position : PhysicsPosition
-        Where physics features are concatenated.
+        Correction term of ``koopman="global_local"``.
+    koopman_orbit_partition, koopman_auto_orbits, koopman_orbit_method, koopman_symmetry
+        Sharing of matrices between equivalent nodes.
+    control_dim, control_mode, bilinear_rank
+        Settings of the control inputs.
+    physics_lifting_fn, physics_preset, physics_dim, physics_position
+        Settings of the physics observables.
     n_delays : int
-        Delay-embedding depth (``1`` = no delay).
-    koopman_node_types : sequence of str or None, optional
-        Ordered node-type names for ``koopman="hetero_graph"``.
-    koopman_edge_types : sequence of sequence of str or None, optional
-        Ordered ``(src, rel, dst)`` triples for ``koopman="hetero_graph"``.
-    koopman_relation_tying : {"independent", "basis"}, optional
-        Relation-factor tying for ``koopman="hetero_graph"``. Default
-        ``"independent"``.
-    koopman_basis_size : int or None, optional
-        Basis size ``B`` when ``koopman_relation_tying="basis"``.
-    koopman_synthesize_reverse_relations : bool, optional
-        When ``True`` with ``koopman="hetero_graph"``, expand
-        ``koopman_edge_types`` via
-        :func:`~koopman_graph.graph_utils.synthesize_reverse_edge_types`
-        and align RelGraph / operator banks to the expanded schema.
-        Default ``False``.
-    koopman_latent_dims : mapping of str to int or None, optional
-        Opt-in per-type latent widths. When set, RelGraph peers are rebuilt to
-        match and the discrete or continuous hetero operator receives the
-        same mapping.
-    koopman_num_modes : int, optional
-        Interpolant mode count for ``koopman="parametric"``. Default 2.
-    koopman_parameter_dim : int, optional
-        Regime-coordinate width for ``koopman="parametric"``. Default 1.
-    koopman_weight_kind : {"rbf", "simplex"}, optional
-        Interpolant weights for ``koopman="parametric"``. Default ``"rbf"``.
+        Number of snapshots the encoder sees.
+    koopman_node_types, koopman_edge_types
+        Node and edge types of ``koopman="hetero_graph"``.
+    koopman_relation_tying, koopman_basis_size
+        Sharing of matrices between relations.
+    koopman_synthesize_reverse_relations : bool
+        Whether to add a reverse relation for every edge type.
+    koopman_latent_dims : mapping of str to int or None
+        Latent width per node type.
+    koopman_num_modes, koopman_parameter_dim, koopman_weight_kind
+        Interpolation of ``koopman="parametric"``.
 
     Returns
     -------
     ResolvedModelComponents
-        Frozen bundle ready to assign onto the façade.
+        The parts of the model.
 
     Raises
     ------
     ValueError
-        If dimensions, physics settings, delays, or operator factory inputs
-        are inconsistent.
+        If sizes do not match, or if options are out of range or exclude each other.
     TypeError
-        If ``koopman`` is neither a string kind nor a contract module.
+        If ``koopman`` is neither a string nor an ``nn.Module``.
     """
     if dynamics_mode not in {"discrete", "continuous", "stochastic"}:
         msg = (
@@ -722,7 +699,7 @@ def resolve_model_components(
         )
         raise ValueError(msg)
     if uses_relgraph and physics_dim != 0:
-        msg = "physics-informed observables are unsupported with RelGraph peers"
+        msg = "physics observables are not supported with RelGraphEncoder"
         raise ValueError(msg)
 
     resolved_latent_dims: Mapping[str, int] | None = koopman_latent_dims
@@ -756,7 +733,7 @@ def resolve_model_components(
         elif encoder.latent_dims is not None and dict(encoder.latent_dims) != dict(
             resolved_latent_dims
         ):
-            # Rebuild peers below to match the factory / injected target.
+            # The encoder and decoder are rebuilt below to match.
             pass
     if resolved_latent_dims is not None and not wants_hetero:
         msg = (
@@ -826,6 +803,13 @@ def resolve_model_components(
             raise ValueError(msg)
         resolved_edge_types = expanded
 
+    if resolved_edge_types is not None and (
+        koopman_node_types is None or len(tuple(koopman_node_types)) == 1
+    ):
+        # Encoders read the relations of a single node type in this order, so the
+        # matrices must be labeled in it too.
+        resolved_edge_types = sorted(map(tuple, resolved_edge_types), key=repr)
+
     num_relations: int | None = None
     relation_normalization = None
     if uses_relgraph:
@@ -875,6 +859,13 @@ def resolve_model_components(
             )
             raise ValueError(msg)
         assert isinstance(encoder, RelGraphEncoder)
+        names = [tuple(name) for name in operator.edge_types]
+        if len(operator.node_types) == 1 and names != sorted(names, key=repr):
+            msg = (
+                f"{type(operator).__name__} with one node type needs edge_types sorted "
+                f"by name, which is how the model reads them; got {names}"
+            )
+            raise ValueError(msg)
         if operator.num_relations != encoder.num_relations:
             msg = (
                 f"{type(operator).__name__}.num_relations "
@@ -916,14 +907,14 @@ def apply_resolved_components(
     model: nn.Module,
     components: ResolvedModelComponents,
 ) -> None:
-    """Assign a resolved construction bundle onto a model instance.
+    """Assign checked parts to a model.
 
     Parameters
     ----------
     model : nn.Module
-        Façade receiving encoder / decoder / operator attributes.
+        Model that receives the parts.
     components : ResolvedModelComponents
-        Bundle from :func:`resolve_model_components`.
+        Result of :func:`resolve_model_components`.
     """
     model.encoder = components.encoder  # type: ignore[attr-defined]
     model.decoder = components.decoder  # type: ignore[attr-defined]
@@ -949,24 +940,22 @@ def apply_resolved_components(
 def parse_koopman_arg(
     koopman: KoopmanArg,
 ) -> tuple[KoopmanKind, KoopmanOperatorContract | None]:
-    """Split string factory kinds from injected operator modules.
+    """Separate operator kinds given as strings from operator modules.
 
     Parameters
     ----------
-    koopman : KoopmanOperatorContract, {"pernode", "graph"}, or None
-        Constructor argument.
+    koopman : str, KoopmanOperatorContract, or None
+        Argument of the model. ``None`` means ``"pernode"``.
 
     Returns
     -------
-    tuple[KoopmanKind, KoopmanOperatorContract or None]
-        Resolved factory kind and optional injected module.
+    tuple
+        The kind, and the module or ``None``. The kind is ``"pernode"`` for a module.
 
     Raises
     ------
-    TypeError
-        If ``koopman`` is neither a known string nor a contract module.
     ValueError
-        If ``koopman`` is an unknown string kind.
+        If the string is not a known kind.
     """
     if koopman is None:
         return "pernode", None
@@ -1026,73 +1015,55 @@ def resolve_injected_koopman(
     koopman_parameter_dim: int = DEFAULT_KOOPMAN_PARAMETER_DIM,
     koopman_weight_kind: WeightKind = DEFAULT_KOOPMAN_WEIGHT_KIND,
 ) -> KoopmanOperatorContract:
-    """Validate and return an injected Koopman operator module.
+    """Check an operator module supplied by the user and return it.
+
+    The options that configure built-in operators must stay at their defaults.
 
     Parameters
     ----------
-
     koopman : KoopmanOperatorContract
-        Caller-supplied operator.
+        The module.
     latent_dim : int
-        Model latent dimension.
+        Latent width of the model. Must match the module.
     control_dim : int
-        Model control dimension.
+        Number of control inputs. Must match the module.
     control_mode : {"additive", "bilinear"}
-        Model control mode (must match injected operator when set).
+        Must match the module.
     bilinear_rank : int or None
-        Model bilinear rank (must match injected operator when set).
-    dynamics_mode : {"discrete", "continuous"}
-        Requested dynamics mode.
-    koopman_init_mode : InitMode
-        Factory init mode (must be default when injecting).
-    koopman_init_scale : float
-        Factory init scale (must be default when injecting).
-    koopman_parameterization : Parameterization
-        Factory parameterization (must be default when injecting).
-    koopman_max_spectral_radius : float
-        Factory spectral bound (must be default when injecting).
+        Must match the module.
+    dynamics_mode : {"discrete", "continuous", "stochastic"}
+        Must suit the class of the module.
+    koopman_init_mode, koopman_init_scale
+        Must be the defaults.
+    koopman_parameterization, koopman_max_spectral_radius
+        Must be the defaults.
     koopman_auxiliary_hidden_dims : tuple of int or None
-        Auxiliary network widths (must be default / ``None`` when injecting).
-    koopman_local_window : int
-        See the function signature / summary for ``koopman_local_window``.
-    koopman_local_rank : int
-        See the function signature / summary for ``koopman_local_rank``.
-    koopman_local_hidden_dims : tuple[int, ...] | None
-        See the function signature / summary for ``koopman_local_hidden_dims``.
-    koopman_orbit_partition : Sequence[Sequence[int]] | None
-        See the function signature / summary for ``koopman_orbit_partition``.
-    koopman_auto_orbits : bool
-        See the function signature / summary for ``koopman_auto_orbits``.
-    koopman_orbit_method : OrbitMethod
-        See the function signature / summary for ``koopman_orbit_method``.
-    koopman_adjacency : GraphAdjacency
-        Factory adjacency mode (must be default when injecting).
-    koopman_filter_degree : int
-        Factory hop degree (must be default when injecting).
-    koopman_symmetry
-        See signature.
+        Must be the default.
+    koopman_local_window, koopman_local_rank, koopman_local_hidden_dims
+        Must be the defaults.
+    koopman_orbit_partition, koopman_auto_orbits, koopman_orbit_method
+        Must be the defaults.
+    koopman_adjacency, koopman_filter_degree, koopman_symmetry
+        Must be the defaults.
+    koopman_hypergraph_incidence_mode : str
+        Must be the default.
+    koopman_num_modes, koopman_parameter_dim, koopman_weight_kind
+        Must be the defaults.
 
-    koopman_hypergraph_incidence_mode
-        See signature.
-    koopman_num_modes : int, optional
-        Must stay default when injecting.
-    koopman_parameter_dim : int, optional
-        Must stay default when injecting.
-    koopman_weight_kind : str, optional
-        Must stay default when injecting.
     Returns
     -------
-
     KoopmanOperatorContract
-        Validated operator module ready for assignment.
+        The module. With ``dynamics_mode="stochastic"``, process noise is added to it if
+        it has none.
 
     Raises
     ------
-
     TypeError
         If ``koopman`` is not an ``nn.Module``.
     ValueError
-        If factory kwargs conflict or dimensions / dynamics mode mismatch."""
+        If an option is not at its default, or if sizes or the time model do not
+        match.
+    """
     if not isinstance(koopman, nn.Module):
         msg = (
             "Injected koopman must be an nn.Module implementing "
@@ -1280,23 +1251,23 @@ def _finalize_built_koopman(
     dynamics_mode: DynamicsMode,
     latent_dim: int,
 ) -> tuple[KoopmanOperatorContract, KoopmanKind]:
-    """Attach stochastic process noise when requested, then return the pair.
+    """Add process noise if the model is stochastic, and return the pair.
 
     Parameters
     ----------
     operator : KoopmanOperatorContract
-        Built discrete-family operator.
+        The new operator.
     kind : KoopmanKind
-        Resolved factory kind.
+        Its kind.
     dynamics_mode : DynamicsMode
-        Requested dynamics mode.
+        Time model.
     latent_dim : int
-        Shared latent width for process-noise diagonal.
+        Latent width, for the noise scales.
 
     Returns
     -------
     tuple of KoopmanOperatorContract and KoopmanKind
-        Operator (possibly with process noise) and kind.
+        The operator and its kind.
     """
     if dynamics_mode == "stochastic":
         attach_process_noise(operator, latent_dim=latent_dim)
@@ -1309,21 +1280,21 @@ def _reject_stochastic_kind(
     latent_dim: int,
     latent_dims: Mapping[str, int] | None,
 ) -> None:
-    """Reject unsupported ``dynamics_mode='stochastic'`` factory kinds.
+    """Refuse operator kinds that have no stochastic version.
 
     Parameters
     ----------
     kind : KoopmanKind
-        Requested Koopman factory kind.
+        Requested kind.
     latent_dim : int
-        Shared latent width.
+        Latent width.
     latent_dims : mapping of str to int or None
-        Optional per-type widths (rectangular hetero).
+        Latent width per node type.
 
     Raises
     ------
     ValueError
-        If the kind or rectangular hetero layout is unsupported.
+        If the kind is not supported, or node types have different widths.
     """
     if kind in {
         "hypergraph",
@@ -1357,31 +1328,24 @@ def _reject_local_kwargs_unless_global_local(
     koopman_local_rank: int,
     koopman_local_hidden_dims: Sequence[int] | None,
 ) -> None:
-    """Reject non-default local-network kwargs for non-global_local kinds.
+    """Refuse the ``koopman_local_*`` options for other kinds than ``"global_local"``.
 
     Parameters
     ----------
-
     kind : KoopmanKind
-        See the function signature / summary for ``kind``.
+        Operator kind.
     koopman_local_window : int
-        See the function signature / summary for ``koopman_local_window``.
+        Number of recent latent states.
     koopman_local_rank : int
-        See the function signature / summary for ``koopman_local_rank``.
-    koopman_local_hidden_dims : Sequence[int] | None
-        See the function signature / summary for ``koopman_local_hidden_dims``.
-
-    Returns
-    -------
-
-    None
-        See summary line.
+        Rank of the correction.
+    koopman_local_hidden_dims : sequence of int or None
+        Hidden widths of its network.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If one of them is not at its default for another kind.
+    """
     non_default = (
         koopman_local_window != DEFAULT_KOOPMAN_LOCAL_WINDOW
         or koopman_local_rank != DEFAULT_KOOPMAN_LOCAL_RANK
@@ -1405,23 +1369,23 @@ def _reject_parametric_kwargs_unless_parametric(
     koopman_parameter_dim: int,
     koopman_weight_kind: str,
 ) -> None:
-    """Reject non-default interpolant kwargs for non-parametric kinds.
+    """Refuse the interpolation options for other kinds than ``"parametric"``.
 
     Parameters
     ----------
     kind : KoopmanKind
-        Resolved factory kind.
+        Operator kind.
     koopman_num_modes : int
-        Requested mode count.
+        Number of matrices.
     koopman_parameter_dim : int
-        Requested :math:`d_\\mu`.
+        Number of values of the operating condition.
     koopman_weight_kind : str
-        Requested weight kind.
+        Interpolation weights.
 
     Raises
     ------
     ValueError
-        If interpolant kwargs are set for another kind.
+        If one of them is not at its default for another kind.
     """
     non_default = (
         koopman_num_modes != DEFAULT_KOOPMAN_NUM_MODES
@@ -1448,44 +1412,41 @@ def build_encoder_peers(
     residual: bool = False,
     restriction_maps: Literal["diagonal", "general"] = "diagonal",
 ) -> tuple[Encoder, Decoder]:
-    """Build a matched encoder / decoder peer pair by kind string.
+    """Build a matching sheaf or cell-complex encoder and decoder.
 
     Parameters
     ----------
     encoder : {"sheaf", "cell_complex"}
-        Encoder family. ``\"sheaf\"`` builds sheaf peers; ``\"cell_complex\"``
-        builds Hodge-``L_0`` cell-complex peers
-        (:class:`~koopman_graph.nn.cell_complex.CellComplexGNNEncoder` /
-        :class:`~koopman_graph.nn.cell_complex.CellComplexGNNDecoder`).
+        ``\"sheaf\"`` learns linear maps along edges. ``\"cell_complex\"`` uses the
+        Laplacian of the complex.
     in_channels : int
-        Physical input feature width.
+        Number of input features per node.
     hidden_channels : int
-        Hidden channel width for both peers.
+        Hidden width of both networks.
     latent_dim : int
-        Per-node latent width (must match ``GraphKoopmanModel.latent_dim``
-        when physics lifting is off).
+        Latent width per node.
     out_channels : int
-        Physical output feature width for the decoder.
+        Number of output features per node.
     num_layers : int, optional
-        Stack depth for both peers. Default is ``2``.
+        Number of layers of each network. Default is ``2``.
     activation : str, optional
-        Hidden activation name. Default is ``\"relu\"``.
+        Activation function. Default is ``\"relu\"``.
     residual : bool, optional
-        Residual skips when widths match. Default is ``False``.
+        Add skip connections where the widths match, except on the last of several
+        layers. Default is ``False``.
     restriction_maps : {"diagonal", "general"}, optional
-        Sheaf restriction-map parameterization (sheaf peers only). Default
-        is ``\"diagonal\"``. ``\"general\"`` is opt-in and refused above the
-        documented channel ceiling.
+        Maps along edges for ``\"sheaf\"``. ``\"general\"`` uses full matrices and is
+        limited to small widths. Default is ``\"diagonal\"``.
 
     Returns
     -------
     tuple of Encoder, Decoder
-        Matched peer pair ready for :class:`~koopman_graph.model.GraphKoopmanModel`.
+        The two networks, for :class:`~koopman_graph.model.GraphKoopmanModel`.
 
     Raises
     ------
     ValueError
-        If ``encoder`` is not a registered kind.
+        If ``encoder`` is not one of the two kinds.
     """
     if encoder == "sheaf":
         return (
@@ -1570,91 +1531,81 @@ def build_koopman(
     koopman_parameter_dim: int = DEFAULT_KOOPMAN_PARAMETER_DIM,
     koopman_weight_kind: WeightKind = DEFAULT_KOOPMAN_WEIGHT_KIND,
 ) -> tuple[KoopmanOperatorContract, KoopmanKind]:
-    """Construct or validate the model Koopman operator.
+    """Build the operator of a model, or check one supplied by the user.
 
     Parameters
     ----------
-
-    koopman : KoopmanOperatorContract, string kind, or None
-        Factory kind or injected operator module.
+    koopman : str, KoopmanOperatorContract, or None
+        Operator kind or module.
     latent_dim : int
-        Latent dimension per node.
+        Latent width per node.
     control_dim : int
-        Control input dimension.
+        Number of control inputs.
     control_mode : {"additive", "bilinear"}
-        Control entry mode.
+        How controls enter the step.
     bilinear_rank : int or None
-        Optional low-rank bilinear size.
-    dynamics_mode : {"discrete", "continuous"}
-        Latent evolution mode.
-    koopman_init_mode : InitMode
-        Built-in operator initialization mode.
-    koopman_init_scale : float
-        Initialization scale for noisy identity mode.
-    koopman_parameterization : Parameterization
-        Built-in operator parameterization string.
+        Rank of the bilinear control matrices.
+    dynamics_mode : {"discrete", "continuous", "stochastic"}
+        Time model.
+    koopman_init_mode, koopman_init_scale
+        Initialization of the operator.
+    koopman_parameterization : str
+        Constraint on the matrices.
     koopman_max_spectral_radius : float
-        Spectral / real-part bound for structural modes.
+        Bound for that constraint.
     koopman_auxiliary_hidden_dims : sequence of int or None
-        Auxiliary network widths for continuous ``auxiliary_spectral``.
+        Hidden widths for ``"auxiliary_spectral"``.
     koopman_local_window, koopman_local_rank, koopman_local_hidden_dims
-        Local-network config for ``koopman="global_local"``.
-    koopman_sparsity : str
-        Networked sparsity mode (``dense`` / ``block_diagonal`` /
-        ``distributed``). ``distributed`` is matrix-free operator math — **not**
-        trainer DDP / multi-GPU training (see :func:`build_koopman_model`).
-    koopman_adjacency : GraphAdjacency
-        Neighbor-coupling normalization for networked graph operators.
+        Correction term of ``koopman="global_local"``.
+    koopman_sparsity : {"dense", "block_diagonal", "distributed"}
+        How inverses and spectra are computed.
+    koopman_adjacency : {"symmetric", "random_walk", "dual_random_walk"}
+        Adjacency normalization for graph operators.
     koopman_filter_degree : int
-        Monomial hop degree for discrete ``koopman="graph"``. Default ``1``.
-    koopman_orbit_partition : Sequence[Sequence[int]] | None
-        See the function signature / summary for ``koopman_orbit_partition``.
+        Number of hops of discrete ``koopman="graph"``. Default is ``1``.
+    koopman_orbit_partition : sequence of sequence of int or None
+        Groups of nodes that share matrices.
     koopman_auto_orbits : bool
-        See the function signature / summary for ``koopman_auto_orbits``.
-    koopman_orbit_method : OrbitMethod
-        See the function signature / summary for ``koopman_orbit_method``.
+        Find these groups from the first graph.
+    koopman_orbit_method : {"auto", "exact"}
+        How they are found.
     num_relations : int or None, optional
-        Relation count for ``koopman="hetero_graph"`` (resolved from RelGraph
-        peers by :func:`resolve_model_components`).
+        Number of relations for ``koopman="hetero_graph"``.
     relation_normalization : str or None, optional
-        Per-relation normalization forwarded to
-        :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`
-        (defaults to ``"rgcn_in_degree"``).
+        Normalization per relation. ``None`` means ``"rgcn_in_degree"``.
     node_types : sequence of str or None, optional
-        Ordered node-type names for ``koopman="hetero_graph"``.
+        Node types for ``koopman="hetero_graph"``.
     edge_types : sequence of sequence of str or None, optional
-        Ordered ``(src, rel, dst)`` triples for ``koopman="hetero_graph"``.
+        ``(source, relation, target)`` triples for ``koopman="hetero_graph"``.
     relation_tying : {"independent", "basis"}, optional
-        Relation-factor tying for ``HeteroGraphKoopmanOperator``.
+        Sharing of matrices between relations.
     basis_size : int or None, optional
-        Basis size when ``relation_tying="basis"``.
+        Number of shared matrices for ``relation_tying="basis"``.
     latent_dims : mapping of str to int or None, optional
-        Opt-in per-type widths for discrete or continuous
-        ``koopman="hetero_graph"``.
+        Latent width per node type.
     koopman_num_modes : int, optional
-        Interpolant mode count for ``koopman="parametric"``.
+        Number of matrices for ``koopman="parametric"``.
     koopman_parameter_dim : int, optional
-        Regime-coordinate width for ``koopman="parametric"``.
+        Number of values of the operating condition.
     koopman_weight_kind : {"rbf", "simplex"}, optional
-        Interpolant weights for ``koopman="parametric"``.
-    koopman_hypergraph_incidence_mode
-        See signature.
+        Interpolation weights.
+    koopman_hypergraph_incidence_mode : str, optional
+        Normalization for ``koopman="hypergraph"``.
+    koopman_symmetry : str or None, optional
+        ``"isotypic"`` shares matrices over exact graph automorphisms.
 
-    koopman_symmetry
-        See signature.
     Returns
     -------
-
     tuple[KoopmanOperatorContract, KoopmanKind]
-        Operator module and resolved kind.
+        The operator and its kind.
 
     Raises
     ------
-
     ValueError
-        If factory kwargs conflict with injection, kinds, or dynamics mode.
+        If options exclude each other or do not apply to the kind.
     TypeError
-        If ``koopman`` is neither a string kind nor a contract module."""
+        If ``koopman`` is neither a string nor an ``nn.Module``.
+    """
     kind, injected = parse_koopman_arg(koopman)
     resolved_aux_dims: tuple[int, ...] | None
     if koopman_auxiliary_hidden_dims is None:
@@ -1707,8 +1658,7 @@ def build_koopman(
             f"{{{accepted}}}, got {koopman_hypergraph_incidence_mode!r}"
         )
         raise ValueError(msg)
-    # Injection uses kind="pernode" as a placeholder; non-default adjacency is
-    # rejected later as a conflicting factory kwarg.
+    # A supplied module is parsed as "pernode"; its options are checked later.
     if (
         injected is None
         and kind not in _NETWORKED_ADJACENCY_KINDS
@@ -1734,8 +1684,7 @@ def build_koopman(
         )
         raise ValueError(msg)
 
-    # Injection conflicts for koopman_symmetry are checked in
-    # resolve_injected_koopman; skip kind-specific isotypic validation here.
+    # resolve_injected_koopman checks koopman_symmetry for supplied modules.
     isotypic_symmetry = (
         False
         if injected is not None
@@ -1798,8 +1747,7 @@ def build_koopman(
     )
 
     if injected is not None:
-        # Injection path: local kwargs must stay default (checked above for
-        # non-global_local injections via kind fallback).
+        # The options were checked above, except for this case.
         if not isinstance(injected, GlobalLocalKoopmanOperator):
             _reject_local_kwargs_unless_global_local(
                 "pernode",
@@ -1888,8 +1836,8 @@ def build_koopman(
                 raise ValueError(msg)
             if num_relations is None:
                 msg = (
-                    "koopman='hetero_graph' requires RelGraphEncoder peers so "
-                    "num_relations can be resolved"
+                    "koopman='hetero_graph' requires a RelGraphEncoder and "
+                    "RelGraphDecoder, which set the number of relations"
                 )
                 raise ValueError(msg)
             normalization = (
@@ -2047,8 +1995,8 @@ def build_koopman(
             raise ValueError(msg)
         if num_relations is None:
             msg = (
-                "koopman='hetero_graph' requires RelGraphEncoder peers so "
-                "num_relations can be resolved"
+                "koopman='hetero_graph' requires a RelGraphEncoder and "
+                "RelGraphDecoder, which set the number of relations"
             )
             raise ValueError(msg)
         normalization = (

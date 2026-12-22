@@ -1,31 +1,38 @@
-"""Diagonal Laplace Bayesian UQ over dense Koopman operator factors.
+"""Bayesian uncertainty of the Koopman operator (Laplace approximation).
 
-Fits an approximate Gaussian posterior over **linear factor** entries only
-(``K`` for per-node dense operators; ``K_self`` / ``K_nbr`` and optional
-``K_bwd`` for graph operators). Encoder and decoder weights remain
-point-estimated. The curvature is a **diagonal** generalized Gauss–Newton /
-empirical Fisher approximation of the one-step latent mean-squared error
-(MSE) likelihood plus an isotropic Gaussian prior — not a full
-:math:`P \\times P` Hessian. Monte Carlo bands are approximate **credible**
-intervals under that diagonal Laplace posterior, **not** a finite-sample
-coverage guarantee.
+Many operators explain the training data almost equally well.
+:class:`~koopman_graph.uq.BayesianKoopmanUQ` describes them by a Gaussian distribution
+around the fitted operator, draws samples from it, and forecasts with each. The spread
+of the forecasts gives the interval. The encoder and decoder remain point-estimated:
+their uncertainty is not included.
 
-This peer is **not** a Bayesian neural network (BNN) over the encoder or
-decoder, **not** Deep Probabilistic Koopman (DPK), and **not** a
-:math:`K^2`VAE reimplementation. Heterogeneous operators are unsupported in
-v1; use :class:`~koopman_graph.uq.ConformalKoopmanUQ` for hetero intervals.
+For a fixed encoder, one step is linear in the operator entries ``θ``: ``z_{t+1} = Φ_t θ
++ ε`` with ``ε ~ N(0, diag(σ²))``. Row ``a`` of the operator then has posterior
+precision ``τ I + Φᵀ Φ / σ_a²``, where ``τ`` is the prior precision. With known ``σ``
+and an operator at the ridge solution this is the exact posterior of Bayesian linear
+regression. ``covariance="diagonal"`` keeps only the diagonal and ignores correlations
+between the entries of a row.
+
+The bands are approximate credible intervals. For a stated coverage on new data use
+:class:`~koopman_graph.uq.ConformalKoopmanUQ`, which also supports heterogeneous models.
+Related methods place a distribution on all network weights (Bayesian neural networks)
+or predict the parameters of the forecast distribution (Deep Probabilistic Koopman).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import torch
 from torch import Tensor
 from torch_geometric.data import Data, HeteroData
 
+from koopman_graph import _linalg
+from koopman_graph.data import GraphSnapshotSequence
+from koopman_graph.data.construction import use_learned_graph
+from koopman_graph.data.validation import warn_about_ignored_masks
 from koopman_graph.graph_utils import (
     autoregressive_latent_rollout,
     call_topology_at,
@@ -34,6 +41,7 @@ from koopman_graph.graph_utils import (
     propagate_latent,
     snapshot_hyperedge_index,
     snapshot_hyperedge_weight,
+    snapshot_to_device,
 )
 from koopman_graph.graph_utils.topology import (
     random_walk_normalized_adjacency_matvec,
@@ -41,8 +49,12 @@ from koopman_graph.graph_utils.topology import (
 )
 from koopman_graph.model import GraphKoopmanModel
 from koopman_graph.model.validation import validate_controls
-from koopman_graph.nn.predicted_topology import resolve_rollout_topology_at
+from koopman_graph.nn.predicted_topology import (
+    recursive_training_enabled,
+    resolve_rollout_topology_at,
+)
 from koopman_graph.operators import GraphKoopmanOperator, KoopmanOperator
+from koopman_graph.operators.graph import _has_node_groups
 from koopman_graph.uq.common import (
     PredictionInterval,
     quantile_levels,
@@ -50,22 +62,25 @@ from koopman_graph.uq.common import (
 )
 
 CalibrationSequence = Sequence[Data]
+PosteriorCovariance = Literal["row_full", "diagonal"]
+#: Smallest estimated noise variance, relative to the latent signal.
+_NOISE_FLOOR = 1e-12
 
 
 @dataclass(frozen=True)
 class LaplaceFactorSpec:
-    """Layout of one dense factor block inside a flattened parameter vector.
+    """Position of one operator matrix in the flattened parameter vector.
 
     Attributes
     ----------
     name : str
-        Factor name (``"K"``, ``"K_self"``, ``"K_nbr"``, or ``"K_bwd"``).
+        Name of the matrix: ``"K"``, ``"K_self"``, ``"K_nbr"``, or ``"K_bwd"``.
     shape : tuple of int
-        Dense matrix shape, typically ``(d, d)``.
+        Shape of the matrix, ``(d, d)``.
     offset : int
-        Starting index in the flattened parameter vector.
+        Index of its first entry in the vector.
     numel : int
-        Number of scalar entries (``prod(shape)``).
+        Number of entries.
     """
 
     name: str
@@ -76,20 +91,25 @@ class LaplaceFactorSpec:
 
 @dataclass(frozen=True)
 class LaplacePosterior:
-    """Diagonal Laplace posterior over dense operator factors.
+    """Gaussian distribution over the entries of the operator.
 
     Attributes
     ----------
     mean : Tensor
-        MAP factor vector with shape ``(P,)`` (current fitted factors).
+        Entries of the fitted operator with shape ``(P,)``.
     diag_variance : Tensor
-        Diagonal posterior variances with shape ``(P,)``.
+        Posterior variance of each entry with shape ``(P,)``.
     factors : tuple of LaplaceFactorSpec
-        Block layout for unflattening ``mean`` / samples.
+        Position of each matrix in ``mean``.
     n_data : int
-        Number of one-step latent transition pairs used for the Fisher.
+        Number of transitions between snapshots used. Nodes are not counted separately.
     prior_precision : float
-        Isotropic Gaussian prior precision ``τ``.
+        Prior precision ``τ``, equal for all entries.
+    row_covariances : Tensor or None
+        Covariance of each row, over all matrices together, with shape ``(d, p, p)`` and
+        ``p = d · number_of_factors``. ``None`` for ``covariance="diagonal"``.
+    noise_std : Tensor or None
+        Standard deviation of the one-step latent noise with shape ``(d,)``.
     """
 
     mean: Tensor
@@ -97,27 +117,29 @@ class LaplacePosterior:
     factors: tuple[LaplaceFactorSpec, ...]
     n_data: int
     prior_precision: float
+    row_covariances: Tensor | None = None
+    noise_std: Tensor | None = None
 
 
 def _as_data_sequence(sequence: CalibrationSequence | Any) -> list[Data]:
-    """Normalize a calibration trajectory to a list of homogeneous ``Data``.
+    """Convert a trajectory to a list of ``Data`` snapshots.
 
     Parameters
     ----------
     sequence : sequence of Data
-        Trajectory snapshots (or a sequence-like container of ``Data``).
+        Snapshots in time order.
 
     Returns
     -------
     list of Data
-        Materialized snapshot list.
+        The snapshots.
 
     Raises
     ------
     TypeError
-        If the trajectory is empty or contains non-``Data`` entries.
+        If the trajectory contains something other than ``Data``.
     ValueError
-        If any snapshot is ``HeteroData``.
+        If the trajectory is empty or contains ``HeteroData``.
     """
     snaps = list(sequence)
     if not snaps:
@@ -142,17 +164,17 @@ def _as_data_sequence(sequence: CalibrationSequence | Any) -> list[Data]:
 def _factor_specs(
     koopman: KoopmanOperator | GraphKoopmanOperator,
 ) -> tuple[LaplaceFactorSpec, ...]:
-    """Build flattened factor layout for a dense discrete or graph operator.
+    """List the operator matrices in the order of the parameter vector.
 
     Parameters
     ----------
     koopman : KoopmanOperator or GraphKoopmanOperator
-        Dense-parameterized operator whose factors are flattened.
+        Operator with dense matrices.
 
     Returns
     -------
     tuple of LaplaceFactorSpec
-        Ordered factor blocks.
+        Position of each matrix.
     """
     d = int(koopman.latent_dim)
     specs: list[LaplaceFactorSpec] = []
@@ -175,19 +197,24 @@ def _read_factor_vector(
     koopman: KoopmanOperator | GraphKoopmanOperator,
     factors: tuple[LaplaceFactorSpec, ...],
 ) -> Tensor:
-    """Flatten current dense factors into a detached MAP vector.
+    """Copy the operator matrices into one parameter vector.
 
     Parameters
     ----------
     koopman : KoopmanOperator or GraphKoopmanOperator
-        Operator supplying factor matrices.
+        Operator to read.
     factors : tuple of LaplaceFactorSpec
-        Flatten layout.
+        Position of each matrix.
 
     Returns
     -------
     Tensor
-        Concatenated factor entries with shape ``(P,)``.
+        Entries with shape ``(P,)``.
+
+    Raises
+    ------
+    ValueError
+        If an entry of ``factors`` has an unknown name.
     """
     pieces: list[Tensor] = []
     for spec in factors:
@@ -214,19 +241,19 @@ def _matrices_from_theta(
     theta: Tensor,
     factors: tuple[LaplaceFactorSpec, ...],
 ) -> dict[str, Tensor]:
-    """Unflatten a parameter vector into named factor matrices.
+    """Split a parameter vector into the operator matrices.
 
     Parameters
     ----------
     theta : Tensor
-        Flattened factors with shape ``(P,)``.
+        Entries with shape ``(P,)``.
     factors : tuple of LaplaceFactorSpec
-        Block layout.
+        Position of each matrix.
 
     Returns
     -------
     dict of str to Tensor
-        Mapping factor name → dense matrix.
+        Matrix for each name.
     """
     out: dict[str, Tensor] = {}
     for spec in factors:
@@ -240,16 +267,16 @@ def _apply_theta(
     theta: Tensor,
     factors: tuple[LaplaceFactorSpec, ...],
 ) -> None:
-    """Write flattened factors onto a dense operator in place.
+    """Write a parameter vector into an operator, in place.
 
     Parameters
     ----------
     koopman : KoopmanOperator or GraphKoopmanOperator
-        Target dense operator.
+        Operator to change.
     theta : Tensor
-        Flattened factor vector.
+        Entries with shape ``(P,)``.
     factors : tuple of LaplaceFactorSpec
-        Block layout.
+        Position of each matrix.
     """
     mats = _matrices_from_theta(theta, factors)
     if isinstance(koopman, GraphKoopmanOperator):
@@ -267,21 +294,29 @@ def _control_offset(
     z: Tensor,
     control: Tensor | None,
 ) -> Tensor:
-    """Additive control offset with the operator's fixed ``B`` (not in ``θ``).
+    """Compute the contribution of the control input to the next state.
+
+    The control matrix ``B`` is taken as fitted and has no uncertainty.
 
     Parameters
     ----------
     koopman : KoopmanOperator or GraphKoopmanOperator
-        Operator owning the control term.
+        Operator with the control matrix.
     z : Tensor
-        Latent states ``(N, d)`` used for broadcasting.
+        Latent states with shape ``(N, d)``.
     control : Tensor or None
-        Control for this step, or ``None`` when uncontrolled.
+        Control for this step, or ``None`` without control.
 
     Returns
     -------
     Tensor
-        Offset with shape ``(N, d)``, or zeros when there is no control.
+        Contribution with shape ``(N, d)``, zero without control.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is missing for a model with control inputs or given for one
+        without.
     """
     control_dim = int(getattr(koopman, "control_dim", 0) or 0)
     if control_dim == 0:
@@ -292,7 +327,7 @@ def _control_offset(
     if control is None:
         msg = "control input is required when control_dim > 0"
         raise ValueError(msg)
-    # Control lives on the self-factor module for graph operators.
+    # Graph operators keep the control matrix with the self factor.
     owner = (
         koopman._self  # noqa: SLF001
         if isinstance(koopman, GraphKoopmanOperator)
@@ -312,27 +347,32 @@ def _neighbor_term_from_factors(
     k_nbr: Tensor,
     k_bwd: Tensor | None,
 ) -> Tensor:
-    """Sparse neighbor contribution using explicit factor matrices.
+    """Compute the neighbor contribution for given operator matrices.
 
     Parameters
     ----------
     koopman : GraphKoopmanOperator
-        Operator supplying adjacency mode.
+        Operator that sets the adjacency normalization.
     z : Tensor
-        Latent node states ``(N, d)``.
+        Latent states with shape ``(N, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edges with shape ``(2, E)``.
     edge_weight : Tensor or None
-        Optional edge weights.
+        Edge weights with shape ``(E,)``.
     k_nbr : Tensor
-        Dense neighbor / forward factor.
+        Neighbor matrix, or the forward one for dual random walks.
     k_bwd : Tensor or None
-        Dense backward factor when ``adjacency='dual_random_walk'``.
+        Backward matrix, used with ``adjacency="dual_random_walk"``.
 
     Returns
     -------
     Tensor
-        Neighbor contribution ``(N, d)``.
+        Contribution with shape ``(N, d)``.
+
+    Raises
+    ------
+    ValueError
+        If the operator uses both edge directions and ``k_bwd`` is ``None``.
     """
     if koopman.adjacency == "symmetric":
         neighbor = symmetric_normalized_adjacency_matvec(
@@ -376,29 +416,34 @@ def _advance_from_theta(
     edge_weight: Tensor | None,
     control: Tensor | None,
 ) -> Tensor:
-    """Differentiable one-step latent advance reconstructed from ``θ``.
+    """Advance the latent state with operator matrices given as a vector.
 
     Parameters
     ----------
     koopman : KoopmanOperator or GraphKoopmanOperator
-        Operator providing control / adjacency metadata.
+        Operator that sets adjacency and control.
     z : Tensor
-        Latent states ``(N, d)``.
+        Latent states with shape ``(N, d)``.
     theta : Tensor
-        Flattened factors (may require grad).
+        Entries with shape ``(P,)``. Gradients pass through.
     factors : tuple of LaplaceFactorSpec
-        Block layout.
+        Position of each matrix.
     edge_index : Tensor or None
-        Topology for graph operators.
+        Edges, required for graph operators.
     edge_weight : Tensor or None
-        Optional edge weights.
+        Edge weights for ``edge_index``.
     control : Tensor or None
-        Optional additive control (``B`` held at MAP).
+        Control for this step.
 
     Returns
     -------
     Tensor
-        Advanced latents ``(N, d)``.
+        Next latent states with shape ``(N, d)``.
+
+    Raises
+    ------
+    ValueError
+        If ``koopman`` is a graph operator and ``edge_index`` is ``None``.
     """
     mats = _matrices_from_theta(theta, factors)
     if isinstance(koopman, GraphKoopmanOperator):
@@ -418,35 +463,152 @@ def _advance_from_theta(
     return z_next + _control_offset(koopman, z, control)
 
 
-class BayesianKoopmanUQ:
-    """Diagonal Laplace UQ over dense Koopman factors with Monte Carlo forecasts.
+def _posterior_sampler(
+    posterior: LaplacePosterior,
+    *,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> Callable[[Tensor], Tensor]:
+    """Return a function that turns normal vectors into posterior samples.
 
-    Composes a fitted :class:`~koopman_graph.model.GraphKoopmanModel` without
-    subclassing. ``fit_posterior`` treats the current dense factors as the MAP
-    and estimates a diagonal Laplace posterior from one-step latent MSE.
-    ``sample_forecast`` draws factor samples, writes them via
-    ``set_dense_matrix`` / ``set_dense_matrices``, rolls out, then restores the
-    MAP factors.
+    Parameters
+    ----------
+    posterior : LaplacePosterior
+        Posterior to sample.
+    device : torch.device
+        Device of the samples.
+    dtype : torch.dtype
+        Data type of the samples.
+
+    Returns
+    -------
+    callable
+        Function that maps a standard normal vector with shape ``(P,)`` to a deviation
+        from ``posterior.mean`` with the same shape.
+    """
+    if posterior.row_covariances is None:
+        std = posterior.diag_variance.to(device=device, dtype=dtype).sqrt()
+        return lambda eps: std * eps
+    covariances = posterior.row_covariances
+    values, vectors = _linalg.eigh(covariances)
+    root = vectors * values.clamp_min(0.0).sqrt().unsqueeze(-2)
+    root = root.to(device=device, dtype=dtype)
+    rows, width = covariances.shape[0], covariances.shape[1]
+
+    def _draw(eps: Tensor) -> Tensor:
+        """Scale and correlate a normal vector.
+
+        Parameters
+        ----------
+        eps : Tensor
+            Standard normal vector with shape ``(P,)``.
+
+        Returns
+        -------
+        Tensor
+            Deviation from the mean with shape ``(P,)``.
+        """
+        colored = torch.einsum("aij,aj->ai", root, eps.reshape(rows, width))
+        return colored.reshape(rows, width // rows, rows).transpose(0, 1).reshape(-1)
+
+    return _draw
+
+
+def _regressors(
+    koopman: KoopmanOperator | GraphKoopmanOperator,
+    z: Tensor,
+    factors: tuple[LaplaceFactorSpec, ...],
+    *,
+    edge_index: Tensor | None,
+    edge_weight: Tensor | None,
+) -> Tensor:
+    """Build the regressors ``Φ`` of the one-step model.
+
+    The model is ``z_next = Φ [K_1ᵀ; K_2ᵀ; …]`` plus the control contribution.
+
+    Parameters
+    ----------
+    koopman : KoopmanOperator or GraphKoopmanOperator
+        Operator that sets the adjacency normalization.
+    z : Tensor
+        Latent states with shape ``(N, d)``.
+    factors : tuple of LaplaceFactorSpec
+        Position of each matrix. Each contributes ``d`` columns.
+    edge_index : Tensor or None
+        Edges, required for graph operators.
+    edge_weight : Tensor or None
+        Edge weights for ``edge_index``.
+
+    Returns
+    -------
+    Tensor
+        Rows with shape ``(N, d · len(factors))``.
+
+    Raises
+    ------
+    ValueError
+        If ``koopman`` is a graph operator and ``edge_index`` is ``None``.
+    """
+    if not isinstance(koopman, GraphKoopmanOperator):
+        return z
+    if edge_index is None:
+        msg = "graph Bayesian UQ requires edge_index for each transition"
+        raise ValueError(msg)
+    identity = torch.eye(z.shape[1], dtype=z.dtype, device=z.device)
+    zero = torch.zeros_like(identity)
+    blocks = [z]
+    for spec in factors[1:]:
+        forward = spec.name == "K_nbr"
+        blocks.append(
+            _neighbor_term_from_factors(
+                koopman,
+                z,
+                edge_index,
+                edge_weight,
+                identity if forward else zero,
+                zero if forward else identity,
+            )
+        )
+    return torch.cat(blocks, dim=1)
+
+
+class BayesianKoopmanUQ:
+    """Prediction intervals from the uncertainty of the Koopman operator.
+
+    Call :meth:`fit_posterior` with training or calibration sequences, then
+    :meth:`sample_forecast`. The model is not retrained and keeps its operator.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Fitted (or seeded) model with ``parameterization='dense'``.
+        Fitted model with a dense per-node or graph operator in discrete time.
     prior_precision : float, optional
-        Isotropic Gaussian prior precision ``τ``. Default ``1.0``.
-    observation_noise : float, optional
-        Latent observation-noise scale ``σ`` in the one-step MSE likelihood
-        and optional aleatoric composition. Default ``1.0``.
+        Prior precision ``τ`` of each operator entry. Default is ``1.0``.
+    observation_noise : float or None, optional
+        Standard deviation ``σ`` of the one-step latent noise. ``None`` (default)
+        estimates one value per latent coordinate from the one-step residuals.
     n_samples : int, optional
-        Default Monte Carlo factor draws for ``sample_forecast``. Default
-        ``32``.
+        Number of operators sampled per forecast. Default is ``32``.
+    covariance : {"row_full", "diagonal"}, optional
+        ``"row_full"`` (default) keeps correlations between the entries of an operator
+        row. ``"diagonal"`` ignores them.
 
     Notes
     -----
-    Requires dense discrete per-node or graph operators. Rejects hetero,
-    bilinear control, and non-dense parameterizations. Posterior intervals
-    have **no** finite-sample coverage guarantee; prefer conformal methods
-    when calibration guarantees matter.
+    The intervals are credible intervals under the model and have no guaranteed
+    coverage. Check them with :func:`~koopman_graph.uq.empirical_coverage`, or use
+    :class:`~koopman_graph.uq.ConformalKoopmanUQ`.
+
+    Two effects make them too narrow. The posterior is centered at the fitted operator,
+    so if multi-step training moved it away from the one-step solution, that bias is not
+    represented (the noise estimate grows, which compensates in part). Residuals are
+    treated as independent across nodes and time, so correlated errors count as more
+    information than they contain.
+
+    Heterogeneous, continuous, hypergraph, and Hodge operators, node groups
+    (``koopman_orbit_partition``, ``koopman_auto_orbits``, ``koopman_symmetry``), a
+    ``koopman_filter_degree`` other than 1, bilinear control, ``n_delays > 1``, and
+    parameterizations other than ``"dense"`` are not supported.
     """
 
     def __init__(
@@ -454,55 +616,81 @@ class BayesianKoopmanUQ:
         model: GraphKoopmanModel,
         *,
         prior_precision: float = 1.0,
-        observation_noise: float = 1.0,
+        observation_noise: float | None = None,
         n_samples: int = 32,
+        covariance: PosteriorCovariance = "row_full",
     ) -> None:
-        """Validate the composed model and store UQ hyperparameters.
+        """Check the model and store the settings.
 
         Parameters
         ----------
         model : GraphKoopmanModel
-            See class docstring.
+            Fitted model with a dense operator.
         prior_precision : float, optional
-            See class docstring.
-        observation_noise : float, optional
-            See class docstring.
+            Prior precision of each operator entry. Must be positive.
+        observation_noise : float or None, optional
+            Standard deviation of the one-step latent noise, or ``None`` to estimate it.
         n_samples : int, optional
-            See class docstring.
+            Number of operators sampled per forecast, at least 1.
+        covariance : {"row_full", "diagonal"}, optional
+            Whether to keep correlations between the entries of a row.
+
+        Raises
+        ------
+        ValueError
+            If ``prior_precision`` or ``observation_noise`` is not positive,
+            ``n_samples`` is below 1, or ``covariance`` is unknown.
         """
         if prior_precision <= 0.0:
             msg = f"prior_precision must be positive, got {prior_precision}"
             raise ValueError(msg)
-        if observation_noise <= 0.0:
+        if observation_noise is not None and observation_noise <= 0.0:
             msg = f"observation_noise must be positive, got {observation_noise}"
             raise ValueError(msg)
         if n_samples < 1:
             msg = f"n_samples must be >= 1; got {n_samples}"
             raise ValueError(msg)
+        if covariance not in {"row_full", "diagonal"}:
+            msg = f"covariance must be 'row_full' or 'diagonal', got {covariance!r}"
+            raise ValueError(msg)
 
         self.model = model
         self.prior_precision = float(prior_precision)
-        self.observation_noise = float(observation_noise)
+        self.observation_noise = (
+            None if observation_noise is None else float(observation_noise)
+        )
+        self.covariance: PosteriorCovariance = covariance
         self.n_samples = int(n_samples)
         self._posterior: LaplacePosterior | None = None
         self._validate_model()
 
     def _validate_model(self) -> None:
-        """Reject unsupported operator / control configurations.
+        """Check that the operator and control mode are supported.
 
         Raises
         ------
         ValueError
-            If the model uses hetero, bilinear, continuous, or non-dense
-            factorizations.
+            If the model is heterogeneous, has bilinear control or ``n_delays > 1``,
+            predicts its edges in every step (``recursive_training=True``), or
+            its operator is not dense, has a filter degree other than 1, or has node
+            groups.
         TypeError
-            If the Koopman module is not a dense discrete or graph operator.
+            If the operator is not a discrete per-node or graph operator.
         """
+        if recursive_training_enabled(self.model):
+            msg = (
+                "BayesianKoopmanUQ does not support graph_dynamics with "
+                "recursive_training=True, where every step predicts its own edges"
+            )
+            raise ValueError(msg)
         if bool(getattr(self.model, "uses_hetero_koopman", False)):
             msg = (
                 "BayesianKoopmanUQ does not support hetero Koopman models; "
                 "use ConformalKoopmanUQ for hetero intervals"
             )
+            raise ValueError(msg)
+        if getattr(self.model, "n_delays", 1) > 1:
+            msg = "BayesianKoopmanUQ does not support models with n_delays > 1"
             raise ValueError(msg)
         koopman = self.model.koopman
         control_mode = getattr(self.model, "control_mode", None)
@@ -522,6 +710,19 @@ class BayesianKoopmanUQ:
                 f"{type(koopman).__name__}"
             )
             raise TypeError(msg)
+        if isinstance(koopman, GraphKoopmanOperator) and (
+            type(koopman) is not GraphKoopmanOperator
+            or koopman.filter_degree != 1
+            or koopman.adjacency == "laplacian"
+            or _has_node_groups(koopman)
+        ):
+            msg = (
+                "BayesianKoopmanUQ requires a graph operator with one neighbor matrix "
+                "per direction, common to all nodes: koopman='graph' with "
+                "koopman_filter_degree=1 and without node groups. Use "
+                "ConformalKoopmanUQ for the other operators"
+            )
+            raise ValueError(msg)
         parameterization = getattr(koopman, "parameterization", None)
         if parameterization != "dense":
             msg = (
@@ -534,12 +735,12 @@ class BayesianKoopmanUQ:
 
     @property
     def posterior(self) -> LaplacePosterior | None:
-        """Most recent :meth:`fit_posterior` result, or ``None`` if unset.
+        """Result of the last :meth:`fit_posterior`, or ``None`` before it.
 
         Returns
         -------
-        object
-            Function result.
+        LaplacePosterior or None
+            Distribution over the operator entries.
         """
         return self._posterior
 
@@ -549,31 +750,30 @@ class BayesianKoopmanUQ:
         *,
         controls: Sequence[Sequence[Tensor] | None] | None = None,
     ) -> LaplacePosterior:
-        """Estimate a diagonal Laplace posterior at the current MAP factors.
+        """Compute the distribution of operators that are consistent with data.
 
-        Collects consecutive encoded pairs ``(z_t, z_{t+1})`` from each
-        trajectory, accumulates the diagonal empirical Fisher of the one-step
-        latent MSE likelihood, and forms
-        ``Var_i = 1 / (τ + Fisher_ii)``.
+        Encodes the sequences and uses every transition ``(z_t, z_{t+1})``. Row ``a`` of
+        the operator gets the covariance ``(τ I + Φᵀ Φ / σ_a²)^{-1}``, so more data and
+        less noise both make it narrower.
 
         Parameters
         ----------
         calibration_sequences : sequence of trajectories
-            Homogeneous ``Data`` trajectories of length ≥ 2. Hetero sequences
-            are rejected.
+            Sequences of ``Data`` snapshots, each with at least two. They must be
+            complete: masks are ignored, with a warning.
         controls : sequence of control sequences or None, optional
-            Optional per-trajectory controls aligned with transitions
-            (length ``len(sequence) - 1`` when provided).
+            For each sequence, one control per transition (``len(sequence) - 1``).
 
         Returns
         -------
         LaplacePosterior
-            Diagonal Laplace posterior (also stored on the wrapper).
+            The distribution, also available as :attr:`posterior`.
 
         Raises
         ------
         ValueError
-            If sequences are empty, too short, or hetero / unsupported.
+            If there are no sequences, one is too short or heterogeneous, or the
+            controls do not match.
         """
         self._validate_model()
         if not calibration_sequences:
@@ -586,13 +786,21 @@ class BayesianKoopmanUQ:
             )
             raise ValueError(msg)
 
+        for sequence in calibration_sequences:
+            warn_about_ignored_masks(sequence, "fit_posterior")
+
         koopman = self.model.koopman
         assert isinstance(koopman, (KoopmanOperator, GraphKoopmanOperator))
         factors = _factor_specs(koopman)
         mean = _read_factor_vector(koopman, factors)
         device = mean.device
         dtype = mean.dtype
-        fisher = torch.zeros_like(mean)
+        latent_dim = int(koopman.latent_dim)
+        width = latent_dim * len(factors)
+        gram = torch.zeros(width, width, dtype=torch.float64)
+        squared_error = torch.zeros(latent_dim, dtype=torch.float64)
+        squared_signal = torch.zeros(latent_dim, dtype=torch.float64)
+        n_rows = 0
         n_data = 0
 
         was_training = self.model.training
@@ -600,6 +808,8 @@ class BayesianKoopmanUQ:
         try:
             for seq_idx, sequence in enumerate(calibration_sequences):
                 snaps = _as_data_sequence(sequence)
+                if snaps and snaps[0].x.device != device:
+                    snaps = [snapshot_to_device(snap, device) for snap in snaps]
                 if len(snaps) < 2:
                     msg = (
                         "each calibration sequence must contain at least two "
@@ -614,29 +824,47 @@ class BayesianKoopmanUQ:
                     )
                     raise ValueError(msg)
 
+                graphs: Sequence[Data] = snaps
+                if self.model.learns_pairwise_topology:
+                    with torch.no_grad():
+                        graphs = use_learned_graph(  # type: ignore[assignment]
+                            self.model,
+                            GraphSnapshotSequence(snaps, allow_dynamic_topology=True),
+                        )
                 for t in range(len(snaps) - 1):
                     z0 = self.model.encode(snaps[t]).detach()
                     z1 = self.model.encode(snaps[t + 1]).detach()
-                    edge_index = getattr(snaps[t], "edge_index", None)
-                    edge_weight = getattr(snaps[t], "edge_weight", None)
+                    # Use the graph after the step, as in training and forecasts.
+                    edge_index = graphs[t + 1].edge_index
+                    edge_weight = getattr(graphs[t + 1], "edge_weight", None)
                     control = None if seq_controls is None else seq_controls[t]
                     if control is not None:
                         control = control.to(device=device, dtype=dtype)
 
-                    theta = mean.detach().clone().requires_grad_(True)
+                    source = z0.to(device=device, dtype=dtype)
+                    target = z1.to(device=device, dtype=dtype)
                     pred = _advance_from_theta(
                         koopman,
-                        z0.to(device=device, dtype=dtype),
-                        theta,
+                        source,
+                        mean,
                         factors,
                         edge_index=edge_index,
                         edge_weight=edge_weight,
                         control=control,
                     )
-                    residual = pred - z1.to(device=device, dtype=dtype)
-                    loss = 0.5 * (residual.square().sum()) / (self.observation_noise**2)
-                    (grad,) = torch.autograd.grad(loss, theta)
-                    fisher = fisher + grad.detach().square()
+                    rows = _regressors(
+                        koopman,
+                        source,
+                        factors,
+                        edge_index=edge_index,
+                        edge_weight=edge_weight,
+                    )
+                    design = rows.detach().cpu().to(dtype=torch.float64)
+                    residual = (target - pred).detach().cpu().to(dtype=torch.float64)
+                    gram += design.T @ design
+                    squared_error += residual.square().sum(dim=0)
+                    squared_signal += target.detach().cpu().double().square().sum(dim=0)
+                    n_rows += design.shape[0]
                     n_data += 1
         finally:
             self.model.train(was_training)
@@ -645,14 +873,38 @@ class BayesianKoopmanUQ:
             msg = "fit_posterior collected no transition pairs"
             raise ValueError(msg)
 
-        precision = self.prior_precision + fisher
-        diag_variance = (1.0 / precision.clamp(min=1e-12)).detach()
+        if self.observation_noise is None:
+            residual_dof = max(n_rows - width, 1)
+            floor = _NOISE_FLOOR * squared_signal / n_rows + torch.finfo(dtype).tiny
+            noise_variance = torch.maximum(squared_error / residual_dof, floor)
+        else:
+            noise_variance = torch.full(
+                (latent_dim,), self.observation_noise**2, dtype=torch.float64
+            )
+        precision = self.prior_precision * torch.eye(
+            width, dtype=torch.float64
+        ) + gram / noise_variance.reshape(-1, 1, 1)
+        row_covariances: Tensor | None = None
+        if self.covariance == "row_full":
+            row_covariances = torch.linalg.inv(precision)
+            row_covariances = 0.5 * (row_covariances + row_covariances.mT)
+            marginal = torch.diagonal(row_covariances, dim1=-2, dim2=-1)
+        else:
+            marginal = 1.0 / torch.diagonal(precision, dim1=-2, dim2=-1)
+        # (row, factor * column) -> matrices flattened row by row.
+        diag_variance = (
+            marginal.reshape(latent_dim, len(factors), latent_dim)
+            .transpose(0, 1)
+            .reshape(-1)
+        )
         posterior = LaplacePosterior(
             mean=mean.detach().clone(),
-            diag_variance=diag_variance,
+            diag_variance=diag_variance.to(device=device, dtype=dtype),
             factors=factors,
             n_data=n_data,
             prior_precision=self.prior_precision,
+            row_covariances=row_covariances,
+            noise_std=noise_variance.sqrt().to(device=device, dtype=dtype),
         )
         self._posterior = posterior
         return posterior
@@ -674,48 +926,47 @@ class BayesianKoopmanUQ:
         topology_policy: str = "auto",
         **kwargs: Any,
     ) -> PredictionInterval:
-        """Monte Carlo predictive interval from diagonal Laplace factor draws.
+        """Forecast with sampled operators and return the spread as an interval.
 
         Parameters
         ----------
         initial_graph : Tensor or Data
-            Rollout origin (homogeneous only).
+            Snapshot from which the forecast starts.
         steps : int
-            Forecast horizon (``≥ 1``).
+            Number of forecast steps, at least 1.
         *args, **kwargs
-            Rejected; reserved for :class:`~koopman_graph.uq.IntervalForecastModel`
-            compatibility.
+            Not used. Any value raises ``TypeError``.
         level : float, optional
-            Nominal central coverage in ``(0, 1)``. Default ``0.9``.
+            Requested probability in ``(0, 1)``. Default is ``0.9``.
         n_samples : int or None, optional
-            Factor draws. Defaults to :attr:`n_samples`.
+            Number of operators to sample. ``None`` (default) uses :attr:`n_samples`.
         generator : torch.Generator or None, optional
-            RNG for factor (and optional aleatoric) draws.
+            Random generator for the samples.
         compose_latent_gaussian : bool, optional
-            When ``True``, add isotropic latent noise of scale
-            :attr:`observation_noise` at decode time only (aleatoric
-            composition). Default ``False``.
+            Add latent noise with the posterior's ``noise_std`` before decoding. The
+            noise is added at each step separately and does not accumulate, so intervals
+            for several steps still understate process noise. With ``False`` (default)
+            the interval covers only the uncertainty of the operator, not the noise of
+            new observations.
         edge_index, edge_weight, controls, future_topologies, history
-            Same semantics as
-            :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
         topology_policy : {"auto", "recursive", "hold_last"}, optional
-            Same semantics as
-            :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`. Default is
+            ``"auto"``.
 
         Returns
         -------
         PredictionInterval
-            Mean / lower / upper length-``steps`` tuples of ``Data`` with
-            ``x`` shape ``(N, F)``. ``n_members`` reports the number of
-            factor samples.
+            Mean, lower, and upper snapshots for each step. ``n_members`` is the number
+            of sampled operators.
 
         Raises
         ------
         ValueError
-            If no posterior is fitted, shapes are invalid, or hetero inputs
-            are supplied.
+            If :meth:`fit_posterior` was not called, an argument is out of range, or
+            ``initial_graph`` is heterogeneous.
         TypeError
-            If unexpected positional / keyword arguments are passed.
+            If unknown arguments are passed.
         """
         if args:
             msg = (
@@ -756,11 +1007,21 @@ class BayesianKoopmanUQ:
             steps=steps,
         )
 
+        initial_graph, edge_index, edge_weight, controls, future_topologies, history = (
+            self.model._on_model_device(
+                initial_graph,
+                edge_index,
+                edge_weight,
+                controls,
+                future_topologies,
+                history,
+            )
+        )
         map_theta = _read_factor_vector(koopman, posterior.factors)
         device = map_theta.device
         dtype = map_theta.dtype
-        std = posterior.diag_variance.to(device=device, dtype=dtype).sqrt()
         mean = posterior.mean.to(device=device, dtype=dtype)
+        draw_offset = _posterior_sampler(posterior, device=device, dtype=dtype)
 
         was_training = self.model.training
         self.model.eval()
@@ -801,7 +1062,7 @@ class BayesianKoopmanUQ:
                         device=device,
                         generator=generator,
                     )
-                    theta = mean + std * eps
+                    theta = mean + draw_offset(eps)
                     _apply_theta(koopman, theta, posterior.factors)
                     if compose_latent_gaussian:
                         snaps = self._rollout_with_decode_noise(
@@ -809,6 +1070,7 @@ class BayesianKoopmanUQ:
                             steps=steps,
                             topology_at=topology_at,
                             control_at=control_at,
+                            noise_std=self._decode_noise_std(posterior),
                             generator=generator,
                         )
                     else:
@@ -873,6 +1135,32 @@ class BayesianKoopmanUQ:
             n_members=n_draw,
         )
 
+    def _decode_noise_std(self, posterior: LaplacePosterior) -> Tensor | float:
+        """Return the standard deviation of the latent noise added in forecasts.
+
+        Parameters
+        ----------
+        posterior : LaplacePosterior
+            Posterior in use.
+
+        Returns
+        -------
+        Tensor or float
+            One value per latent coordinate, or the value given by the user if the
+            posterior has none.
+
+        Raises
+        ------
+        ValueError
+            If neither ``posterior`` nor the object holds a noise level.
+        """
+        if posterior.noise_std is not None:
+            return posterior.noise_std
+        if self.observation_noise is not None:
+            return self.observation_noise
+        msg = "the posterior has no noise_std; call fit_posterior or set one"
+        raise ValueError(msg)
+
     def _rollout_with_decode_noise(
         self,
         z0: Tensor,
@@ -880,27 +1168,30 @@ class BayesianKoopmanUQ:
         steps: int,
         topology_at: Any,
         control_at: Any,
+        noise_std: Tensor | float,
         generator: torch.Generator | None,
     ) -> list[Data]:
-        """Advance with MAP-style dynamics; add latent noise only at decode.
+        """Forecast and add latent noise before decoding each step.
 
         Parameters
         ----------
         z0 : Tensor
-            Encoded origin latents.
+            Encoded starting state with shape ``(N, d)``.
         steps : int
-            Forecast horizon.
+            Number of forecast steps.
         topology_at : callable
-            Topology schedule (hold-last or predicted).
+            Function that returns the graph of each step.
         control_at : callable or None
-            Optional control schedule.
+            Function that returns the control of each step.
+        noise_std : Tensor or float
+            Standard deviation of the noise, per latent coordinate or shared.
         generator : torch.Generator or None
-            RNG for isotropic latent noise.
+            Random generator for the noise.
 
         Returns
         -------
         list of Data
-            Decoded snapshots with aleatoric decode noise.
+            Decoded snapshots, one per step.
         """
         snaps: list[Data] = []
         latent = z0
@@ -915,7 +1206,7 @@ class BayesianKoopmanUQ:
                 edge_index=edge_t,
                 edge_weight=weight_t,
             )
-            noise = self.observation_noise * torch.randn(
+            noise = noise_std * torch.randn(
                 latent.shape,
                 dtype=latent.dtype,
                 device=latent.device,
@@ -944,16 +1235,16 @@ class BayesianKoopmanUQ:
         history: Sequence[Data] | None = None,
         **kwargs: Any,
     ) -> PredictionInterval:
-        """Alias of :meth:`sample_forecast` for ``IntervalForecastModel``.
+        """Return the interval of :meth:`sample_forecast`.
 
         Parameters
         ----------
         initial_graph : Tensor or Data
-            Rollout origin.
+            Snapshot from which the forecast starts.
         steps : int
-            Forecast horizon.
+            Number of forecast steps.
         *args, **kwargs
-            Forwarded to :meth:`sample_forecast`.
+            Passed to :meth:`sample_forecast`.
         level, n_samples, generator, compose_latent_gaussian
             See :meth:`sample_forecast`.
         edge_index, edge_weight, controls, future_topologies, history
@@ -962,7 +1253,7 @@ class BayesianKoopmanUQ:
         Returns
         -------
         PredictionInterval
-            Monte Carlo predictive interval from Laplace factor draws.
+            Mean, lower, and upper snapshots for each step.
         """
         return self.sample_forecast(
             initial_graph,

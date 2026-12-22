@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import pickle
 import sys
 from pathlib import Path
 from typing import Any
@@ -10,7 +11,7 @@ from typing import Any
 import torch
 from torch_geometric.data import Data
 
-from koopman_graph.cli.config import ConfigError, load_config
+from koopman_graph.cli.config import ConfigError, load_config, validate_data_config
 from koopman_graph.cli.train import (
     build_sequence_from_config,
     load_cached_sequence,
@@ -25,14 +26,23 @@ def load_sequence_from_path(path: str | Path) -> GraphSnapshotSequence:
     Parameters
     ----------
     path : str or Path
-        Either a pickle ``GraphSnapshotSequence`` / list of ``Data``, or a
-        JSON/YAML file containing a ``data`` section (or a bare data mapping
-        with ``kind``).
+        Either a ``.pt`` or ``.pth`` file with a ``GraphSnapshotSequence`` or list of
+        ``Data``, or a JSON/YAML file containing a ``data`` section (or a bare data
+        mapping with ``kind``). A ``.pt`` file is a pickle, which can run code, so open
+        only files you trust.
 
     Returns
     -------
     GraphSnapshotSequence
         Loaded or synthesized trajectory.
+
+    Raises
+    ------
+    ConfigError
+        If ``path`` is not a file, its suffix is not supported, or a config file has no
+        valid data section.
+    ImportError
+        If ``path`` is a YAML file and PyYAML is not installed.
     """
     destination = Path(path)
     if not destination.is_file():
@@ -52,7 +62,7 @@ def load_sequence_from_path(path: str | Path) -> GraphSnapshotSequence:
                 f"{destination} must contain a 'data' section or a top-level "
                 "'kind' field"
             )
-        return build_sequence_from_config(data_cfg)
+        return build_sequence_from_config(validate_data_config(data_cfg))
 
     if suffix in {".pt", ".pth"}:
         return load_cached_sequence(
@@ -73,12 +83,14 @@ def run_predict(
     steps: int,
     out: str | Path,
 ) -> tuple[Path, dict[str, Any] | None]:
-    """Load a checkpoint, forecast ``steps``, and write a ``.pt`` payload.
+    """Load a checkpoint, forecast ``steps`` steps, and write them to a ``.pt`` file.
+
+    The forecast starts from the first snapshot of ``data``.
 
     Parameters
     ----------
     checkpoint : str or Path
-        Safe or legacy checkpoint path.
+        Checkpoint file or directory.
     data : str or Path
         Sequence source (see :func:`load_sequence_from_path`).
     steps : int
@@ -92,6 +104,11 @@ def run_predict(
         Path written.
     summary : dict or None
         Optional shape summary for stdout.
+
+    Raises
+    ------
+    ConfigError
+        If ``steps`` is below 1, or if the data or the forecast is empty.
     """
     if steps < 1:
         raise ConfigError(f"--steps must be >= 1, got {steps}")
@@ -155,7 +172,14 @@ def handle_predict(args: argparse.Namespace) -> int:
             )
         else:
             print(f"wrote forecast: {out_path} (steps={args.steps})")
-    except (ConfigError, ValueError, FileNotFoundError, OSError, TypeError) as exc:
+    except (
+        ConfigError,
+        ValueError,
+        OSError,
+        TypeError,
+        ImportError,
+        pickle.UnpicklingError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0

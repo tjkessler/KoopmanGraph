@@ -1,9 +1,9 @@
-"""Optimized Dynamic Mode Decomposition baseline (MVP variable projection).
+"""Optimized dynamic mode decomposition by variable projection.
 
-Refines an exact-DMD initialization with a compact eigenvalue / amplitude
-update on tiny sequences. Topology-blind Data-only ``predict`` matches
-:class:`~koopman_graph.baselines.DMDBaseline`. Primary-source citations are
-deferred to Sphinx Phase 61 verification.
+Fits a sum of exponentials to the whole trajectory with the method of Askham and Kutz
+(2018), started from exact DMD. The bagging, eigenvalue constraints, and uncertainty
+estimates of BOP-DMD are not implemented. ``fit_opt_row_operator`` in
+``koopman_graph.baselines.base`` documents the solver.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from koopman_graph.baselines.base import (
     ClassicalBaseline,
     RankSpec,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_opt_row_operator,
     flatten_snapshots,
@@ -30,14 +31,12 @@ from koopman_graph.spectrum_types import KoopmanSpectrum, compute_spectrum
 
 
 class OptDMDBaseline(ClassicalBaseline):
-    """Optimized DMD baseline on flattened node states.
+    """Optimized DMD: fit a sum of exponentials to the whole trajectory.
 
-    Ignores graph message passing. Fits a linear map via light variable
-    projection initialized from exact DMD. The learned operator follows
-    ``x_next = x @ K.T``.
-
-    Satisfies :class:`~koopman_graph.protocols.ForecastModel` and
-    :class:`~koopman_graph.protocols.UncontrolledForecastModel`.
+    Fits a sum of exponentials to the full trajectory instead of one-step pairs,
+    starting from exact DMD and never ending with a larger misfit. This avoids the
+    damping bias that noise causes in one-step fits, at a higher cost. The learned
+    operator follows ``x_next = x @ K.T``, and edges are ignored.
 
     Parameters
     ----------
@@ -45,10 +44,10 @@ class OptDMDBaseline(ClassicalBaseline):
         Physical duration represented by one snapshot transition. Used by
         :meth:`spectrum`. Default is ``1.0``.
     rank : int or None or {"auto"}, optional
-        Truncated-SVD rank for the exact-DMD initialization. Default is
-        ``None``.
+        Number of exponentials. ``None`` uses the numerical rank of the
+        snapshots. Default is ``None``.
     max_iter : int, optional
-        Variable-projection refinement iterations. Default is ``20``.
+        Maximum Levenberg–Marquardt trial steps. Default is ``100``.
     """
 
     def __init__(
@@ -56,18 +55,24 @@ class OptDMDBaseline(ClassicalBaseline):
         *,
         time_step: float = 1.0,
         rank: RankSpec = None,
-        max_iter: int = 20,
+        max_iter: int = 100,
     ) -> None:
         """Initialize the optimized DMD baseline.
 
         Parameters
         ----------
-        time_step
-            Value for ``time_step``.
-        rank
-            Value for ``rank``.
-        max_iter
-            Value for ``max_iter``.
+        time_step : float, optional
+            Physical duration of one snapshot transition. Default ``1.0``.
+        rank : int or None or {"auto"}, optional
+            Number of exponentials. ``None`` (default) uses the numerical rank
+            of the snapshots; ``"auto"`` uses an optimal hard threshold.
+        max_iter : int, optional
+            Maximum Levenberg-Marquardt trial steps, ``>= 1``. Default ``100``.
+
+        Raises
+        ------
+        ValueError
+            If ``max_iter`` is below 1.
         """
         super().__init__(time_step=time_step, rank=rank)
         if max_iter < 1:
@@ -80,8 +85,8 @@ class OptDMDBaseline(ClassicalBaseline):
 
         Returns
         -------
-        object
-            Function result.
+        bool
+            ``True`` when ``K`` is available.
         """
         return self.K is not None
 
@@ -108,6 +113,7 @@ class OptDMDBaseline(ClassicalBaseline):
             dynamic topology, or rank is invalid.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         if resolved.num_timesteps < 2:
             msg = "OptDMDBaseline.fit requires at least two snapshots"
@@ -132,15 +138,20 @@ class OptDMDBaseline(ClassicalBaseline):
 
         Parameters
         ----------
-        initial_graph
-            Value for ``initial_graph``.
-        steps
-            Value for ``steps``.
+        initial_graph : Data
+            Starting snapshot, ``x`` of shape ``(num_nodes, in_channels)``.
+        steps : int
+            Number of future steps to predict, ``>= 1``.
 
         Returns
         -------
-        object
-            Function result.
+        list of Data
+            ``steps`` snapshots (initial state excluded) with copied topology.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1.
         """
         operator = self._require_operator()
         num_nodes, in_channels = self._require_graph_metadata()
@@ -167,7 +178,8 @@ class OptDMDBaseline(ClassicalBaseline):
 
         Returns
         -------
-        object
-            Function result.
+        KoopmanSpectrum
+            Eigenpairs by descending magnitude; rates and frequencies use
+            ``time_step``.
         """
         return compute_spectrum(self._require_operator(), self.time_step)

@@ -1,32 +1,31 @@
-"""Innovation-whiteness diagnostic and a finite-memory convolution MVP.
+"""Test forecast residuals for memory, and a latent map with memory.
 
-:func:`markov_closure_report` scores residual autocorrelation with a
-Ljung–Box-style portmanteau (``Ljung1978Box``). It is a diagnostic on
-already-formed innovations, not Mori–Zwanzig projection-operator
-identification (``Lin2021MoriZwanzig``).
+A Koopman operator predicts the next state from the current one. If the one-step
+residuals are correlated in time, the state is missing information about the past.
+:func:`~koopman_graph.analysis.markov_closure_report` tests for this with the Ljung-Box
+statistic (``Ljung1978Box``) or its multivariate form (``Hosking1980Portmanteau``).
 
-:class:`FiniteMemoryKoopman` applies the convolution
+:class:`~koopman_graph.analysis.FiniteMemoryKoopman` adds explicit memory terms,
 
 .. math::
 
     z_{t+1} = z_t \\Omega^{\\top} + \\sum_{s=1}^{M} z_{t-s} K_s^{\\top}.
 
-That map is **not** a factory kind, **not**
-:class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder` (Takens channel
-stacking), and **not** :class:`~koopman_graph.baselines.HAVOKBaseline`
-(delay-plus-forcing; ``Brunton2017HAVOK``). Recovered memory length is
-an oracle test, not a general theorem.
-
-This module must not import :mod:`koopman_graph.model`.
+The usual remedy for memory in the residuals is delay embedding: see ``n_delays`` in
+:class:`~koopman_graph.model.GraphKoopmanModel`, and
+:class:`~koopman_graph.baselines.HAVOKBaseline` (``Brunton2017HAVOK``).
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import torch
 from torch import Tensor, nn
+
+WhitenessStatistic = Literal["innovations", "energy"]
 
 DEFAULT_MAX_LAG = 10
 DEFAULT_ALPHA = 0.05
@@ -46,35 +45,38 @@ __all__ = [
 
 @dataclass(frozen=True)
 class MarkovClosureReport:
-    """Ljung–Box-style whiteness flags on a residual-energy series.
+    """Result of a whiteness test on forecast residuals.
 
     Attributes
     ----------
     autocorrelation : Tensor
-        Sample autocorrelation at lags ``1, …, max_lag``. Dimensionless.
-        Shape ``(max_lag,)``.
+        Sample autocorrelation at lags ``1, …, max_lag``, shape ``(max_lag,)``. For
+        vector residuals this is :math:`\\sum_t\\langle
+        e_t,e_{t-k}\\rangle/\\sum_t\\|e_t\\|^2`.
     ljung_box_statistic : float
-        Portmanteau statistic :math:`Q` (dimensionless).
+        Test statistic :math:`Q`.
     ljung_box_pvalue : float
-        Survival function of :math:`\\chi^2` with
-        ``max_lag - n_fit_parameters`` degrees of freedom.
+        Probability of a larger :math:`Q` for white residuals, from a :math:`\\chi^2`
+        distribution with ``n_channels**2 * (max_lag - n_fit_parameters)`` degrees of
+        freedom.
     max_abs_autocorrelation : float
-        Maximum absolute sample autocorrelation over those lags.
+        Largest absolute autocorrelation over those lags.
     max_lag : int
         Highest lag included in :math:`Q`.
     n_timesteps : int
-        Length of the residual-energy series.
+        Number of residuals in the series.
     n_fit_parameters : int
-        Degrees of freedom subtracted for a previously fitted Markov
-        map. ``0`` treats the series as given.
+        Number of autoregressive lags already fitted, subtracted from the degrees of
+        freedom.
     alpha : float
-        Whiteness test size in ``(0, 1)``.
+        Significance level in ``(0, 1)``.
     white : bool
-        ``True`` when ``ljung_box_pvalue >= alpha`` (fail to reject
-        residual whiteness).
+        ``True`` when ``ljung_box_pvalue >= alpha``: the test found no memory at this
+        level.
     lag_unit : str
-        Always ``"timestep"``. Lags are steps in the residual series,
-        not a physical time unit.
+        Always ``"timestep"``. Lags count steps of the residual series.
+    n_channels : int
+        Number of principal residual channels in :math:`Q`.
     """
 
     autocorrelation: Tensor
@@ -87,9 +89,10 @@ class MarkovClosureReport:
     alpha: float
     white: bool
     lag_unit: str = LAG_UNIT
+    n_channels: int = 1
 
     def __post_init__(self) -> None:
-        """Validate report fields.
+        """Validate shapes, ranges, and the lag unit.
 
         Raises
         ------
@@ -135,26 +138,30 @@ class MarkovClosureReport:
             raise ValueError("max_abs_autocorrelation must be finite")
 
 
-def _residual_energy_series(innovations: Tensor) -> Tensor:
-    """Reduce innovations to a real 1-D residual-energy series.
+def _innovation_channels(
+    innovations: Tensor,
+    statistic: WhitenessStatistic,
+) -> Tensor:
+    """Validate residuals and flatten them to ``(T, channels)``.
 
     Parameters
     ----------
     innovations : Tensor
-        Finite real residual tensor. Leading axis is time.
+        Finite real residuals with time on the first axis and any trailing shape.
+    statistic : {"innovations", "energy"}
+        ``"energy"`` replaces each residual vector by its Euclidean norm.
 
     Returns
     -------
     Tensor
-        Shape ``(T,)`` Euclidean norms over trailing axes. A 1-D input
-        is returned as a contiguous copy.
+        Centered float64 series with shape ``(T, channels)``.
 
     Raises
     ------
     TypeError
         If ``innovations`` is not a tensor.
     ValueError
-        If the tensor is empty, non-floating, non-finite, or complex.
+        If the series is empty, complex, non-finite, or constant.
     """
     if not isinstance(innovations, Tensor):
         msg = f"innovations must be a Tensor, got {type(innovations).__name__}"
@@ -163,56 +170,59 @@ def _residual_energy_series(innovations: Tensor) -> Tensor:
         raise ValueError("innovations must be real")
     if not innovations.is_floating_point():
         raise ValueError("innovations must be a floating-point tensor")
-    if int(innovations.ndim) < 1 or int(innovations.shape[0]) == 0:
+    if int(innovations.ndim) < 1 or int(innovations.numel()) == 0:
         raise ValueError("innovations must be a nonempty time series")
     if not bool(torch.isfinite(innovations).all().item()):
         raise ValueError("innovations must be finite")
-    if int(innovations.ndim) == 1:
-        return innovations.detach().to(dtype=torch.float64).contiguous()
-    flat = innovations.detach().reshape(int(innovations.shape[0]), -1)
-    return flat.to(dtype=torch.float64).norm(dim=-1)
+    series = innovations.detach().cpu().to(dtype=torch.float64)
+    series = series.reshape(int(series.shape[0]), -1)
+    if statistic == "energy" and int(innovations.ndim) > 1:
+        series = series.norm(dim=-1, keepdim=True)
+    centered = series - series.mean(dim=0)
+    energy = float(centered.square().sum().item())
+    if not math.isfinite(energy) or energy <= 0.0:
+        raise ValueError("innovations must have positive residual energy")
+    return centered
 
 
-def _sample_autocorrelation(series: Tensor, max_lag: int) -> Tensor:
-    """Sample autocorrelation at lags ``1, …, max_lag``.
+def _whitened_channels(centered: Tensor) -> Tensor:
+    """Return principal channels scaled to unit variance.
+
+    At most ``T // 4`` leading channels are kept. With more, the lagged covariances have
+    more entries than the series can support and the chi-square reference distribution
+    fails.
 
     Parameters
     ----------
-    series : Tensor
-        1-D finite series of length ``n > max_lag``.
-    max_lag : int
-        Highest lag.
+    centered : Tensor
+        Centered series with shape ``(T, channels)``.
 
     Returns
     -------
     Tensor
-        Shape ``(max_lag,)``, dimensionless.
-
-    Raises
-    ------
-    ValueError
-        If the series has zero variance.
+        Orthogonal channels with unit variance, shape ``(T, kept)``.
     """
-    centered = series - series.mean()
-    denom = torch.dot(centered, centered)
-    if float(denom.item()) <= 0.0 or not math.isfinite(float(denom.item())):
-        raise ValueError("innovations must have positive residual energy")
-    rows = [
-        torch.dot(centered[lag:], centered[:-lag]) / denom
-        for lag in range(1, max_lag + 1)
-    ]
-    return torch.stack(rows)
+    n_timesteps = int(centered.shape[0])
+    basis, singular_values, _ = torch.linalg.svd(centered, full_matrices=False)
+    cutoff = (
+        max(centered.shape)
+        * torch.finfo(centered.dtype).eps
+        * float(singular_values[0].item())
+    )
+    rank = int((singular_values > cutoff).sum().item())
+    kept = max(1, min(rank, n_timesteps // 4))
+    return basis[:, :kept] * math.sqrt(n_timesteps)
 
 
 def _resolve_max_lag(n_timesteps: int, max_lag: int | None) -> int:
-    """Choose a portmanteau lag that leaves degrees of freedom.
+    """Choose the largest lag, leaving enough residuals for the test.
 
     Parameters
     ----------
     n_timesteps : int
-        Residual-series length.
+        Number of residuals ``T``.
     max_lag : int or None
-        Caller lag, or ``None`` for ``min(10, (n-1)//5)``.
+        Requested lag, or ``None`` for ``min(10, (T - 1) // 5)``.
 
     Returns
     -------
@@ -251,26 +261,34 @@ def markov_closure_report(
     max_lag: int | None = None,
     alpha: float = DEFAULT_ALPHA,
     n_fit_parameters: int = 0,
+    statistic: WhitenessStatistic = "innovations",
 ) -> MarkovClosureReport:
-    """Score residual autocorrelation with a Ljung–Box-style flag.
+    """Test whether one-step forecast residuals still contain memory.
 
-    The input is reduced to residual energy :math:`\\|\\eta_t\\|_2` when
-    it has trailing axes. That is a **scalar** portmanteau on pooled
-    energy, not a matrix-variate (Hosking) test and not Mori–Zwanzig
-    identification (``Lin2021MoriZwanzig``).
+    Memory that a one-step linear map misses shows up as linear correlation between
+    residual vectors at different times. Trailing axes are flattened and the lagged
+    covariance matrices are tested jointly, so coupling between channels counts.
+
+    ``white=False`` means that past states carry information the model does not use: add
+    delays or a larger latent state. ``white=True`` means that this test found none in
+    this series, which short series make more likely.
 
     Parameters
     ----------
     innovations : Tensor
-        Finite real residuals. Leading axis is time (timesteps, not a
-        physical unit unless the caller sampled uniformly).
+        Finite real residuals, for example observed minus one-step predicted latents,
+        with time on the first axis.
     max_lag : int or None, optional
-        Highest lag. Default is ``min(10, (T-1)//5)``.
+        Highest lag in steps. Default is ``min(10, (T - 1) // 5)``.
     alpha : float, optional
-        Test size in ``(0, 1)``. Default is ``0.05``.
+        Significance level in ``(0, 1)``. Default is ``0.05``.
     n_fit_parameters : int, optional
-        Degrees of freedom already spent on a fitted Markov map.
-        Default ``0`` treats ``innovations`` as given.
+        Number of autoregressive lags fitted to produce the residuals, subtracted from
+        the degrees of freedom. Default is ``0``.
+    statistic : {"innovations", "energy"}, optional
+        ``"innovations"`` (default) tests the residual vectors. ``"energy"`` tests the
+        scalar :math:`\\|e_t\\|_2` instead: it detects periods of large residuals but is
+        nearly blind to linear memory. The two agree for one-dimensional input.
 
     Returns
     -------
@@ -282,17 +300,29 @@ def markov_closure_report(
     TypeError
         If ``innovations`` is not a tensor.
     ValueError
-        If the series is empty, non-finite, degenerate, or the lag /
-        alpha / degrees-of-freedom arguments are invalid.
+        If the series is empty, non-finite, or constant, or ``max_lag``, ``alpha``, or
+        ``n_fit_parameters`` is invalid.
+    ImportError
+        If SciPy is not installed.
 
     Notes
     -----
-    :math:`Q = n(n+2)\\sum_{k=1}^{h}\\rho_k^2/(n-k)` is compared to
-    :math:`\\chi^2(h-p)` (``Ljung1978Box``). ``white`` is a hypothesis
-    flag, not a certificate that the latent map is Markov.
+    For one channel :math:`Q = n(n+2)\\sum_{k=1}^{h}\\rho_k^2/(n-k)` is
+    compared to :math:`\\chi^2(h-p)` (``Ljung1978Box``). For ``m`` whitened
+    principal channels with lagged covariances :math:`C_k`,
+    :math:`Q = n^2\\sum_{k=1}^{h}\\|C_k\\|_F^2/(n-k)` is compared to
+    :math:`\\chi^2(m^2(h-p))` (``Hosking1980Portmanteau``). At most ``T // 4`` channels
+    are used.
+
+    Memory in reduced models is the subject of the Mori-Zwanzig formalism
+    (``Lin2021MoriZwanzig``), which estimates memory kernels. This test only detects
+    memory.
 
     References
     ----------
+    Hosking, J. R. M. (1980). The multivariate portmanteau statistic.
+    *Journal of the American Statistical Association* 75:602–608.
+    doi:10.1080/01621459.1980.10477520 (``Hosking1980Portmanteau``).
     Ljung, G. M. and Box, G. E. P. (1978). On a measure of lack of fit
     in time series models. *Biometrika* 65:297–303.
     doi:10.1093/biomet/65.2.297 (``Ljung1978Box``).
@@ -302,8 +332,11 @@ def markov_closure_report(
     Applied Dynamical Systems* 20:2558–2601. doi:10.1137/21M1401759
     (``Lin2021MoriZwanzig``).
     """
-    series = _residual_energy_series(innovations)
-    n_timesteps = int(series.shape[0])
+    if statistic not in ("innovations", "energy"):
+        msg = f"statistic must be 'innovations' or 'energy', got {statistic!r}"
+        raise ValueError(msg)
+    centered = _innovation_channels(innovations, statistic)
+    n_timesteps = int(centered.shape[0])
     resolved_lag = _resolve_max_lag(n_timesteps, max_lag)
     if isinstance(n_fit_parameters, bool) or not isinstance(n_fit_parameters, int):
         msg = f"n_fit_parameters must be a non-negative int, got {n_fit_parameters!r}"
@@ -320,17 +353,21 @@ def markov_closure_report(
         raise ValueError(msg)
     if not 0.0 < float(alpha) < 1.0:
         raise ValueError(f"alpha must lie in (0, 1), got {alpha!r}")
-    autocorrelation = _sample_autocorrelation(series, resolved_lag)
-    lags = torch.arange(
-        1,
-        resolved_lag + 1,
-        dtype=autocorrelation.dtype,
-        device=autocorrelation.device,
-    )
-    lag_terms = autocorrelation.square() / (float(n_timesteps) - lags)
-    statistic = (
-        float(n_timesteps) * (float(n_timesteps) + 2.0) * float(lag_terms.sum().item())
-    )
+    lags = range(1, resolved_lag + 1)
+    autocorrelation = torch.stack(
+        [(centered[lag:] * centered[:-lag]).sum() for lag in lags]
+    ) / (centered.square().sum())
+    channels = _whitened_channels(centered)
+    n_channels = int(channels.shape[1])
+    lag_terms = [
+        float((channels[lag:].T @ channels[:-lag]).square().sum().item())
+        / (float(n_timesteps) - lag)
+        for lag in lags
+    ]
+    # Channels have squared norm n, which cancels the n^2 prefactor. A single
+    # channel keeps the Ljung-Box factor n(n + 2).
+    correction = (n_timesteps + 2.0) / n_timesteps if n_channels == 1 else 1.0
+    statistic_value = correction * sum(lag_terms)
     try:
         from scipy.stats import chi2
     except ImportError as exc:
@@ -340,11 +377,11 @@ def markov_closure_report(
             "'koopman-graph[dev]' or 'koopman-graph[mpc]'"
         )
         raise ImportError(msg) from exc
-    pvalue = float(chi2.sf(statistic, degrees))
+    pvalue = float(chi2.sf(statistic_value, n_channels**2 * degrees))
     max_abs = float(autocorrelation.abs().max().item())
     return MarkovClosureReport(
         autocorrelation=autocorrelation,
-        ljung_box_statistic=statistic,
+        ljung_box_statistic=statistic_value,
         ljung_box_pvalue=pvalue,
         max_abs_autocorrelation=max_abs,
         max_lag=resolved_lag,
@@ -353,38 +390,32 @@ def markov_closure_report(
         alpha=float(alpha),
         white=pvalue >= float(alpha),
         lag_unit=LAG_UNIT,
+        n_channels=n_channels,
     )
 
 
 class FiniteMemoryKoopman(nn.Module):
-    """Convolution :math:`z_{t+1}=z_t\\Omega^{\\top}+\\sum_s z_{t-s}K_s^{\\top}`.
+    """Linear latent map with memory of the last few states.
 
-    Row-vector convention matches discrete operators
-    (:math:`z \\mapsto z K^{\\top}`). Default ``omega`` is
-    :math:`\\tfrac12 I` and default kernels are zero, so the map is
-    Markov until the caller writes memory taps. This is an MVP
-    parameterization, **not** Mori–Zwanzig identification
-    (``Lin2021MoriZwanzig``), **not** a factory kind, **not**
-    :class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder`, and **not**
-    :class:`~koopman_graph.baselines.HAVOKBaseline`
-    (``Brunton2017HAVOK``). Delay stacking changes encoder
-    ``in_channels``; this class keeps latent width ``d`` and stores
-    ``M`` dense taps.
+    Applies :math:`z_{t+1}=z_t\\Omega^{\\top}+\\sum_{s=1}^{M} z_{t-s}K_s^{\\top}` to row
+    vectors. ``omega`` starts at :math:`\\tfrac12 I` and ``kernels`` at zero, so the map
+    has no memory until you train or set the kernels. Use it as a building block in your
+    own training loop. Inside :class:`~koopman_graph.model.GraphKoopmanModel`, use
+    ``n_delays`` instead.
 
     Parameters
     ----------
     latent_dim : int
         Latent width :math:`d`.
     memory_order : int, optional
-        Number of memory taps :math:`M \\ge 1`. Default is 1.
+        Number of past states :math:`M \\ge 1`. Default is ``1``.
 
     Notes
     -----
-    ``omega`` and ``kernels`` are dimensionless maps on latent
-    coordinates, the same convention as discrete ``K``. There is no
-    checkpoint key and no ``koopman="finite_memory"`` factory string.
-    Memory-order selection by held-out rollout is not implemented;
-    recovered length is an oracle test, not a theorem.
+    ``omega`` has shape ``(d, d)`` and ``kernels`` has shape ``(M, d, d)``. Choose ``M``
+    by comparing rollout errors on held-out data. Related work estimates the kernels
+    with the Mori-Zwanzig formalism (``Lin2021MoriZwanzig``) or uses delays with an
+    external forcing term (``Brunton2017HAVOK``).
 
     References
     ----------
@@ -404,14 +435,14 @@ class FiniteMemoryKoopman(nn.Module):
         latent_dim: int,
         memory_order: int = DEFAULT_MEMORY_ORDER,
     ) -> None:
-        """Allocate the Markov map and memory taps.
+        """Create ``omega`` and the memory kernels.
 
         Parameters
         ----------
         latent_dim : int
             Latent width :math:`d`.
         memory_order : int, optional
-            Number of taps :math:`M \\ge 1`. Default is 1.
+            Number of past states :math:`M \\ge 1`. Default is ``1``.
 
         Raises
         ------
@@ -436,27 +467,25 @@ class FiniteMemoryKoopman(nn.Module):
         self.kernels = nn.Parameter(torch.zeros(order, width, width))
 
     def advance(self, z: Tensor, history: Tensor) -> Tensor:
-        """Apply one convolution step.
+        """Advance the latent state by one step.
 
         Parameters
         ----------
         z : Tensor
-            Current latent with trailing width ``latent_dim``.
+            Current latent state ``z_t`` with last axis ``latent_dim``.
         history : Tensor
-            Past latents with shape ``(memory_order, *z.shape)``.
-            ``history[0]`` is :math:`z_{t-1}` and ``history[s]`` is
-            :math:`z_{t-s-1}` (equivalently :math:`z_{t-s}` at
-            ``s`` in ``1..M`` uses ``history[s-1]``).
+            Past latent states with shape ``(memory_order, *z.shape)``, most recent
+            first: ``history[s - 1]`` is :math:`z_{t-s}`.
 
         Returns
         -------
         Tensor
-            Next latent, same shape as ``z``.
+            Next latent state, same shape as ``z``.
 
         Raises
         ------
         ValueError
-            If shapes do not match the allocated width and order.
+            If a shape does not match ``latent_dim`` and ``memory_order``.
         """
         if z.shape[-1] != self.latent_dim:
             msg = (
@@ -476,18 +505,18 @@ class FiniteMemoryKoopman(nn.Module):
         return markov + memory
 
     def forward(self, z: Tensor, history: Tensor) -> Tensor:
-        """Alias of :meth:`advance`.
+        """Advance the latent state by one step, as :meth:`advance` does.
 
         Parameters
         ----------
         z : Tensor
-            Current latent.
+            Current latent state.
         history : Tensor
-            Past latents ``(memory_order, *z.shape)``.
+            Past latent states with shape ``(memory_order, *z.shape)``.
 
         Returns
         -------
         Tensor
-            Next latent.
+            Next latent state.
         """
         return self.advance(z, history)

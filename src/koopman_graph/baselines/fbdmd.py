@@ -1,10 +1,7 @@
-"""Forward–backward Dynamic Mode Decomposition baseline.
+"""Forward-backward dynamic mode decomposition.
 
-Fits forward and backward least-squares maps on flattened node states and
-returns a matrix square root of their composition (forward–backward DMD).
-Topology-blind: same Data-only ``predict`` surface as
-:class:`~koopman_graph.baselines.DMDBaseline`. Primary-source citations are
-deferred to Sphinx Phase 61 verification.
+Least squares on noisy snapshots underestimates eigenvalue magnitudes. Fitting the data
+forward and backward in time and combining both maps cancels most of that bias.
 """
 
 from __future__ import annotations
@@ -16,6 +13,7 @@ from torch_geometric.data import Data
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_fb_row_operator,
     flatten_snapshots,
@@ -30,14 +28,14 @@ from koopman_graph.spectrum_types import KoopmanSpectrum, compute_spectrum
 
 
 class FBDMDBaseline(ClassicalBaseline):
-    """Forward–backward DMD baseline on flattened node states.
+    """Forward-backward DMD, which reduces the bias that noise adds to eigenvalues.
 
-    Ignores graph message passing: each snapshot is reshaped into one vector
-    and a forward–backward linear map is fit. The learned operator follows
-    ``x_next = x @ K.T``.
+    Fits one map forward and one backward in time and returns the matrix square root of
+    their combination, in the convention ``x_next = x @ K.T``. The state is the
+    flattened snapshot, so edges are ignored.
 
-    Satisfies :class:`~koopman_graph.protocols.ForecastModel` and
-    :class:`~koopman_graph.protocols.UncontrolledForecastModel`.
+    Prefer it to :class:`~koopman_graph.baselines.DMDBaseline` when decay rates come out
+    too fast on noisy measurements.
 
     Parameters
     ----------
@@ -45,9 +43,10 @@ class FBDMDBaseline(ClassicalBaseline):
         Physical duration represented by one snapshot transition. Used by
         :meth:`spectrum`. Default is ``1.0``.
     rank : int or None or {"auto"}, optional
-        Truncated-SVD rank for each directional fit. ``None`` uses full
-        least squares. ``"auto"`` selects the Gavish–Donoho unknown-``σ``
-        median hard threshold. Default is ``None``.
+        Number of POD modes onto which both directional fits are projected.
+        ``None`` keeps the numerical rank. ``"auto"`` selects the
+        Gavish–Donoho unknown-``σ`` median hard threshold. Default is
+        ``None``.
     """
 
     def _is_fitted(self) -> bool:
@@ -55,8 +54,8 @@ class FBDMDBaseline(ClassicalBaseline):
 
         Returns
         -------
-        object
-            Function result.
+        bool
+            ``True`` when ``K`` is available.
         """
         return self.K is not None
 
@@ -84,6 +83,7 @@ class FBDMDBaseline(ClassicalBaseline):
             singular.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         if resolved.num_timesteps < 2:
             msg = "FBDMDBaseline.fit requires at least two snapshots"
@@ -113,6 +113,11 @@ class FBDMDBaseline(ClassicalBaseline):
         list of Data
             Predicted graph snapshots with the same node/feature shape as the
             fitted training data.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1.
         """
         operator = self._require_operator()
         num_nodes, in_channels = self._require_graph_metadata()

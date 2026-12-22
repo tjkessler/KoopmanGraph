@@ -1,9 +1,6 @@
-"""Example-only Ray Tune param-space scaffolds (smoke tests, not science).
+"""Small example search spaces for Ray Tune.
 
-These helpers build small Ray Tune–compatible ``param_space`` dicts for local
-smoke runs. They are **not** recommended scientific defaults, domain oracles,
-or an AutoML search-space DSL. Real studies must define their own ranges and
-searchable keys.
+They keep a first run short. Define ranges that suit your system for a real study.
 
 Requires the ``[ray]`` extra. Ray is imported lazily when a helper is called
 so :mod:`koopman_graph.tuning` stays importable without Ray.
@@ -47,9 +44,9 @@ def example_lr_loguniform_space(
     lr_high: float = 1e-1,
     **fixed: Any,
 ) -> dict[str, Any]:
-    """Build an *example* param space with log-uniform learning rate.
+    """Return an example search space with a log-uniform learning rate.
 
-    For smoke tests only — not a recommended scientific default.
+    A starting point for a short first run.
 
     Parameters
     ----------
@@ -88,10 +85,9 @@ def example_lr_latent_dim_space(
     latent_dims: Sequence[int] = (8, 16),
     **fixed: Any,
 ) -> dict[str, Any]:
-    """Build an *example* param space over ``lr`` and ``latent_dim``.
+    """Return an example search space over ``lr`` and ``latent_dim``.
 
-    For smoke tests only — not a recommended scientific default. The
-    ``latent_dims`` values are illustrative integers for tiny models.
+    A starting point for a short first run with a small model.
 
     Parameters
     ----------

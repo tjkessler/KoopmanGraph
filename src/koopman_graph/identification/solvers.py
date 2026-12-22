@@ -1,14 +1,9 @@
-"""Closed-form Koopman identification on frozen latent encodings.
+"""Least-squares solvers for per-node Koopman operators.
 
-Ridge (Tikhonov) and total-least-squares maps follow the package row
-convention ``z_next = z @ K.T``. Constrained least squares is the same
-ridge solve followed by a spectral-radius projection onto the unit disk.
-This is **not** ResKoopNet residual training, not Askham–Kutz variable
-projection, and not graph-factor identification.
-
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`. It does not import :mod:`koopman_graph.baselines`;
-tests may cross-check against ``fit_row_operator`` / ``fit_tls_row_operator``.
+The operator acts on row vectors, ``z_next = z @ K.T``. Ridge and total least squares
+have closed forms. Constrained least squares finds an operator with a spectral radius of
+at most 1. It searches only operators that are contractions in the eigenvector basis of
+the unconstrained fit, so a better stable operator may exist.
 
 References
 ----------
@@ -27,12 +22,11 @@ De-biasing the dynamic mode decomposition for applied Koopman spectral
 analysis of noisy datasets. *Theoretical and Computational Fluid
 Dynamics*, 31(4), 349–368. https://doi.org/10.1007/s00162-017-0432-2
 
-Xu, Y., Shao, K., Logothetis, N. K. & Shen, Z. (2025). ResKoopNet:
-learning Koopman representations for complex dynamics with spectral
-residuals. *Proceedings of the 42nd International Conference on Machine
-Learning*, PMLR 267:69647–69674.
-https://proceedings.mlr.press/v267/xu25y.html
-(``Xu2025ResKoopNet``)
+Xu, Y., Shao, K., Logothetis, N. K. & Shen, Z. (2025). ResKoopNet: learning Koopman
+representations for complex dynamics with spectral residuals. *Proceedings of the 42nd
+International Conference on Machine Learning*, PMLR 267:69647–69674.
+https://proceedings.mlr.press/v267/xu25y.html (``Xu2025ResKoopNet``; trains the
+dictionary on residuals, which these solvers do not.)
 """
 
 from __future__ import annotations
@@ -42,6 +36,7 @@ import math
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
 from koopman_graph.identification.config import IdentificationConfig
 from koopman_graph.identification.protocol import LatentPairs, OperatorSnapshot
 from koopman_graph.operators.discrete import KoopmanOperator
@@ -56,22 +51,22 @@ _UNIT_DISK_RADIUS = 1.0
 
 
 def _flatten_latent_pairs(encodings: LatentPairs) -> tuple[Tensor, Tensor]:
-    """Reshape consecutive encodings to ``(n_samples, d)``.
+    """Reshape latent pairs to one row per sample.
 
     Parameters
     ----------
     encodings : LatentPairs
-        ``z_t`` / ``z_next`` with trailing width :math:`d`.
+        Pairs with latent width :math:`d` on the last axis.
 
     Returns
     -------
     tuple of Tensor
-        Flattened source and target matrices sharing dtype and device.
+        States before and after each step, both with shape ``(n_samples, d)``.
 
     Raises
     ------
     ValueError
-        If the encodings are not at least 2-D.
+        If the tensors have fewer than two dimensions.
     """
     z_t = encodings.z_t
     z_next = encodings.z_next
@@ -86,30 +81,30 @@ def _flatten_latent_pairs(encodings: LatentPairs) -> tuple[Tensor, Tensor]:
 
 
 def _fit_ridge_row_operator(left: Tensor, right: Tensor, ridge: float) -> Tensor:
-    """Fit ``right ~= left @ K.T`` with optional Tikhonov weight.
+    """Fit ``right ≈ left @ K.T`` by least squares with a ridge penalty.
 
-    When ``ridge > 0``, solves the augmented system
-    ``[left; sqrt(ridge) I] A = [right; 0]`` and returns ``K = A.T``.
-    ``ridge`` is a dimensionless Gram weight, not a physical regularization.
+    For ``ridge > 0`` this solves ``[left; sqrt(ridge) I] A = [right; 0]`` and returns
+    ``K = A.T``. The penalty is added to ``left.T @ left`` as is, so its effect depends
+    on the scale of the data and the number of samples.
 
     Parameters
     ----------
     left : Tensor
-        Source encodings with shape ``(n_samples, d)``.
+        States before each step with shape ``(n_samples, d)``.
     right : Tensor
-        Target encodings with shape ``(n_samples, d)``.
+        States after each step with shape ``(n_samples, d)``.
     ridge : float
-        Non-negative finite Tikhonov weight.
+        Ridge weight, finite and non-negative.
 
     Returns
     -------
     Tensor
-        Row-convention operator ``K`` with shape ``(d, d)``.
+        Operator ``K`` with shape ``(d, d)``.
 
     Raises
     ------
     ValueError
-        If ``ridge == 0`` and there are fewer samples than the latent width.
+        If ``ridge`` is 0 and there are fewer samples than latent dimensions.
     """
     n_samples, dim = left.shape
     if right.shape != left.shape:
@@ -138,131 +133,209 @@ def _fit_ridge_row_operator(left: Tensor, right: Tensor, ridge: float) -> Tensor
 
 
 def _fit_tls_row_operator(left: Tensor, right: Tensor) -> Tensor:
-    """Fit a total-least-squares map in the package row convention.
+    """Fit ``right ≈ left @ K.T`` by total least squares.
 
-    Stacks column-oriented snapshot matrices, truncates the joint SVD to
-    the state dimension, and forms ``K = U_y @ pinv(U_x)``.
+    Ordinary least squares treats ``left`` as exact, and noise in it biases the
+    eigenvalues toward zero. Total least squares allows for noise on both sides. The fit
+    uses the largest rank for which the problem is well posed. Directions that contain
+    only noise are mapped to zero instead of getting a random, possibly unstable,
+    eigenvalue.
 
     Parameters
     ----------
     left : Tensor
-        Source encodings with shape ``(n_samples, d)``.
+        States before each step with shape ``(n_samples, d)``.
     right : Tensor
-        Target encodings with shape ``(n_samples, d)``.
+        States after each step with shape ``(n_samples, d)``.
 
     Returns
     -------
     Tensor
-        Row-convention operator ``K`` with shape ``(d, d)``.
+        Operator ``K`` with shape ``(d, d)``.
 
     Raises
     ------
     ValueError
-        If shapes disagree, rank is degenerate, or ``U_x`` is rank-deficient.
+        If the shapes differ or the data are degenerate.
     """
-    if left.shape != right.shape:
-        msg = (
-            "TLS left/right must share shape, "
-            f"got {tuple(left.shape)} vs {tuple(right.shape)}"
-        )
+    from koopman_graph.baselines.base import fit_tls_row_operator
+
+    return fit_tls_row_operator(left, right, rank=None)
+
+
+def _fit_stable_row_operator(
+    left: Tensor,
+    right: Tensor,
+    ridge: float,
+    *,
+    max_radius: float = _UNIT_DISK_RADIUS,
+    max_iter: int = 500,
+) -> Tensor:
+    """Fit ``right ≈ left @ K.T`` with a bounded spectral radius.
+
+    The set of all operators with :math:`\\rho(K)\\le 1` is not convex. This solves the
+    convex problem
+
+    .. math::
+
+        \\min_K \\|\\text{right}-\\text{left}K^{\\top}\\|_F^2
+        +\\text{ridge}\\,\\|K\\|_F^2
+        \\quad\\text{s.t.}\\quad \\|V^{-1}KV\\|_2\\le 1,
+
+    where the columns of ``V`` are the eigenvectors of the unconstrained fit, scaled to
+    unit norm. Every such ``K`` has :math:`\\rho(K)\\le 1`. The search starts from the
+    unconstrained fit with its unstable eigenvalues clipped to the unit circle and its
+    stable modes unchanged, and only improves on that. The method is accelerated
+    projected gradient descent.
+
+    Parameters
+    ----------
+    left, right : Tensor
+        States before and after each step with shape ``(n_samples, d)``.
+    ridge : float
+        Ridge weight, non-negative.
+    max_radius : float, optional
+        Bound on :math:`\\|V^{-1}KV\\|_2`. Default is ``1``.
+    max_iter : int, optional
+        Largest number of iterations. Default is ``500``.
+
+    Returns
+    -------
+    Tensor
+        Operator ``K`` with shape ``(d, d)``. The unconstrained fit is returned when it
+        already satisfies the bound.
+
+    Raises
+    ------
+    ValueError
+        If the unconstrained fit is not finite.
+    """
+    unconstrained = _fit_ridge_row_operator(left, right, ridge)
+    if not bool(torch.isfinite(unconstrained).all()):
+        msg = "constrained_ls unconstrained fit is non-finite"
         raise ValueError(msg)
-    if left.ndim != 2:
-        msg = f"TLS left/right must be 2-D, got shape {tuple(left.shape)}"
-        raise ValueError(msg)
+    eigenvalues, basis = _linalg.eig(unconstrained.to(torch.complex128))
+    if float(eigenvalues.abs().max()) <= max_radius:
+        return unconstrained
 
-    state_dim = left.shape[1]
-    stacked = torch.cat([left.T, right.T], dim=0)
-    truncated_rank = min(state_dim, min(stacked.shape))
-    if truncated_rank < 1:
-        msg = f"TLS truncation rank must be >= 1, got {truncated_rank}"
-        raise ValueError(msg)
+    singular = torch.linalg.svdvals(basis)
+    if float(singular[-1]) <= 1e-8 * float(singular[0]):
+        # The eigenvectors are nearly dependent: bound the norm of K itself instead.
+        basis = torch.eye(basis.shape[0], dtype=basis.dtype, device=basis.device)
+    inverse = torch.linalg.inv(basis)
 
-    u, _, _ = torch.linalg.svd(stacked, full_matrices=False)
-    u_r = u[:, :truncated_rank]
-    u_x = u_r[:state_dim, :]
-    u_y = u_r[state_dim:, :]
-    try:
-        return u_y @ torch.linalg.pinv(u_x)
-    except RuntimeError as exc:
-        msg = "TLS identification failed: truncated U_x block is rank-deficient"
-        raise ValueError(msg) from exc
+    source = left.to(torch.complex128)
+    target = right.to(torch.complex128)
+    dim = int(left.shape[1])
+    # Column form: minimize tr(K G K^H) - 2 Re tr(K C^H), G = X^T X + ridge I.
+    gram = source.mT @ source.conj() + ridge * torch.eye(
+        dim, dtype=source.dtype, device=source.device
+    )
+    cross = target.mT @ source.conj()
+    inner = basis.mH @ basis
+    outer = inverse @ gram @ inverse.mH
+    linear = basis.mH @ cross @ inverse.mH
+    lipschitz = float(
+        torch.linalg.matrix_norm(inner, ord=2) * torch.linalg.matrix_norm(outer, ord=2)
+    )
+
+    def objective(coordinates: Tensor) -> float:
+        """Evaluate the objective up to a constant.
+
+        Parameters
+        ----------
+        coordinates : Tensor
+            ``V^{-1} K V`` with shape ``(d, d)``.
+
+        Returns
+        -------
+        float
+            Value of the objective.
+        """
+        quadratic = (coordinates.conj() * (inner @ coordinates @ outer)).sum().real
+        return float(quadratic - 2.0 * (coordinates.conj() * linear).sum().real)
+
+    current = _project_spectral_norm(
+        inverse @ unconstrained.to(torch.complex128) @ basis, max_radius
+    )
+    best_value = objective(current)
+    momentum, weight = current, 1.0
+    for _ in range(max_iter):
+        gradient = inner @ momentum @ outer - linear
+        candidate = _project_spectral_norm(momentum - gradient / lipschitz, max_radius)
+        value = objective(candidate)
+        next_weight = 0.5 * (1.0 + math.sqrt(1.0 + 4.0 * weight * weight))
+        if value > best_value:
+            if weight == 1.0:
+                break
+            momentum, weight = current, 1.0
+            continue
+        momentum = candidate + ((weight - 1.0) / next_weight) * (candidate - current)
+        change = float((candidate - current).abs().max())
+        current, best_value, weight = candidate, value, next_weight
+        if change <= 1e-12 * max_radius:
+            break
+    return (basis @ current @ inverse).real.to(dtype=left.dtype)
 
 
-def _scale_spectral_radius(matrix: Tensor, max_radius: float) -> Tensor:
-    """Scale ``matrix`` so that :math:`\\rho(K) \\le` ``max_radius``.
-
-    Leaves the matrix unchanged when the spectral radius is already at
-    or below the bound. This is a projection, not a Lyapunov or Schur
-    certificate.
+def _project_spectral_norm(matrix: Tensor, bound: float) -> Tensor:
+    """Clip the singular values of a matrix.
 
     Parameters
     ----------
     matrix : Tensor
-        Square operator.
-    max_radius : float
-        Positive spectral-radius cap.
+        Matrix with shape ``(d, d)``.
+    bound : float
+        Largest singular value allowed.
 
     Returns
     -------
     Tensor
-        Scaled operator, same dtype and device as ``matrix``.
-
-    Raises
-    ------
-    ValueError
-        If the spectral radius is non-finite.
+        Closest matrix in the Frobenius norm that satisfies the bound.
     """
-    radius = torch.linalg.eigvals(matrix).abs().max()
-    rho = float(radius.real)
-    if not math.isfinite(rho):
-        msg = f"constrained_ls spectral radius is non-finite, got {rho!r}"
-        raise ValueError(msg)
-    if rho <= max_radius:
-        return matrix
-    return matrix * (max_radius / rho)
+    left, singular_values, right = torch.linalg.svd(matrix, full_matrices=False)
+    return (left * singular_values.clamp(max=bound)) @ right
 
 
 def identify_operator(
     encodings: LatentPairs,
     config: IdentificationConfig,
 ) -> OperatorSnapshot:
-    """Fit a dense per-node operator from consecutive encodings.
-
-    ``solver="alternating"`` uses the ridge formula (the fit loop supplies
-    the encoder/operator alternation). ``solver="varpro"`` is not
-    implemented here; use :class:`~koopman_graph.baselines.OptDMDBaseline`
-    for a teaching variable-projection baseline.
+    """Fit a per-node Koopman operator to latent pairs.
 
     Parameters
     ----------
     encodings : LatentPairs
-        Frozen ``z_t`` / ``z_next`` pairs. Trailing width is the latent
-        dimension :math:`d`; leading axes are flattened.
+        Latent states before and after each step. The last axis is the latent width
+        :math:`d`; all other axes are treated as samples.
     config : IdentificationConfig
-        Solver name and Tikhonov weight.
+        Solver and ridge weight. See
+        :class:`~koopman_graph.identification.IdentificationConfig` for the solvers.
 
     Returns
     -------
     OperatorSnapshot
-        Dense ``matrix`` with shape ``(d, d)``. Factor slots stay ``None``.
+        Operator ``matrix`` with shape ``(d, d)``.
 
     Raises
     ------
     NotImplementedError
-        If ``config.solver`` is ``"varpro"``.
+        If ``config.solver`` is ``"varpro"``. Use
+        :class:`~koopman_graph.baselines.OptDMDBaseline` for variable projection.
     ValueError
-        If the encodings are empty or a solver-specific assumption fails.
+        If there are no pairs, or too few for the solver.
     """
     if config.solver == "varpro":
         msg = (
             "solver='varpro' is not implemented in identification; "
-            "use koopman_graph.baselines.OptDMDBaseline for a teaching "
-            "variable-projection DMD, or choose ridge / tls / "
-            "constrained_ls / alternating"
+            "use koopman_graph.baselines.OptDMDBaseline for variable projection, "
+            "or choose ridge / tls / constrained_ls / alternating"
         )
         raise NotImplementedError(msg)
 
     left, right = _flatten_latent_pairs(encodings)
+    device = left.device
+    left, right = _linalg.on_solver_device(left), _linalg.on_solver_device(right)
     if left.shape[0] < 1:
         msg = "identification requires at least one latent pair"
         raise ValueError(msg)
@@ -273,30 +346,29 @@ def identify_operator(
     elif method == "tls":
         matrix = _fit_tls_row_operator(left, right)
     elif method == "constrained_ls":
-        matrix = _fit_ridge_row_operator(left, right, config.ridge)
-        matrix = _scale_spectral_radius(matrix, _UNIT_DISK_RADIUS)
+        matrix = _fit_stable_row_operator(left, right, config.ridge)
     else:
         msg = f"unsupported identification solver {config.solver!r}"
         raise ValueError(msg)
-    return OperatorSnapshot(matrix=matrix)
+    return OperatorSnapshot(matrix=matrix.to(device))
 
 
 def apply_operator_snapshot(koopman: nn.Module, snapshot: OperatorSnapshot) -> None:
-    """Write an identified dense matrix onto a per-node discrete operator.
+    """Write a fitted matrix into a per-node operator.
 
     Parameters
     ----------
     koopman : nn.Module
-        Must be a densely parameterized uncontrolled
-        :class:`~koopman_graph.operators.KoopmanOperator`.
+        A dense, uncontrolled :class:`~koopman_graph.operators.KoopmanOperator`. Changed
+        in place.
     snapshot : OperatorSnapshot
-        Snapshot whose ``matrix`` slot is set.
+        Fit with ``matrix`` set.
 
     Raises
     ------
     ValueError
-        If the operator is not a dense uncontrolled ``KoopmanOperator``,
-        or ``snapshot.matrix`` is missing or the wrong shape.
+        If the operator is of another kind, or ``snapshot.matrix`` is missing or has the
+        wrong shape.
     """
     if not isinstance(koopman, KoopmanOperator):
         msg = (
@@ -325,11 +397,10 @@ def apply_operator_snapshot(koopman: nn.Module, snapshot: OperatorSnapshot) -> N
 
 
 class ClosedFormBackend:
-    """Default :class:`IdentificationBackend` using :func:`identify_operator`.
+    """Operator fit with the solvers of this package.
 
-    Notes
-    -----
-    This class is a thin dispatch; it does not store fitted state.
+    Wraps :func:`~koopman_graph.identification.identify_operator` in the
+    :class:`~koopman_graph.identification.IdentificationBackend` interface.
     """
 
     def fit_operator(
@@ -337,18 +408,18 @@ class ClosedFormBackend:
         encodings: LatentPairs,
         config: IdentificationConfig,
     ) -> OperatorSnapshot:
-        """Fit a dense operator snapshot from frozen encodings.
+        """Fit a per-node operator to latent pairs.
 
         Parameters
         ----------
         encodings : LatentPairs
-            Consecutive latent pairs.
+            Latent states before and after each step.
         config : IdentificationConfig
-            Solver name and ridge weight.
+            Solver and ridge weight.
 
         Returns
         -------
         OperatorSnapshot
-            Dense identified ``K``.
+            Fitted operator.
         """
         return identify_operator(encodings, config)

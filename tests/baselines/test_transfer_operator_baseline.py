@@ -44,7 +44,8 @@ def test_ulam_recovers_deterministic_bin_cycle() -> None:
     assert baseline.n_cells == 4
     assert baseline.P is not None
     assert baseline.K is not None
-    assert torch.allclose(baseline.P, baseline.K)
+    # Densities follow ρ_next = ρ @ K.T, so K is the transpose of P.
+    assert torch.allclose(baseline.P.T, baseline.K)
 
     # Each row should be a one-hot to the next cell (mod 4).
     expected = torch.zeros(4, 4, dtype=torch.float64)
@@ -112,8 +113,8 @@ def test_ulam_export_and_not_on_root_all() -> None:
     assert "UlamTransferOperatorBaseline" not in set(koopman_graph.__all__)
 
 
-def test_ulam_uniform_fallback_for_unvisited_source_cells() -> None:
-    """Rows with no outgoing mass receive uniform transition probabilities."""
+def test_ulam_uniform_fallback_over_visited_cells() -> None:
+    """Rows without an observed exit spread mass over the visited cells."""
     sequence = _sequence_from_scalar_states([0.0, 0.0, 0.0, 1.0])
     baseline = UlamTransferOperatorBaseline(bins_per_dim=2).fit(sequence)
     assert baseline.P is not None

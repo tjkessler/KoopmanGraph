@@ -1,270 +1,650 @@
 Tutorials
 =========
 
-Jupyter tutorials live under the repository
-`examples/ <https://github.com/tjkessler/KoopmanGraph/tree/main/examples>`_
-directory. This page is the full gallery; the README highlights a few
-representative results.
+Every tutorial is a Jupyter notebook that runs on a laptop CPU. Each one asks a question,
+compares the answer with a simple reference, and says where the method stops working.
 
-Featured results
-----------------
+If you are new here, read the first group in order. Otherwise pick the group closest to
+your problem.
 
-Epidemic truth vs forecast
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+To run them yourself, clone the repository and install the ``examples`` and ``mpc`` extras:
 
-.. image:: _static/epidemic-forecast.png
-   :alt: Epidemic rollout on a ring comparing ground truth and KoopmanGraph forecast
-   :width: 100%
+.. code-block:: bash
 
-Schur-stable SIR wave on a ring graph (notebook 06). Low open-loop rollout
-MSE on this teaching example; see the notebook for protocol and caveats.
+   git clone https://github.com/tjkessler/KoopmanGraph
+   cd KoopmanGraph
+   pip install -e ".[examples,mpc]" jupyterlab
+   jupyter lab examples
 
-METR-LA teaching-baseline comparison
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. gallery-begin
 
-.. image:: _static/metrla-gnn-baselines.png
-   :alt: METR-LA aggregate RMSE bar chart for GraphKoopman vs STGCN, DCRNN, and Graph WaveNet
-   :width: 80%
+Start here
+----------
 
-Protocol-matched aggregate RMSE on a METR-LA cache (notebook 22). Saved
-ranking: GraphKoopman 0.6551 versus STGCN 0.7076, Graph WaveNet 0.9036,
-and DCRNN 1.0754 (unequal budgets). Bars are **in-repo teaching
-baselines**, not dedicated-library SOTA implementations.
+Read these five in order. They cover data, fitting, checking, and training.
 
-Architecture overview
-~~~~~~~~~~~~~~~~~~~~~
+.. container:: card-grid wide
 
-.. image:: _static/architecture-overview.svg
-   :alt: Encode, linear Koopman advance, and decode pipeline
-   :width: 100%
+   .. container:: card
 
-Notebook gallery
-----------------
+      .. image:: _static/gallery/57.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb
+         :alt: Figure from the tutorial: Waves on a power grid you never measured
 
-Forecasting and benchmarks
-~~~~~~~~~~~~~~~~~~~~~~~~~~
+      `Waves on a power grid you never measured <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb>`__
 
-.. list-table::
-   :header-rows: 1
-   :widths: 38 62
+      Eight recordings of small grids are enough to forecast a grid nine times larger, read its modes, and ask what happens when lines fail.
 
-   * - Notebook
-     - Topic
-   * - `01_synthetic_graph.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/01_synthetic_graph.ipynb>`_
-     - End-to-end synthetic graph dynamics
-   * - `02_ieee118_bus.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/02_ieee118_bus.ipynb>`_
-     - IEEE 118-bus Vm forecasting with honest DMDc comparison
-   * - `03_traffic_network.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/03_traffic_network.ipynb>`_
-     - METR-LA chronological split vs DMD/EDMD
-   * - `06_epidemic_ring.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/06_epidemic_ring.ipynb>`_
-     - SIR ring wave with Schur-stable spectrum
-   * - `22_gnn_forecaster_comparison.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/22_gnn_forecaster_comparison.ipynb>`_
-     - GraphKoopman vs STGCN / DCRNN / Graph WaveNet **teaching** baselines
-       (saved aggregate RMSE ranks GraphKoopman first: 0.6551 vs 0.7076 /
-       1.0754 / 0.9036; unequal budgets; not SOTA)
-   * - `47_benchmark_manifest.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/47_benchmark_manifest.ipynb>`_
-     - Identity-bound ``koopman-graph benchmark run`` / ``verify`` on
-       hashed v0.15 smoke fixtures (``executed=False``; not METR-LA
-       training; not invented MAE / RMSE)
-   * - `48_identification_invariance.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/48_identification_invariance.ipynb>`_
-     - Opt-in identification report fields, residual-aware rejection
-       of a polluted RMSE-only dictionary, and finite-sample leakage
-       :math:`\eta` on a rank-deficient line (not a Haseli–Cortés
-       certificate; default Adam path unchanged)
-   * - `42_traffic_teaching_baselines.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/42_traffic_teaching_baselines.ipynb>`_
-     - Teaching AGCRN / MTGNN / STGODE on a METR-LA slice, plus GraphCast on a
-       separate small weather mesh (deviation tables; not leaderboard or
-       METR/PEMS score comparisons)
-   * - `24_nonlinear_chaotic_benchmarks.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/24_nonlinear_chaotic_benchmarks.ipynb>`_
-     - Nonlinear/chaotic graph benchmarks vs linear vector DMD (RMSE + late-window PSD/Wasserstein on KS & Lorenz-96)
-   * - `27_hypergraph_koopman.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/27_hypergraph_koopman.ipynb>`_
-     - Hypergraph vs pairwise GraphKoopman (SocioPatterns cache or synthetic fallback)
-   * - `28_adaptive_topology_learning.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/28_adaptive_topology_learning.ipynb>`_
-     - Given vs self-adaptive topology on PEMS-BAY (with DMD coupling diagnostic)
-   * - `29_large_graph_block_diagonal.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/29_large_graph_block_diagonal.ipynb>`_
-     - Block-diagonal sparsity + neighbor sampling on large PEMS / path graphs
-   * - `39_heterogeneous_relational_koopman.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/39_heterogeneous_relational_koopman.ipynb>`_
-     - RelGraph / ``hetero_graph`` multiplex ablation vs union and dense-joint controls
+   .. container:: card
 
-Analysis and stability
-~~~~~~~~~~~~~~~~~~~~~~
+      .. image:: _static/gallery/01.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/01_synthetic_graph.ipynb
+         :alt: Figure from the tutorial: Forecast heat on a sensor network
 
-.. list-table::
-   :header-rows: 1
-   :widths: 38 62
+      `Forecast heat on a sensor network <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/01_synthetic_graph.ipynb>`__
 
-   * - Notebook
-     - Topic
-   * - `04_grid_attention.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/04_grid_attention.ipynb>`_
-     - GAT encoder on grid graphs
-   * - `07_koopman_spectrum.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/07_koopman_spectrum.ipynb>`_
-     - Koopman eigenvalue analysis + held-out ``spectral_residuals`` / spurious-mode filter
-   * - `51_spectral_diagnostics.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/51_spectral_diagnostics.ipynb>`_
-     - Non-normal shear and Nyquist toys: ``SpectralDiagnostics``,
-       aliasing warning, ``CONDITION_WARN`` on mode amplitudes, and a
-       :math:`\rho<1` :math:`\|K^{k}\|` versus :math:`\rho^{k}` sketch
-       (not a finite-horizon :math:`\|K^{k}\|` bound)
-   * - `52_cochain_hodge_modes.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/52_cochain_hodge_modes.ipynb>`_
-     - Combinatorial Hodge split on a cycle: harmonic 1-cochain
-       identified (not physical circulation; not ``koopman="hodge"``;
-       not TopologicX)
-   * - `53_latent_rank_selection.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/53_latent_rank_selection.ipynb>`_
-     - ``select_latent_rank`` recovers oracle rank 3 on a linear
-       Gaussian embedding when each criterion uses a matching
-       excitation (not Ray Tune for ``latent_dim``)
-   * - `54_criticality_monitor.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/54_criticality_monitor.ipynb>`_
-     - Closing-gap diagonal toy: ``monitor_critical_transition`` score
-       rises versus a constant-gap control (not a Ghosh certificate)
-   * - `55_reaction_network_oracles.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/55_reaction_network_oracles.ipynb>`_
-     - ``ReactionNetworkBenchmark`` card oracles: exact DMD recovers the
-       chain's :math:`e^{\lambda \Delta t}`, log features and a short
-       ``koopman="graph"`` fit do not, ``element_balance_violation`` flags
-       rollout drift, and a late-window DMD recovers the Michaelis-Menten
-       slow mode (linearization, not a production kinetics benchmark)
-   * - `56_reaction_network_koopman.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/56_reaction_network_koopman.ipynb>`_
-     - Michaelis-Menten with species-graph, per-node, hypergraph, and
-       bipartite encodings against ``hold_last``, DMD, and EDMD;
-       ResDMD-gated timescales versus the oracle, a ridge operator refit
-       on frozen encodings, atom balance versus the log floor, a
-       ``LinearConservingDecoder`` projection, and a negative
-       :math:`k_\mathrm{cat}` transfer (short CPU fits, not tuned models)
-   * - `40_resdmd_pseudospectra.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/40_resdmd_pseudospectra.ipynb>`_
-     - Finite-dictionary ResDMD MVP + resolvent-norm grid (≠ ``spectral_residuals``; not infinite-dim certificates)
-   * - `46_representation_explain.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/46_representation_explain.ipynb>`_
-     - Homogeneous ``explain_representation`` masks (GNNExplainer; optional Captum IG) — interpretive / non-causal; ≠ ResDMD / ``ModeEnergyAttribution``
-   * - `08_loss_stability.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/08_loss_stability.ipynb>`_
-     - Loss weighting and soft stability regularization
-   * - `26_sparse_interpretable_operator.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/26_sparse_interpretable_operator.ipynb>`_
-     - :math:`L_1` Koopman sparsity + worst-case reconstruction (latent :math:`K` sparsity ≠ physical adjacency)
-   * - `32_sindy_operator_identification.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/32_sindy_operator_identification.ipynb>`_
-     - Post-hoc SINDy on encoded latents (planted recovery + epidemic-ring caveat; vs notebook 26)
-   * - `09_topology_ablation.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/09_topology_ablation.ipynb>`_
-     - Topology ablation + GCN/SAGE/DiffConv/Transformer encoder zoo on anisotropic advection
-   * - `37_cross_topology_transfer.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/37_cross_topology_transfer.ipynb>`_
-     - Measured zero-shot :math:`N_1\to N_2` transfer via ``evaluate_topology_transfer`` (mandatory ``pernode``; negative advantage allowed; adaptive/orbit/isotypic excluded)
-   * - `38_operator_factorization_ablation.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/38_operator_factorization_ablation.ipynb>`_
-     - One-tap factorized :math:`I\otimes K_{\mathrm{self}}+\hat{A}\otimes K_{\mathrm{nbr}}` vs joint :math:`Nd\times Nd` latent map (MSE, params, spectrum), plus a hop-matched :math:`P\in\{0,1,2\}` arm (40 epochs; not the 80-epoch historical protocol; hop order is not claimed as the cause of the joint-LS gap)
-   * - `49_multi_hop_factorization.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/49_multi_hop_factorization.ipynb>`_
-     - Kronecker polynomial spectrum versus dense :math:`K_{\mathrm{eff}}` on a tiny :math:`P=2` path, plus a hop-mismatch warning smoke fit (not a forecasting contest)
-   * - `41_node_churn_presence_masks.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/41_node_churn_presence_masks.ipynb>`_
-     - Fixed-union presence-mask churn (:math:`N_{\max}`) vs observation masks; losses ignore inactive nodes
-   * - `50_graph_state_closure.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/50_graph_state_closure.ipynb>`_
-     - Opt-in predicted topology versus hold-last on a synthetic structural
-       event (dense stub wiring check, not a learned-forecast claim;
-       permutation / ``EntityRemap`` note)
-   * - `43_tdl_sheaf_cell_ablation.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/43_tdl_sheaf_cell_ablation.ipynb>`_
-     - Sheaf / cell-complex / simplicial-1 / GNN encode ablation with the same linear Koopman head
-   * - `44_graphvamp_md.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/44_graphvamp_md.ipynb>`_
-     - GraphVAMP teaching path on the synthetic two-state contact-graph oracle (VAMP-2 / implied timescales; not production MD)
-   * - `11_long_horizon_stability.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/11_long_horizon_stability.ipynb>`_
-     - Structural stability parameterizations, long rollouts
-   * - `16_spectral_similarity_anomalies.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/16_spectral_similarity_anomalies.ipynb>`_
-     - Spectral distance clustering and anomaly detection
-   * - `36_koopman_spectral_clustering.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/36_koopman_spectral_clustering.ipynb>`_
-     - Node communities from Koopman eigenmodes (ARI vs Laplacian; vs notebooks 07 / 16)
-   * - `21_uncertainty_quantification.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/21_uncertainty_quantification.ipynb>`_
-     - Deep-ensemble and latent-Gaussian predictive intervals (``koopman_graph.uq``)
-   * - `30_conformal_uncertainty.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/30_conformal_uncertainty.ipynb>`_
-     - Split / adaptive conformal intervals vs ensemble and latent-Gaussian UQ
-   * - `23_hierarchical_multiresolution.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/23_hierarchical_multiresolution.ipynb>`_
-     - Hierarchical TopK pool / unpool vs flat model (in-sample RMSE + spectrum; not P-K-GCN SR)
+      Eight short recordings and a least-squares fit forecast 20 steps with a tenth of the hold-last error, also on a network the model has never seen.
 
-Control, observation, and advanced dynamics
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+   .. container:: card
 
-.. list-table::
-   :header-rows: 1
-   :widths: 38 62
+      .. image:: _static/gallery/05.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/05_custom_data.ipynb
+         :alt: Figure from the tutorial: From CSV files to a forecast
 
-   * - Notebook
-     - Topic
-   * - `05_custom_data.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/05_custom_data.ipynb>`_
-     - Bring your own graph sequences
-   * - `10_advanced_training.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/10_advanced_training.ipynb>`_
-     - Schedulers, rollout origins, multi-trajectory ``fit``
-   * - `12_irregular_sampling_continuous_time.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/12_irregular_sampling_continuous_time.ipynb>`_
-     - Continuous-time generator, irregular Δt, ``predict_at``
-   * - `34_continuous_networked_operator.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/34_continuous_networked_operator.ipynb>`_
-     - Continuous ``koopman="graph"`` on irregular diffusion: ``predict_at``, :math:`L_{\mathrm{eff}}` spectrum, :math:`N\cdot d` cost caveat
-   * - `20_continuous_spectrum_auxiliary_network.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/20_continuous_spectrum_auxiliary_network.ipynb>`_
-     - Parametric continuous spectrum via auxiliary network (local linearity)
-   * - `13_online_adaptation_topology_shock.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/13_online_adaptation_topology_shock.ipynb>`_
-     - Recursive least-squares online adaptation under topology shock
-   * - `33_nonstationary_global_local.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/33_nonstationary_global_local.ipynb>`_
-     - Regime-switching: ``global_local`` vs global vs RLS (mechanism split; vs notebooks 13 / 20)
-   * - `14_physics_informed_advection.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/14_physics_informed_advection.ipynb>`_
-     - Hybrid physics observables on directional advection
-   * - `15_closed_loop_voltage_control_rl.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/15_closed_loop_voltage_control_rl.ipynb>`_
-     - Latent PPO on IEEE 118 Vm surrogate
-   * - `31_koopman_mpc_control.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/31_koopman_mpc_control.ipynb>`_
-     - Koopman-MPC reference tracking with input constraints and conformal tightening (vs notebook-15 PPO)
-   * - `17_delay_embedding_partial_observability.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/17_delay_embedding_partial_observability.ipynb>`_
-     - Delay / Hankel encoder under partial observations
-   * - `18_networked_koopman_dynamic_topology.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/18_networked_koopman_dynamic_topology.ipynb>`_
-     - Networked ``koopman="graph"`` under mid-horizon rewiring
-   * - `35_symmetry_adapted_operator.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/35_symmetry_adapted_operator.ipynb>`_
-     - Orbit-tied ``K_self`` on a KS ring (``[symmetry]``); params / spectra / sample-efficiency
-   * - `45_isotypic_symmetry.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/45_isotypic_symmetry.ipynb>`_
-     - Isotypic vs auto-orbit vs shared ``K_self`` on a star (``pynauty``); params / holdout RMSE
-   * - `19_bilinear_control_koopman.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/19_bilinear_control_koopman.ipynb>`_
-     - Bilinear vs additive control (synthetic + SIR intervention)
-   * - `25_kalman_koopman_state_estimation.ipynb <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/25_kalman_koopman_state_estimation.ipynb>`_
-     - Kalman-Koopman observer / imputation under masks
+      `From CSV files to a forecast <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/05_custom_data.ipynb>`__
 
-Example scripts
+      From two CSV files with missing readings to a temperature forecast that is off by 0.7 °C over 12 hours, against 6.8 °C for repeating the last reading.
+
+   .. container:: card
+
+      .. image:: _static/gallery/08.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/08_loss_stability.ipynb
+         :alt: Figure from the tutorial: Why one-step training fails
+
+      `Why one-step training fails <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/08_loss_stability.ipynb>`__
+
+      Trained on one-step prediction alone, a model with a one-step error of 0.03 is off by 26 after ten steps; the default objective stays at 0.08.
+
+   .. container:: card
+
+      .. image:: _static/gallery/10.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/10_advanced_training.ipynb
+         :alt: Figure from the tutorial: Which training options matter?
+
+      `Which training options matter? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/10_advanced_training.ipynb>`__
+
+      More recordings of the system help a little more than the best training option, and the random start alone can double the error.
+
+Forecasting
+-----------
+
+.. container:: card-grid wide
+
+   .. container:: card
+
+      .. image:: _static/gallery/06.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/06_epidemic_ring.ipynb
+         :alt: Figure from the tutorial: Forecast an epidemic wave
+
+      `Forecast an epidemic wave <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/06_epidemic_ring.ipynb>`__
+
+      An operator fitted to four outbreaks forecasts new ones ten days ahead with an error of 1.3 percentage points, against 22 for hold-last, and carries over to a new contact network.
+
+   .. container:: card
+
+      .. image:: _static/gallery/12.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/12_irregular_sampling_continuous_time.ipynb
+         :alt: Figure from the tutorial: Read the equation of motion from irregular samples
+
+      `Read the equation of motion from irregular samples <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/12_irregular_sampling_continuous_time.ipynb>`__
+
+      A continuous-time model recovers the coefficients of a network of oscillators within 0.002 from randomly timed measurements.
+
+   .. container:: card
+
+      .. image:: _static/gallery/17.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/17_delay_embedding_partial_observability.ipynb
+         :alt: Figure from the tutorial: Forecast a wave from half of its state
+
+      `Forecast a wave from half of its state <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/17_delay_embedding_partial_observability.ipynb>`__
+
+      Two snapshots replace the velocity that no sensor measures: the ten-step error falls from 0.38 to 0.08, and to 0.03 with four.
+
+   .. container:: card
+
+      .. image:: _static/gallery/22.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/22_gnn_forecaster_comparison.ipynb
+         :alt: Figure from the tutorial: Compare forecasters fairly
+
+      `Compare forecasters fairly <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/22_gnn_forecaster_comparison.ipynb>`__
+
+      Fifteen minutes ahead, two of three neural networks lose to hold-last or beat it, depending on how many gradient steps they get.
+
+   .. container:: card
+
+      .. image:: _static/gallery/24.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/24_nonlinear_chaotic_benchmarks.ipynb
+         :alt: Figure from the tutorial: How far ahead can you forecast chaos?
+
+      `How far ahead can you forecast chaos? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/24_nonlinear_chaotic_benchmarks.ipynb>`__
+
+      With eight past snapshots instead of one, a linear model forecasts the Kuramoto–Sivashinsky equation 19 steps ahead instead of 10.
+
+   .. container:: card
+
+      .. image:: _static/gallery/37.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/37_cross_topology_transfer.ipynb
+         :alt: Figure from the tutorial: From small networks to a larger one
+
+      `From small networks to a larger one <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/37_cross_topology_transfer.ipynb>`__
+
+      Models trained on 15-node oscillator networks forecast unseen networks of up to 240 nodes with little loss of accuracy.
+
+   .. container:: card
+
+      .. image:: _static/gallery/42.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/42_traffic_teaching_baselines.ipynb
+         :alt: Figure from the tutorial: Seven graph forecasters to compare with
+
+      `Seven graph forecasters to compare with <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/42_traffic_teaching_baselines.ipynb>`__
+
+      Six models on 24 traffic sensors: for some networks the random start alone changes the one-hour error by a factor of two to three.
+
+Modes and spectra
+-----------------
+
+What oscillates, how fast it decays, and which nodes move together.
+
+.. container:: card-grid wide
+
+   .. container:: card
+
+      .. image:: _static/gallery/07.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/07_koopman_spectrum.ipynb
+         :alt: Figure from the tutorial: Vibration modes, and how to check them
+
+      `Vibration modes, and how to check them <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/07_koopman_spectrum.ipynb>`__
+
+      A test on a held-out recording keeps 46 of 100 fitted modes, of which 42 match a true one, and accepts none on pure noise.
+
+   .. container:: card
+
+      .. image:: _static/gallery/20.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/20_continuous_spectrum_auxiliary_network.ipynb
+         :alt: Figure from the tutorial: An oscillator whose frequency depends on its amplitude
+
+      `An oscillator whose frequency depends on its amplitude <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/20_continuous_spectrum_auxiliary_network.ipynb>`__
+
+      A state-dependent operator recovers the law ω = 1 + 0.75 r as 1.02 + 0.74 r, where a fixed matrix knows one frequency.
+
+   .. container:: card
+
+      .. image:: _static/gallery/32.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/32_sindy_operator_identification.ipynb
+         :alt: Figure from the tutorial: Finding the equations of a network
+
+      `Finding the equations of a network <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/32_sindy_operator_identification.ipynb>`__
+
+      Sparse regression recovers all eight terms of a network of nerve cells, including the coupling, and reproduces its firing pattern.
+
+   .. container:: card
+
+      .. image:: _static/gallery/36.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/36_koopman_spectral_clustering.ipynb
+         :alt: Figure from the tutorial: Which nodes move together?
+
+      `Which nodes move together? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/36_koopman_spectral_clustering.ipynb>`__
+
+      Clustering the slow modes of a fitted operator finds two hidden groups that the wiring does not show.
+
+   .. container:: card
+
+      .. image:: _static/gallery/51.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/51_spectral_diagnostics.ipynb
+         :alt: Figure from the tutorial: When stable eigenvalues still mean growth
+
+      `When stable eigenvalues still mean growth <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/51_spectral_diagnostics.ipynb>`__
+
+      A chain with all eigenvalues inside the unit circle amplifies a pulse 27-fold, and the spectrum's diagnostics show it.
+
+   .. container:: card
+
+      .. image:: _static/gallery/52.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/52_cochain_hodge_modes.ipynb
+         :alt: Figure from the tutorial: Flows and their circulating part
+
+      `Flows and their circulating part <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/52_cochain_hodge_modes.ipynb>`__
+
+      The slowest mode of a pipe network is 99 percent circulation, found from flow data and the layout of the pipes.
+
+   .. container:: card
+
+      .. image:: _static/gallery/54.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/54_criticality_monitor.ipynb
+         :alt: Figure from the tutorial: Is the network approaching instability?
+
+      `Is the network approaching instability? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/54_criticality_monitor.ipynb>`__
+
+      A sliding fit tracks the stability margin and raises an alarm 350 to 950 steps before the critical point. It stays silent when only the disturbances grow.
+
+Changing and learned graphs
+---------------------------
+
+Links that change, fail, or are unknown.
+
+.. container:: card-grid wide
+
+   .. container:: card
+
+      .. image:: _static/gallery/04.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/04_grid_attention.ipynb
+         :alt: Figure from the tutorial: Which way does the wind blow?
+
+      `Which way does the wind blow? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/04_grid_attention.ipynb>`__
+
+      Links that point downwind cut the ten-step error from 0.30 to 0.19, which attention cannot do.
+
+   .. container:: card
+
+      .. image:: _static/gallery/09.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/09_topology_ablation.ipynb
+         :alt: Figure from the tutorial: How much does a wrong network map cost?
+
+      `How much does a wrong network map cost? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/09_topology_ablation.ipynb>`__
+
+      One wrong link in ten raises the error from 0.025 to 0.039; beyond a quarter it is better to learn all connections from data.
+
+   .. container:: card
+
+      .. image:: _static/gallery/13.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/13_online_adaptation_topology_shock.ipynb
+         :alt: Figure from the tutorial: The system changed: update the map or the model?
+
+      `The system changed: update the map or the model? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/13_online_adaptation_topology_shock.ipynb>`__
+
+      New links need no retraining, a change of physics does; the notebook shows how to tell and how to adapt online.
+
+   .. container:: card
+
+      .. image:: _static/gallery/18.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/18_networked_koopman_dynamic_topology.ipynb
+         :alt: Figure from the tutorial: What happens if we connect two networks?
+
+      `What happens if we connect two networks? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/18_networked_koopman_dynamic_topology.ipynb>`__
+
+      Given the planned links, the model forecasts 30 steps after the connection with an error of 0.02, against 0.19 with the old links.
+
+   .. container:: card
+
+      .. image:: _static/gallery/28.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/28_adaptive_topology_learning.ipynb
+         :alt: Figure from the tutorial: Can the graph be learned?
+
+      `Can the graph be learned? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/28_adaptive_topology_learning.ipynb>`__
+
+      A linear fit recovers 36 of 37 hidden links from 1000 snapshots. The adjacency that a neural model learns depends on the random start; the response of its forecast shows most links every time.
+
+   .. container:: card
+
+      .. image:: _static/gallery/41.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/41_node_churn_presence_masks.ipynb
+         :alt: Figure from the tutorial: Sensors that drop out
+
+      `Sensors that drop out <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/41_node_churn_presence_masks.ipynb>`__
+
+      Presence masks keep forecasts accurate with 31 percent of the readings missing, where zero-filling can triple the error.
+
+   .. container:: card
+
+      .. image:: _static/gallery/50.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/50_graph_state_closure.ipynb
+         :alt: Figure from the tutorial: Forecasting which links will exist
+
+      `Forecasting which links will exist <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/50_graph_state_closure.ipynb>`__
+
+      Forecasting positions and recomputing the links predicts a moving network eight steps ahead with an F1 score of 0.84.
+
+Operators and stability
+-----------------------
+
+Which operator suits which system.
+
+.. container:: card-grid wide
+
+   .. container:: card
+
+      .. image:: _static/gallery/11.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/11_long_horizon_stability.ipynb
+         :alt: Figure from the tutorial: Power-grid swings that cannot diverge
+
+      `Power-grid swings that cannot diverge <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/11_long_horizon_stability.ipynb>`__
+
+      On the IEEE 118-bus network an unconstrained model diverges, the stable one cannot, and least squares follows a fault for 50 seconds.
+
+   .. container:: card
+
+      .. image:: _static/gallery/14.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/14_physics_informed_advection.ipynb
+         :alt: Figure from the tutorial: Give the model the physics you know
+
+      `Give the model the physics you know <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/14_physics_informed_advection.ipynb>`__
+
+      Adding the upwind values to the latent state cuts the one-step error by more than half; a wrong mechanism changes nothing.
+
+   .. container:: card
+
+      .. image:: _static/gallery/26.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/26_sparse_interpretable_operator.ipynb
+         :alt: Figure from the tutorial: Find the few interactions that matter
+
+      `Find the few interactions that matter <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/26_sparse_interpretable_operator.ipynb>`__
+
+      A sparsity penalty finds 18 of 19 true interactions with 2 false ones, where least squares adds 54.
+
+   .. container:: card
+
+      .. image:: _static/gallery/27.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/27_hypergraph_koopman.ipynb
+         :alt: Figure from the tutorial: Interactions in groups
+
+      `Interactions in groups <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/27_hypergraph_koopman.ipynb>`__
+
+      Keeping team sizes and meeting counts instead of plain pairs cuts the ten-round error by more than a third.
+
+   .. container:: card
+
+      .. image:: _static/gallery/34.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/34_continuous_networked_operator.ipynb
+         :alt: Figure from the tutorial: Samples at irregular times
+
+      `Samples at irregular times <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/34_continuous_networked_operator.ipynb>`__
+
+      A continuous-time model fitted to randomly timed samples forecasts past the training window with an error of 0.002.
+
+   .. container:: card
+
+      .. image:: _static/gallery/35.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/35_symmetry_adapted_operator.ipynb
+         :alt: Figure from the tutorial: Sharing parameters between symmetric nodes
+
+      `Sharing parameters between symmetric nodes <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/35_symmetry_adapted_operator.ipynb>`__
+
+      One parameter block per role cuts the forecast error from 0.74 to 0.05 after a single training run.
+
+   .. container:: card
+
+      .. image:: _static/gallery/38.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/38_operator_factorization_ablation.ipynb
+         :alt: Figure from the tutorial: What does sharing one operator cost?
+
+      `What does sharing one operator cost? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/38_operator_factorization_ablation.ipynb>`__
+
+      For identical nodes a graph operator matches a full matrix with about 50 times less data; for very different nodes the full matrix wins in the end.
+
+   .. container:: card
+
+      .. image:: _static/gallery/39.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/39_heterogeneous_relational_koopman.ipynb
+         :alt: Figure from the tutorial: Networks with several kinds of links
+
+      `Networks with several kinds of links <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/39_heterogeneous_relational_koopman.ipynb>`__
+
+      Keeping exciting and inhibiting links apart lowers the 10-step error from 0.76 to 0.009.
+
+   .. container:: card
+
+      .. image:: _static/gallery/43.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/43_tdl_sheaf_cell_ablation.ipynb
+         :alt: Figure from the tutorial: Does the choice of graph encoder matter?
+
+      `Does the choice of graph encoder matter? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/43_tdl_sheaf_cell_ablation.ipynb>`__
+
+      Any encoder that sees the neighbors beats one that does not; the differences between graph encoders are about as large as the training noise.
+
+   .. container:: card
+
+      .. image:: _static/gallery/45.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/45_isotypic_symmetry.ipynb
+         :alt: Figure from the tutorial: How exact are detected symmetries?
+
+      `How exact are detected symmetries? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/45_isotypic_symmetry.ipynb>`__
+
+      The fast symmetry search is right for common networks and wrong for very regular ones, where a wrong grouping costs a factor of 20 in accuracy.
+
+   .. container:: card
+
+      .. image:: _static/gallery/49.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/49_multi_hop_factorization.ipynb
+         :alt: Figure from the tutorial: Coupling beyond the nearest neighbors
+
+      `Coupling beyond the nearest neighbors <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/49_multi_hop_factorization.ipynb>`__
+
+      Raising the operator's degree from 1 to 2 cuts the error fivefold when nodes feel their neighbors' neighbors.
+
+Control and state estimation
+----------------------------
+
+.. container:: card-grid wide
+
+   .. container:: card
+
+      .. image:: _static/gallery/15.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/15_closed_loop_voltage_control_rl.ipynb
+         :alt: Figure from the tutorial: Control a grid's voltage with a learned model
+
+      `Control a grid's voltage with a learned model <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/15_closed_loop_voltage_control_rl.ipynb>`__
+
+      Controllers tuned inside the learned model restore the voltage of the simulated 118-bus network within five steps; a simple feedback rule does as well as reinforcement learning.
+
+   .. container:: card
+
+      .. image:: _static/gallery/19.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/19_bilinear_control_koopman.ipynb
+         :alt: Figure from the tutorial: When a control multiplies the state
+
+      `When a control multiplies the state <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/19_bilinear_control_koopman.ipynb>`__
+
+      For ventilation, a bilinear control term forecasts a new day with an error of 9 ppm of CO₂; the usual additive term is off by 321 ppm.
+
+   .. container:: card
+
+      .. image:: _static/gallery/25.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/25_kalman_koopman_state_estimation.ipynb
+         :alt: Figure from the tutorial: Reconstruct failed sensors
+
+      `Reconstruct failed sensors <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/25_kalman_koopman_state_estimation.ipynb>`__
+
+      A Kalman filter with a graph operator recovers a third of the sensors with an error of 0.24, against 0.44 for the mean of their neighbors.
+
+   .. container:: card
+
+      .. image:: _static/gallery/31.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/31_koopman_mpc_control.ipynb
+         :alt: Figure from the tutorial: Steering a network with a learned model
+
+      `Steering a network with a learned model <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/31_koopman_mpc_control.ipynb>`__
+
+      Model predictive control on a model learned from recordings brings ten coupled pendulums to their target as well as a tuned classic controller.
+
+   .. container:: card
+
+      .. image:: _static/gallery/33.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/33_nonstationary_global_local.ipynb
+         :alt: Figure from the tutorial: When the dynamics change, adapt or refit?
+
+      `When the dynamics change, adapt or refit? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/33_nonstationary_global_local.ipynb>`__
+
+      After the coupling jumps, online updates and a sliding refit both return to the noise level within about 50 steps.
+
+Uncertainty and diagnostics
+---------------------------
+
+When to believe a forecast or a mode.
+
+.. container:: card-grid wide
+
+   .. container:: card
+
+      .. image:: _static/gallery/16.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/16_spectral_similarity_anomalies.ipynb
+         :alt: Figure from the tutorial: Detect that a system has changed
+
+      `Detect that a system has changed <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/16_spectral_similarity_anomalies.ipynb>`__
+
+      Comparing eigenvalues of 20-second windows detects springs that are 25% weaker after 4 seconds and ignores disturbances three times stronger than usual.
+
+   .. container:: card
+
+      .. image:: _static/gallery/21.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/21_uncertainty_quantification.ipynb
+         :alt: Figure from the tutorial: Error bars that hold
+
+      `Error bars that hold <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/21_uncertainty_quantification.ipynb>`__
+
+      A raw ensemble's 90% band contains 20% of the measured values; after calibration on two recordings it contains 90%.
+
+   .. container:: card
+
+      .. image:: _static/gallery/30.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/30_conformal_uncertainty.ipynb
+         :alt: Figure from the tutorial: How far off could this forecast be?
+
+      `How far off could this forecast be? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/30_conformal_uncertainty.ipynb>`__
+
+      Conformal intervals keep their promised coverage for quiet and loud nodes, and an adaptive version recovers after the noise triples.
+
+   .. container:: card
+
+      .. image:: _static/gallery/40.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/40_resdmd_pseudospectra.ipynb
+         :alt: Figure from the tutorial: Which modes can you trust?
+
+      `Which modes can you trust? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/40_resdmd_pseudospectra.ipynb>`__
+
+      Residual DMD keeps exactly the 24 true modes out of 84 fitted ones, and none of 84 modes fitted to noise.
+
+   .. container:: card
+
+      .. image:: _static/gallery/46.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/46_representation_explain.ipynb
+         :alt: Figure from the tutorial: Which links does a forecast rely on?
+
+      `Which links does a forecast rely on? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/46_representation_explain.ipynb>`__
+
+      Explanations of a trained model do not separate active from inactive links; a linear fit to the data does.
+
+   .. container:: card
+
+      .. image:: _static/gallery/48.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/48_identification_invariance.ipynb
+         :alt: Figure from the tutorial: Are my observables good enough?
+
+      `Are my observables good enough? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/48_identification_invariance.ipynb>`__
+
+      A set of observables can have no training error and still fail to forecast; leakage and a real forecast sort this out.
+
+   .. container:: card
+
+      .. image:: _static/gallery/53.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/53_latent_rank_selection.ipynb
+         :alt: Figure from the tutorial: How many dimensions do the data support?
+
+      `How many dimensions do the data support? <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/53_latent_rank_selection.ipynb>`__
+
+      Held-out forecast error finds the three hidden dimensions in thirty noisy channels.
+
+Domain examples
 ---------------
 
-Non-notebook entry points live under
-`examples/scripts/ <https://github.com/tjkessler/KoopmanGraph/tree/main/examples/scripts>`_
-(not collected by ``nbmake``). For native DDP / ``torchrun``::
+.. container:: card-grid wide
 
-   torchrun --standalone --nproc_per_node=2 \\
-     examples/scripts/ddp_fit_torchrun.py
+   .. container:: card
 
-For examples-only Ray Tune HPO (requires ``[ray]``; search space stays in
-the script)::
+      .. image:: _static/gallery/02.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/02_ieee118_bus.ipynb
+         :alt: Figure from the tutorial: Slow oscillations of a power grid
 
-   python examples/scripts/ray_tune_koopman_example.py --epochs 1 --num-samples 2
+      `Slow oscillations of a power grid <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/02_ieee118_bus.ipynb>`__
 
-For fit-callback tracking sketches (CSV / TensorBoard in-tree; optional
-W&B / MLflow DIY without library SDK pins), see
-``examples/tracking/wandb_mlflow_callback.py`` and :doc:`faq`.
+      From 30 seconds of ambient noise, the graph operator finds the five slowest swing frequencies to 1.2%; without the graph the error is 13%.
 
-See ``examples/scripts/README.md`` and :doc:`capabilities` (Distributed
-training; Experiment tracking).
+   .. container:: card
 
-Heterogeneous (multi-relational) graphs
----------------------------------------
+      .. image:: _static/gallery/03.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/03_traffic_network.ipynb
+         :alt: Figure from the tutorial: Forecast traffic on a highway network
 
-Factory ``koopman="hetero_graph"`` uses
-:class:`~koopman_graph.nn.heterogeneous.RelGraphEncoder` /
-:class:`~koopman_graph.nn.heterogeneous.RelGraphDecoder`. Optional typed
-:class:`~koopman_graph.nn.heterogeneous.HGTEncoder` /
-:class:`~koopman_graph.nn.heterogeneous.HGTDecoder` peers
-(``from koopman_graph.nn import HGTEncoder, HGTDecoder``) wrap PyG
-``HGTConv`` for custom encode/decode stacks; they are **not** required for
-hetero support and are not factory defaults. See
-`39_heterogeneous_relational_koopman.ipynb
-<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/39_heterogeneous_relational_koopman.ipynb>`_
-for a multiplex RelGraph ablation (parameter counts and hold-out MSE).
-For residual-aware spectral diagnostics on a fixed dictionary, see also
-`40_resdmd_pseudospectra.ipynb
-<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/40_resdmd_pseudospectra.ipynb>`_
-(finite ResDMD MVP; distinct from notebook 07's ``spectral_residuals``).
+      `Forecast traffic on a highway network <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/03_traffic_network.ipynb>`__
 
-Related pages
--------------
+      On an evening of Los Angeles traffic, a least-squares graph operator cuts the one-hour error of hold-last by 23%, as much as a simple rule does.
 
-* :doc:`capabilities` — feature and dataset inventory
-* :doc:`quickstart` — minimal train/predict script
-* :doc:`api` — API reference
-* :doc:`graphon` — graphon sampling, dense teaching estimation, and continuum-limit citations
-* :doc:`benchmarks` — identity-bound manifests (example 47)
-* :doc:`identification` — closed-form :math:`K` and rank grid
-  (examples 48 / 53)
-* :doc:`spectral_diagnostics` — Nyquist and non-normal toys (example 51)
-* :doc:`graph_dynamics` — predicted topology versus hold-last (example 50)
-* :doc:`matrix_free` — ``LinearOperatorProtocol`` wrappers
-* :doc:`criticality` — gap-closure monitor (example 54)
-* :doc:`time_conditioning` — :math:`(\mu, t, u)` records and irregular
-  :math:`\Delta t`
+   .. container:: card
+
+      .. image:: _static/gallery/44.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/44_graphvamp_md.ipynb
+         :alt: Figure from the tutorial: Finding the slow motion of a molecule
+
+      `Finding the slow motion of a molecule <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/44_graphvamp_md.ipynb>`__
+
+      From eight noisy features, a small graph network learns a coordinate that tells a molecule's two shapes apart. A linear fit does as well.
+
+   .. container:: card
+
+      .. image:: _static/gallery/55.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/55_reaction_network_oracles.ipynb
+         :alt: Figure from the tutorial: Reading reaction timescales
+
+      `Reading reaction timescales <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/55_reaction_network_oracles.ipynb>`__
+
+      A linear fit to 48 samples returns the exact timescales of a reaction chain; the notebook shows how noise and nonlinearity change that.
+
+   .. container:: card
+
+      .. image:: _static/gallery/56.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/56_reaction_network_koopman.ipynb
+         :alt: Figure from the tutorial: Forecasting an enzyme reaction
+
+      `Forecasting an enzyme reaction <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/56_reaction_network_koopman.ipynb>`__
+
+      Polynomial EDMD predicts new experiments two to five times more accurately than a trained network, and a projection makes forecasts conserve atoms.
+
+Scaling and tooling
+-------------------
+
+.. container:: card-grid wide
+
+   .. container:: card
+
+      .. image:: _static/gallery/23.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/23_hierarchical_multiresolution.ipynb
+         :alt: Figure from the tutorial: Forecast a field from half of its nodes
+
+      `Forecast a field from half of its nodes <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/23_hierarchical_multiresolution.ipynb>`__
+
+      Half of the nodes give a usable five-step forecast of a smooth field if they are spread evenly, and a useless one if they are chosen by value.
+
+   .. container:: card
+
+      .. image:: _static/gallery/29.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/29_large_graph_block_diagonal.ipynb
+         :alt: Figure from the tutorial: Training on thousands of nodes
+
+      `Training on thousands of nodes <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/29_large_graph_block_diagonal.ipynb>`__
+
+      Training on sampled pieces keeps the cost per epoch almost flat from 500 to 8000 nodes, with nearly the same accuracy.
+
+   .. container:: card
+
+      .. image:: _static/gallery/47.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/47_benchmark_manifest.ipynb
+         :alt: Figure from the tutorial: Make a benchmark result others can check
+
+      `Make a benchmark result others can check <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/47_benchmark_manifest.ipynb>`__
+
+      A manifest and a fingerprint reveal changed data, seeds, metrics, or horizons.
+
+.. gallery-end
+
+Command-line and script examples are in
+`examples/cli <https://github.com/tjkessler/KoopmanGraph/tree/main/examples/cli>`_ and
+`examples/scripts <https://github.com/tjkessler/KoopmanGraph/tree/main/examples/scripts>`_.

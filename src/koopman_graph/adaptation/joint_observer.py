@@ -1,42 +1,47 @@
-"""Joint latent-state and graph-factor observer (separable dictionary).
+"""Estimate latent states and the Koopman operator from the same data.
 
-Composes :class:`~koopman_graph.adaptation.KoopmanObserver` with either
-group-sparse :math:`K_{\\mathrm{self}}` / :math:`K_{\\mathrm{nbr}}`
-identification (graph operators) or
-:class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter` (dense
-per-node :math:`K`). This is **not** Koopman-GKFA: it does not run
-ADMM on :math:`A`, does not certify a three-term MSE bound, and does
-not claim the Structural Homomorphism Lemma unless
-``claim_homomorphism=True`` **and** the encoder is a separable
-node-wise dictionary (Peng, Shen & Zhu, arXiv:2606.17797,
-``Peng2026KoopmanGKFA``). Default GNN encoders mix neighbors and are
-not separable.
+When readings are noisy or incomplete and the operator is also uncertain, estimating one
+with the other fixed gives a biased result.
+:class:`~koopman_graph.adaptation.JointStateTopologyObserver` alternates between
+smoothing the states with the current operator and fitting the operator to the smoothed
+states.
 
 References
 ----------
-Peng, C., Shen, X. & Zhu, Y. (2026). Koopman lifting with certified
-error bounds for joint inference in nonlinear networks. *arXiv*
-2606.17797. (``Peng2026KoopmanGKFA``). Provisional preprint. Cited
-for the separable-dictionary homomorphism precondition only.
+Peng, C., Shen, X. & Zhu, Y. (2026). Koopman lifting with certified error bounds for
+joint inference in nonlinear networks. *arXiv* 2606.17797. (``Peng2026KoopmanGKFA``;
+preprint). Source of the condition that the encoder must treat nodes separately before
+zero blocks of the operator can be read as missing edges. The estimator here is a
+different one and has no error bound.
 """
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor
 
-from koopman_graph.adaptation.kalman import FilterResult
+from koopman_graph import _linalg
+from koopman_graph.adaptation.kalman import FilterResult, SmootherMoments
 from koopman_graph.adaptation.observer import KoopmanObserver, ObservationModel
 from koopman_graph.adaptation.rls import AdaptationStepResult, RecursiveKoopmanAdapter
 from koopman_graph.data import GraphSnapshotSequence, resolve_pair_delta_t
-from koopman_graph.graph_utils import snapshot_edge_weight
+from koopman_graph.graph_utils import (
+    dense_random_walk_normalized_adjacency,
+    dense_symmetric_normalized_adjacency,
+    snapshot_edge_weight,
+)
 from koopman_graph.identification.sparse_factors import (
+    DEFAULT_GROUP_LASSO_MAX_ITER,
+    DEFAULT_STLSQ_MAX_ITER,
     SparseFactorGroup,
     SparseFactorMethod,
     SparseFactorReport,
-    identify_sparse_graph_factors,
+    _group_masks,
+    _ista_group_lasso,
+    _stlsq_factors,
 )
 from koopman_graph.nn.separable import is_separable_dictionary
 from koopman_graph.operators import (
@@ -44,6 +49,7 @@ from koopman_graph.operators import (
     GraphKoopmanOperator,
     KoopmanOperator,
 )
+from koopman_graph.operators.graph import _has_node_groups
 from koopman_graph.protocols import ModeShapeModel
 
 __all__ = [
@@ -51,21 +57,21 @@ __all__ = [
     "JointStateTopologyObserver",
 ]
 
+_EM_RTOL = 1e-4
+
 
 @dataclass(frozen=True)
 class JointObserverResult:
-    """One window of joint filtering and operator write-back.
+    """Filtered states and the operator fit of one window.
 
     Attributes
     ----------
     filter : FilterResult
-        Kalman filtered latents ``(T, N, d)``.
+        Filtered latent states with shape ``(T, N, d)`` under the updated operator.
     sparse_factors : SparseFactorReport or None
-        Graph-factor identification when the live operator is
-        :class:`~koopman_graph.operators.GraphKoopmanOperator`.
+        Fitted matrices when the model has a graph operator, otherwise ``None``.
     rls_steps : tuple of AdaptationStepResult
-        Per-interval RLS updates on dense per-node :math:`K` (empty on
-        the graph path).
+        One result per step when the model has a per-node operator, otherwise empty.
     """
 
     filter: FilterResult
@@ -78,20 +84,20 @@ def _require_separable_graph_operator(
     *,
     claim_homomorphism: bool,
 ) -> None:
-    """Refuse theorem-tagged use without a separable graph lift.
+    """Check that the operator can be read as a statement about edges.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model exposing ``encoder`` and ``koopman``.
+        Model with ``encoder`` and ``koopman``.
     claim_homomorphism : bool
-        When ``True``, require a separable encoder and a one-tap graph
-        operator.
+        ``False`` skips the check.
 
     Raises
     ------
     ValueError
-        If the homomorphism flag is set without the precondition.
+        If ``claim_homomorphism`` is ``True`` and the encoder mixes nodes or the
+        operator has no neighbor coupling.
     """
     if not claim_homomorphism:
         return
@@ -118,19 +124,19 @@ def _write_graph_factors(
     k_self: Tensor,
     k_nbr: Tensor,
 ) -> None:
-    """Copy identified dense factors onto the live graph operator.
+    """Write fitted matrices into a graph operator.
 
     Parameters
     ----------
     koopman : GraphKoopmanOperator
-        Dense one-tap graph operator.
+        Dense graph operator with one hop. Changed in place.
     k_self, k_nbr : Tensor
-        Factors with shape ``(d, d)``.
+        Matrices with shape ``(d, d)``.
 
     Raises
     ------
     ValueError
-        If the operator is not densely parameterized.
+        If the operator is not dense.
     """
     if koopman.parameterization != "dense":
         msg = (
@@ -145,37 +151,112 @@ def _write_graph_factors(
         target_nbr.copy_(k_nbr.to(device=target_nbr.device, dtype=target_nbr.dtype))
 
 
+def _pseudo_rows(moment: Tensor) -> Tensor:
+    """Turn a second-moment matrix into regression rows.
+
+    Parameters
+    ----------
+    moment : Tensor
+        Symmetric positive semidefinite matrix ``M`` with shape ``(q, q)``.
+
+    Returns
+    -------
+    Tensor
+        Matrix ``R`` with shape ``(q, q)`` and ``Rᵀ R = M``. Least squares on its rows
+        is the same as least squares with the moments ``M``.
+    """
+    values, vectors = _linalg.eigh(0.5 * (moment + moment.T))
+    return values.clamp_min(0.0).sqrt().unsqueeze(1) * vectors.T
+
+
+def _converged(previous: Tensor, current: Tensor) -> bool:
+    """Return whether an iteration left an operator nearly unchanged.
+
+    Parameters
+    ----------
+    previous, current : Tensor
+        Operator matrices before and after the iteration.
+
+    Returns
+    -------
+    bool
+        ``True`` when the change is below ``_EM_RTOL`` times the norm.
+    """
+    change = torch.linalg.norm(current.detach() - previous)
+    return bool(change <= _EM_RTOL * torch.linalg.norm(previous))
+
+
+def _node_controls(sequence: GraphSnapshotSequence, t: int, width: int) -> Tensor:
+    """Return the control input of one step with one row per node.
+
+    Parameters
+    ----------
+    sequence : GraphSnapshotSequence
+        Sequence that may have controls.
+    t : int
+        Index of the snapshot before the step.
+    width : int
+        Number of control inputs of the operator.
+
+    Returns
+    -------
+    Tensor
+        Controls with shape ``(N, width)`` in ``float64``. ``width`` may be 0.
+    """
+    n_nodes = sequence.num_nodes
+    if width == 0:
+        return torch.zeros(n_nodes, 0, dtype=torch.float64)
+    control = sequence.control_at(t).detach().cpu().to(dtype=torch.float64)
+    if control.ndim == 1:
+        control = control.unsqueeze(0).expand(n_nodes, -1)
+    return control
+
+
 class JointStateTopologyObserver:
-    """Kalman observer plus group-sparse graph factors or dense RLS.
+    """Estimate latent states and update the operator on a window of data.
 
-    Graph path
-        :meth:`KoopmanObserver.filter` then
-        :func:`~koopman_graph.identification.identify_sparse_graph_factors`
-        on consecutive filtered latents, writing :math:`K_{\\mathrm{self}}`
-        / :math:`K_{\\mathrm{nbr}}`. Does **not** infer a new edge set.
+    Each call runs expectation-maximization: smooth the states with the current
+    operator, fit the operator to the smoothed moments, and repeat. Fitting to moments
+    instead of point estimates avoids a pull toward the operator that produced the
+    estimates.
 
-    Dense per-node path
-        Filter then :class:`RecursiveKoopmanAdapter` on latent pairs.
-        Homomorphism claims are refused (no graph :math:`A`).
+    With a graph operator, the self and neighbor matrices are fitted as in
+    :func:`~koopman_graph.identification.identify_sparse_graph_factors`, on the graph
+    after each step. The edges themselves are not estimated. A control matrix stays
+    fixed, and its contribution is subtracted first.
+
+    With a per-node operator, the fit uses
+    :class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter`, so information carries
+    over from call to call. A control matrix is estimated together with ``K``.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Fitted or seeded model with encode / decode / Koopman step.
+        Fitted model whose operator is updated in place.
     claim_homomorphism : bool, optional
-        Theorem tag. Default ``False``. When ``True``, raise unless the
-        encoder is separable **and** the operator is a one-tap graph
-        Koopman operator.
+        Require that zero entries of the coupling can be read as missing influence
+        between nodes. This holds only for an encoder that treats each node separately
+        and a graph operator with one hop; anything else raises an error. Default is
+        ``False``.
     process_noise, observation_noise, observation_model
-        Forwarded to :class:`KoopmanObserver`.
+        Noise levels and measurement model, as for
+        :class:`~koopman_graph.adaptation.KoopmanObserver`.
     sparse_group, sparse_method, sparse_threshold
-        Forwarded to :func:`identify_sparse_graph_factors` on the graph
-        path. ``sparse_threshold`` is dimensionless.
+        Grouping, method, and threshold for graph operators, as for
+        :func:`~koopman_graph.identification.identify_sparse_graph_factors`.
     rls_forgetting_factor, rls_regularization
-        Forwarded to :class:`RecursiveKoopmanAdapter` on the dense path.
-        ``rls_forgetting_factor`` is dimensionless in ``(0, 1]``.
-        ``rls_regularization`` is the initial covariance scale on the
-        regressor covariance (same units as RLS ``P``).
+        Forgetting factor in ``(0, 1]`` and initial covariance for per-node operators,
+        as for :class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter`.
+    em_iterations : int
+        Largest number of iterations per call. Iteration stops early once the operator
+        changes by less than ``1e-4`` of its norm.
+
+    Notes
+    -----
+    The noise levels are inputs, not estimates, and wrong values bias the operator. The
+    estimate also needs an observation model that is close to linear. The iteration
+    converges to a local optimum, so a poor starting operator may need more iterations
+    or calls.
     """
 
     def __init__(
@@ -191,45 +272,53 @@ class JointStateTopologyObserver:
         sparse_threshold: float = 0.0,
         rls_forgetting_factor: float = 0.99,
         rls_regularization: float = 1e3,
+        em_iterations: int = 20,
     ) -> None:
-        """Initialize observer, optional RLS adapter, and theorem flag.
+        """Set up the state estimator and the operator fit.
 
         Parameters
         ----------
         model : ModeShapeModel
-            Encode / decode / Koopman façade.
+            Fitted model whose operator is updated in place.
         claim_homomorphism : bool, optional
-            Require separable graph lift. Default ``False``.
+            Require an encoder that treats nodes separately and a graph operator.
+            Default is ``False``.
         process_noise : float, optional
-            Observer process-noise scale. Default ``1e-3``.
+            Variance of the process noise per step. Default is ``1e-3``.
         observation_noise : float, optional
-            Observer observation-noise scale. Default ``1e-2``.
+            Variance of the measurement noise. Default is ``1e-2``.
         observation_model : {"latent_encode", "decoder_jacobian"}, optional
-            Observer measurement linearization. Default ``"latent_encode"``.
+            How readings enter the filter. Default is ``"latent_encode"``.
         sparse_group : {"none", "self_nbr", "orbit"}, optional
-            Factor grouping. Default ``"self_nbr"``.
+            Which entries of the graph matrices are kept or removed together. Default is
+            ``"self_nbr"``.
         sparse_method : {"stlsq", "group_lasso"}, optional
-            Sparse identification method. Default ``"group_lasso"``.
+            Method for finding sparse graph matrices. Default is ``"group_lasso"``.
         sparse_threshold : float, optional
-            Dimensionless cutoff / group-lasso ``λ``. Default ``0.0``.
+            Smallest norm of a group to keep. Default is ``0.0``, which keeps all.
         rls_forgetting_factor : float, optional
-            Dense-path RLS ``λ``. Default ``0.99``.
+            Forgetting factor for per-node operators. Default is ``0.99``.
         rls_regularization : float, optional
-            Dense-path initial ``P`` scale. Default ``1e3``.
+            Initial covariance for per-node operators. Default is ``1e3``.
+        em_iterations : int, optional
+            Largest number of iterations per call. Default is ``20``.
 
         Raises
         ------
         ValueError
-            If ``claim_homomorphism=True`` without a separable graph
-            operator, or the graph operator is not a one-tap dense
-            symmetric / random-walk factorization.
+            If ``claim_homomorphism=True`` and its condition does not hold, or a graph
+            operator is not dense, has more than one hop or node groups, uses
+            ``adjacency="dual_random_walk"``, or is ``koopman="hodge"``.
         TypeError
-            If the Koopman module is unsupported.
+            If the operator is of another kind.
         """
         _require_separable_graph_operator(
             model,
             claim_homomorphism=claim_homomorphism,
         )
+        if em_iterations < 1:
+            msg = f"em_iterations must be >= 1, got {em_iterations}"
+            raise ValueError(msg)
         koopman = model.koopman
         if isinstance(koopman, GraphKoopmanOperator):
             if int(koopman.filter_degree) != 1:
@@ -238,11 +327,20 @@ class JointStateTopologyObserver:
                     f"filter_degree=1, got {koopman.filter_degree}"
                 )
                 raise ValueError(msg)
-            if koopman.adjacency == "dual_random_walk":
+            if type(koopman) is not GraphKoopmanOperator:
                 msg = (
                     "JointStateTopologyObserver does not support "
-                    "adjacency='dual_random_walk'"
+                    f"{type(koopman).__name__}"
                 )
+                raise ValueError(msg)
+            if koopman.adjacency not in ("symmetric", "random_walk"):
+                msg = (
+                    "JointStateTopologyObserver does not support "
+                    f"adjacency={koopman.adjacency!r}"
+                )
+                raise ValueError(msg)
+            if _has_node_groups(koopman):
+                msg = "JointStateTopologyObserver does not support node groups"
                 raise ValueError(msg)
             if koopman.parameterization != "dense":
                 msg = (
@@ -258,6 +356,7 @@ class JointStateTopologyObserver:
                 mode="continuous",
                 forgetting_factor=rls_forgetting_factor,
                 regularization=rls_regularization,
+                delta_t=float(model.time_step),
             )
             self._rls_mode = "continuous"
         elif isinstance(koopman, KoopmanOperator):
@@ -281,6 +380,7 @@ class JointStateTopologyObserver:
         self.sparse_group: SparseFactorGroup = sparse_group
         self.sparse_method: SparseFactorMethod = sparse_method
         self.sparse_threshold = float(sparse_threshold)
+        self.em_iterations = int(em_iterations)
         self.observer = KoopmanObserver(
             model,
             process_noise=process_noise,
@@ -289,68 +389,231 @@ class JointStateTopologyObserver:
         )
 
     def filter_and_adapt(self, sequence: GraphSnapshotSequence) -> JointObserverResult:
-        """Filter latents, then update graph factors or dense :math:`K`.
+        """Update the operator on a window of data and estimate the states.
 
         Parameters
         ----------
         sequence : GraphSnapshotSequence
-            Homogeneous trajectory with ``T >= 2``.
+            Snapshots on graphs with one node type, at least two. Masked readings are
+            allowed. Models with control inputs need ``control_inputs``.
 
         Returns
         -------
         JointObserverResult
-            Filtered latents and the operator write-back payload.
+            Filtered states and the operator fit. The model already has the new
+            operator.
 
         Raises
         ------
         ValueError
-            If ``T < 2``.
+            If there are fewer than two snapshots or controls are missing.
         """
         if len(sequence) < 2:
             msg = f"filter_and_adapt requires T >= 2 snapshots, got T={len(sequence)}"
             raise ValueError(msg)
-        filtered = self.observer.filter(sequence)
+        if self.model.control_dim > 0 and sequence.control_inputs is None:
+            msg = "a controlled operator needs a sequence with control_inputs"
+            raise ValueError(msg)
+        _, graphs = self.observer._prepare(sequence)
         koopman = self.model.koopman
+        report: SparseFactorReport | None = None
+        steps: tuple[AdaptationStepResult, ...] = ()
         if isinstance(koopman, GraphKoopmanOperator):
-            last = sequence[-1]
-            report = identify_sparse_graph_factors(
-                filtered.latents,
-                last.edge_index,
-                group=self.sparse_group,
-                method=self.sparse_method,
-                threshold=self.sparse_threshold,
-                edge_weight=snapshot_edge_weight(last),
-                adjacency=(
-                    "random_walk" if koopman.adjacency == "random_walk" else "symmetric"
-                ),
-            )
-            _write_graph_factors(koopman, report.K_self, report.K_nbr)
-            return JointObserverResult(
-                filter=filtered,
-                sparse_factors=report,
-                rls_steps=(),
-            )
-        assert self._rls is not None
-        steps: list[AdaptationStepResult] = []
-        latents = filtered.latents
-        for timestep in range(int(latents.shape[0]) - 1):
-            if self._rls_mode == "continuous":
-                steps.append(
-                    self._rls.update(
-                        latents[timestep],
-                        latents[timestep + 1],
-                        delta_t=resolve_pair_delta_t(
-                            sequence,
-                            timestep,
-                            default_time_step=float(self.model.time_step),
-                        ),
-                    )
+            for _ in range(self.em_iterations):
+                previous = torch.cat([koopman.K_self, koopman.K_nbr]).detach().clone()
+                moments = self.observer.smooth_moments(sequence)
+                report = self._fit_graph_factors(koopman, graphs, moments)
+                _write_graph_factors(koopman, report.K_self, report.K_nbr)
+                if _converged(previous, torch.cat([koopman.K_self, koopman.K_nbr])):
+                    break
+        else:
+            assert self._rls is not None
+            start = self._rls
+            for _ in range(self.em_iterations):
+                previous = koopman.matrix.detach().clone()
+                moments = self.observer.smooth_moments(sequence)
+                # Every iteration uses this window once, from the same prior.
+                self._rls = copy.deepcopy(start)
+                steps = self._update_dense(self._rls, graphs, moments)
+                self._rls.apply_to(koopman)
+                if _converged(previous, koopman.matrix):
+                    break
+        return JointObserverResult(
+            filter=self.observer.filter(sequence),
+            sparse_factors=report,
+            rls_steps=steps,
+        )
+
+    def _fit_graph_factors(
+        self,
+        koopman: GraphKoopmanOperator,
+        sequence: GraphSnapshotSequence,
+        moments: SmootherMoments,
+    ) -> SparseFactorReport:
+        """Fit the graph matrices to the smoothed moments.
+
+        Parameters
+        ----------
+        koopman : GraphKoopmanOperator
+            Operator that sets the adjacency normalization and the control matrix.
+        sequence : GraphSnapshotSequence
+            Snapshots that supply graphs and controls.
+        moments : SmootherMoments
+            Smoothed moments of the latent states.
+
+        Returns
+        -------
+        SparseFactorReport
+            Fitted matrices in the data type of the latent states.
+        """
+        latents = moments.latents.cpu().to(dtype=torch.float64)
+        covs = moments.covariances.cpu().to(dtype=torch.float64)
+        cross = moments.cross_covariances.cpu().to(dtype=torch.float64)
+        t_steps, n_nodes, d = latents.shape
+        blocks = (n_nodes, d, n_nodes, d)
+        identity = torch.eye(n_nodes, dtype=torch.float64)
+        # The control matrix is fixed, so its contribution to the target is the
+        # operator step from the zero state.
+        offsets = self.observer._control_biases(
+            sequence,
+            state_dim=n_nodes * d,
+            device=moments.latents.device,
+            dtype=moments.latents.dtype,
+        )
+        total = torch.zeros(3 * d, 3 * d, dtype=torch.float64)
+        for t in range(t_steps - 1):
+            # Use the graph after the step, as in training and forecasts.
+            snap = sequence[t + 1]
+            edge_index = snap.edge_index.detach().cpu()
+            weight = snapshot_edge_weight(snap)
+            weight = None if weight is None else weight.detach().cpu()
+            if koopman.adjacency == "random_walk":
+                shift = dense_random_walk_normalized_adjacency(
+                    edge_index,
+                    n_nodes,
+                    edge_weight=weight,
+                    dtype=torch.float64,
+                    direction="forward",
                 )
             else:
-                steps.append(self._rls.update(latents[timestep], latents[timestep + 1]))
-        self._rls.apply_to(koopman)
-        return JointObserverResult(
-            filter=filtered,
-            sparse_factors=None,
-            rls_steps=tuple(steps),
+                shift = dense_symmetric_normalized_adjacency(
+                    edge_index,
+                    n_nodes,
+                    edge_weight=weight,
+                    dtype=torch.float64,
+                )
+            offset = offsets[t].cpu().to(dtype=torch.float64).reshape(n_nodes, d)
+            source = latents[t]
+            target = latents[t + 1] - offset
+            rows = torch.cat([source, shift @ source, target], dim=1)
+            total += rows.T @ rows
+            # Covariance terms: sum_ij W_ij Cov(z_i, z_j) for each pair.
+            now, after = covs[t].reshape(blocks), covs[t + 1].reshape(blocks)
+            lag = cross[t].reshape(blocks)
+            terms = {
+                (0, 0): torch.einsum("ij,iajb->ab", identity, now),
+                (0, 1): torch.einsum("ij,iajb->ab", shift, now),
+                (1, 1): torch.einsum("ij,iajb->ab", shift.T @ shift, now),
+                (2, 0): torch.einsum("ij,iajb->ab", identity, lag),
+                (2, 1): torch.einsum("ij,iajb->ab", shift, lag),
+                (2, 2): torch.einsum("ij,iajb->ab", identity, after),
+            }
+            for (row, col), value in terms.items():
+                total[row * d : (row + 1) * d, col * d : (col + 1) * d] += value
+                if row != col:
+                    total[col * d : (col + 1) * d, row * d : (row + 1) * d] += value.T
+
+        pseudo = _pseudo_rows(total)
+        design, response = pseudo[:, : 2 * d], pseudo[:, 2 * d :]
+        masks = _group_masks(self.sparse_group, d, device=design.device)
+        if self.sparse_method == "stlsq":
+            stacked = _stlsq_factors(
+                design,
+                response,
+                masks,
+                threshold=self.sparse_threshold,
+                max_iter=DEFAULT_STLSQ_MAX_ITER,
+            )
+        else:
+            stacked = _ista_group_lasso(
+                design,
+                response,
+                masks,
+                threshold=self.sparse_threshold,
+                max_iter=DEFAULT_GROUP_LASSO_MAX_ITER,
+            )
+        n_samples = (t_steps - 1) * n_nodes
+        residual = (design @ stacked - response).square().sum() / (n_samples * d)
+        stacked = stacked.to(device=moments.latents.device, dtype=moments.latents.dtype)
+        k_self = stacked[:d].T.contiguous()
+        k_nbr = stacked[d:].T.contiguous()
+        return SparseFactorReport(
+            K_self=k_self,
+            K_nbr=k_nbr,
+            active_mask_self=k_self.abs() > 0,
+            active_mask_nbr=k_nbr.abs() > 0,
+            residual=float(residual.item()),
+            nnz=int((stacked != 0).sum().item()),
+            n_samples=n_samples,
+            method=self.sparse_method,
+            group=self.sparse_group,
+            threshold=self.sparse_threshold,
         )
+
+    def _update_dense(
+        self,
+        adapter: RecursiveKoopmanAdapter,
+        sequence: GraphSnapshotSequence,
+        moments: SmootherMoments,
+    ) -> tuple[AdaptationStepResult, ...]:
+        """Update the per-node operator with the smoothed moments.
+
+        Parameters
+        ----------
+        adapter : RecursiveKoopmanAdapter
+            Adapter to update, in place.
+        sequence : GraphSnapshotSequence
+            Snapshots that supply controls and time steps.
+        moments : SmootherMoments
+            Smoothed moments of the latent states.
+
+        Returns
+        -------
+        tuple of AdaptationStepResult
+            One result per step.
+        """
+        latents = moments.latents.cpu().to(dtype=torch.float64)
+        covs = moments.covariances.cpu().to(dtype=torch.float64)
+        cross = moments.cross_covariances.cpu().to(dtype=torch.float64)
+        t_steps, n_nodes, d = latents.shape
+        blocks = (n_nodes, d, n_nodes, d)
+        width = d + adapter.control_dim
+        results: list[AdaptationStepResult] = []
+        for t in range(t_steps - 1):
+            controls = _node_controls(sequence, t, adapter.control_dim)
+            rows = torch.cat([latents[t], controls, latents[t + 1]], dim=1)
+            total = rows.T @ rows
+            now = torch.einsum("iaib->ab", covs[t].reshape(blocks))
+            after = torch.einsum("iaib->ab", covs[t + 1].reshape(blocks))
+            lag = torch.einsum("iaib->ab", cross[t].reshape(blocks))
+            total[:d, :d] += now
+            total[width:, width:] += after
+            total[width:, :d] += lag
+            total[:d, width:] += lag.T
+            pseudo = _pseudo_rows(total)
+            delta_t = None
+            if self._rls_mode == "continuous":
+                delta_t = resolve_pair_delta_t(
+                    sequence,
+                    t,
+                    default_time_step=float(self.model.time_step),
+                )
+            results.append(
+                adapter.update(
+                    pseudo[:, :d],
+                    pseudo[:, width:],
+                    control=pseudo[:, d:width] if adapter.control_dim > 0 else None,
+                    delta_t=delta_t,
+                )
+            )
+        return tuple(results)

@@ -238,7 +238,7 @@ def test_factory_stochastic_attachment_and_continuous_hetero_guards() -> None:
                 koopman_auxiliary_hidden_dims=(4,),
             )
         )
-    with pytest.raises(ValueError, match="num_relations can be resolved"):
+    with pytest.raises(ValueError, match="set the number of relations"):
         build_koopman(
             **_build_kwargs(koopman="hetero_graph", dynamics_mode="continuous")
         )

@@ -1,11 +1,8 @@
-"""Hankel-DMD baseline on delay-embedded flattened snapshots.
+"""Dynamic mode decomposition on stacked past snapshots (Hankel DMD).
 
-Arbabi and Mezić (2017) apply DMD to consecutive columns of a Hankel
-matrix of observables. This teaching baseline delay-embeds flattened
-graph states (topology-blind) and fits the package row-convention map
-``delay_{t+1} = delay_t @ K.T``. It is **not**
-:class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder` (Takens-style
-channel stacking around a GNN).
+Arbabi and Mezić (2017) apply DMD to a Hankel matrix of observables. Here each row
+stacks ``n_delays`` flattened snapshots, and the map ``delay_next = delay @ K.T`` is
+fitted by least squares.
 
 References
 ----------
@@ -28,6 +25,7 @@ from koopman_graph.baselines.base import (
     ClassicalBaseline,
     RankSpec,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_row_operator,
     flatten_snapshots,
@@ -45,7 +43,7 @@ __all__ = [
 
 
 def delay_embed_rows(states: Tensor, n_delays: int) -> Tensor:
-    """Stack consecutive flattened states into delay rows (oldest → newest).
+    """Stack consecutive snapshots into delay rows, oldest first.
 
     Parameters
     ----------
@@ -90,11 +88,10 @@ def assemble_delay_state(
     in_channels: int,
     state_dim: int,
 ) -> Tensor:
-    """Build one delay vector from an initial snapshot and optional history.
+    """Stack an initial snapshot and its history into one delay vector.
 
-    Older delay slots are **zero-padded** when ``history`` is missing or
-    shorter than ``n_delays - 1``. Extra history snapshots are truncated
-    to the newest ``n_delays - 1`` frames (oldest → newest).
+    Missing older slots are filled with zeros. Only the newest ``n_delays - 1``
+    snapshots of a longer history are used.
 
     Parameters
     ----------
@@ -147,12 +144,12 @@ def assemble_delay_state(
 
 
 class HankelDMDBaseline(ClassicalBaseline):
-    """Hankel-DMD on delay-embedded flattened graph states (teaching).
+    """DMD on stacked past snapshots, for systems that are only partly observed.
 
-    Distinct from :class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder`.
-    ``predict`` advances the delay vector with ``K`` and emits the newest
-    physical block as ``Data.x``. Without ``history``, older delays are
-    zero-padded (teaching-thin).
+    One snapshot of a few sensors rarely determines the next. A window of ``n_delays``
+    snapshots often does. Pass the preceding snapshots to :meth:`predict` as
+    ``history``; without them the older slots are zero and the first forecasts are poor.
+    To combine delays with a graph operator, use ``GraphDMDBaseline(delays=...)``.
 
     Parameters
     ----------
@@ -226,6 +223,7 @@ class HankelDMDBaseline(ClassicalBaseline):
             If topology is dynamic, ``T < n_delays + 1``, or rank is invalid.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         min_steps = self.n_delays + 1
         if resolved.num_timesteps < min_steps:
@@ -252,11 +250,10 @@ class HankelDMDBaseline(ClassicalBaseline):
         *,
         history: Sequence[Data] | None = None,
     ) -> list[Data]:
-        """Advance delay coordinates and emit newest physical snapshots.
+        """Forecast ``steps`` snapshots from the newest one and its history.
 
-        Optional ``history`` supplies older delay slots (oldest → newest).
-        Without it, older slots are zeros. Uncontrolled Data-only call site
-        remains ``predict(data, steps)``.
+        ``history`` holds the preceding snapshots, oldest first. Without it, older slots
+        are zero.
 
         Parameters
         ----------

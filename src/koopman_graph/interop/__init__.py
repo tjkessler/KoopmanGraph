@@ -1,20 +1,10 @@
-"""Optional interop helpers for external MSM / MD toolchains.
+"""Exchange data with deeptime and TopologicX.
 
-Capability layout
------------------
-``deeptime``
-    Lazy ``[msm]`` boundary for deeptime trajectory-feature conversion
-    (:func:`~koopman_graph.interop.trajectory_features_to_deeptime`,
-    :func:`~koopman_graph.interop.trajectory_features_from_deeptime`).
-    Importing this package does **not** import deeptime; call
-    :func:`~koopman_graph.interop.require_deeptime` at use sites.
-
-These modules are power-user surfaces (not root ``__all__``). They are
-diagnostic / teaching bridges — not a PyEMMA replacement.
-
-**Layer rule:** other ``koopman_graph`` modules must not import ``interop``
-(keep the dependency graph acyclic). Callers are notebooks, tests, and
-application code.
+The other library is imported when a function needs it, so importing this package works
+without it. Trajectory conversion needs the ``msm`` extra
+(:func:`~koopman_graph.interop.trajectory_features_to_deeptime`,
+:func:`~koopman_graph.interop.trajectory_features_from_deeptime`).
+:func:`~koopman_graph.interop.incidence_tensors_from_arrays` needs no extra.
 """
 
 from koopman_graph.interop.deeptime import (

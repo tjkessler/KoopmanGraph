@@ -1,4 +1,4 @@
-"""Dynamic Mode Decomposition with control on flattened node states."""
+"""Dynamic mode decomposition with control inputs."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from koopman_graph.baselines.base import (
     ClassicalBaseline,
     RankSpec,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_controlled_row_operator,
     flatten_snapshots,
@@ -28,24 +29,14 @@ from koopman_graph.spectrum_types import KoopmanSpectrum, compute_spectrum
 
 
 class DMDcBaseline(ClassicalBaseline):
-    """Dynamic Mode Decomposition with control on flattened node states.
+    """Dynamic mode decomposition with known control inputs.
 
-    ``DMDcBaseline`` uses the same flattened-state DMD idea as
-    :class:`~koopman_graph.baselines.DMDBaseline`, adding exogenous inputs and
-    fitting ``x_{t+1} = x_t @ K.T + u_t @ B`` by least squares. **Global
-    controls only:** sequence ``control_inputs`` must have shape
-    ``(T, control_dim)`` and each ``predict`` control must have shape
-    ``(control_dim,)``. Per-node ``(T, N, control_dim)`` layouts are
-    **rejected** at ``fit`` (they would silently encode different physics than
-    neural / adaptation per-node row matching). It shares
-    :class:`~koopman_graph.baselines.ClassicalBaseline` scaffolding rather than
-    subclassing :class:`~koopman_graph.baselines.DMDBaseline` (``predict``
-    requires future controls).
+    Fits ``x_next = x @ K.T + u @ B`` by least squares on the flattened state. Use it
+    when a measured input, such as a set point or a load, drives the system. Controls
+    are global: the sequence needs ``control_inputs`` of shape ``(T, control_dim)``, and
+    per-node controls of shape ``(T, N, control_dim)`` raise an error.
 
-    Satisfies loose :class:`~koopman_graph.protocols.ForecastModel` only.
-    **Not** an :class:`~koopman_graph.protocols.UncontrolledForecastModel` peer:
-    ``predict`` requires a ``controls`` sequence (one input per rollout step).
-    Initial graph input is PyG ``Data`` only (not raw feature tensors).
+    :meth:`predict` needs one control vector per forecast step.
 
     Parameters
     ----------
@@ -129,7 +120,7 @@ class DMDcBaseline(ClassicalBaseline):
         self,
         sequence: GraphSnapshotSequence | Sequence[Data],
     ) -> DMDcBaseline:
-        """Fit controlled DMD operators from consecutive graph snapshots.
+        """Fit the state and input matrices to consecutive snapshots.
 
         Parameters
         ----------
@@ -139,11 +130,7 @@ class DMDcBaseline(ClassicalBaseline):
         Returns
         -------
         DMDcBaseline
-            The fitted baseline (``self``) for sklearn-style chaining. Unlike
-            :meth:`~koopman_graph.model.GraphKoopmanModel.fit`, which returns
-            :class:`~koopman_graph.training.FitHistory`, classical baselines
-            return ``self``; see the ``ForecastModel`` call-site matrix in
-            :doc:`architecture`.
+            The fitted baseline itself, so calls can be chained.
 
         Raises
         ------
@@ -153,6 +140,7 @@ class DMDcBaseline(ClassicalBaseline):
             rank is invalid.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved, uses_controls=True)
         require_static_topology(resolved)
         if resolved.num_timesteps < 2:
             msg = "DMDcBaseline.fit requires at least two snapshots"
@@ -186,13 +174,10 @@ class DMDcBaseline(ClassicalBaseline):
         steps: int,
         controls: Sequence[Tensor],
     ) -> list[Data]:
-        """Autoregressively predict with required future controls (Data-only).
+        """Forecast from an initial snapshot and the future controls.
 
-        Unlike :class:`~koopman_graph.baselines.DMDBaseline` /
-        :class:`~koopman_graph.baselines.EDMDBaseline`, ``controls`` is
-        required (no default). Do not treat DMDc as drop-in interchangeable
-        with uncontrolled :class:`~koopman_graph.protocols.ForecastModel`
-        peers; see :func:`~koopman_graph.protocols.accepts_uncontrolled_data_predict`.
+        ``controls`` is required, unlike in
+        :class:`~koopman_graph.baselines.DMDBaseline`.
 
         Parameters
         ----------
@@ -210,6 +195,11 @@ class DMDcBaseline(ClassicalBaseline):
         list of Data
             Predicted graph snapshots with the same node/feature shape as the
             fitted training data.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1, or ``controls`` does not have ``steps`` entries.
         """
         operator = self._require_operator()
         control_matrix = self._require_control_matrix()

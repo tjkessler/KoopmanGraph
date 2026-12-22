@@ -1,15 +1,14 @@
-"""Recursive least-squares online adaptation for Koopman operators.
-
-Part of :mod:`koopman_graph.adaptation` (peer to the Kalman observer).
-"""
+"""Update a Koopman operator with every new observation (recursive least squares)."""
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.graph_utils import KoopmanPropagator
 from koopman_graph.operators import (
     ContinuousKoopmanOperator,
@@ -20,100 +19,86 @@ from koopman_graph.operators import (
     van_loan_generator_from_discrete,
 )
 from koopman_graph.protocols import DynamicsMode
+from koopman_graph.spectrum_types import DefectiveSpectrumError
 
-#: Alias of :data:`~koopman_graph.protocols.DynamicsMode` for the RLS API.
+#: Discrete step matrix or continuous generator.
 AdaptationMode = DynamicsMode
+
+#: Largest relative error of exp(log K) when an estimate is moved to another
+#: time step. A larger error means that K has no usable principal logarithm.
+_TRANSPORT_RTOL = 1e-3
 
 
 @dataclass(frozen=True)
 class AdaptationStepResult:
-    """Diagnostics returned by one online adaptation step.
-
-    Public result types in this package are frozen dataclasses with attribute
-    access (not mapping/dict styles).
+    """How much one update changed the operator.
 
     Attributes
     ----------
     operator_change_norm : Tensor
-        Frobenius norm of the change in the assembled operator matrix.
+        Frobenius norm of the change in the operator matrix.
     """
 
     operator_change_norm: Tensor
 
 
 class RecursiveKoopmanAdapter:
-    """Recursive least squares (RLS) adapter for Koopman operator matrices.
+    """Update a per-node Koopman operator from a stream of latent states.
 
-    Online adaptation estimates a dense discrete propagator from streaming
-    latent pairs using the library row convention::
+    Use it when the system drifts after training. Every new transition refines a
+    least-squares fit of the model::
 
         z_{t+1} = z_t @ K.T + u_t @ B
 
-    In continuous mode the adapter tracks the effective propagator
-    ``K(Δt)`` for the observed interval and writes back a dense generator
-    that matches
-    :meth:`~koopman_graph.operators.ContinuousKoopmanOperator.advance`:
+    in which older data count less and less. Create the adapter from a trained model
+    with :meth:`from_operator`, call :meth:`update` with encoded snapshots, and write
+    the result back with :meth:`apply_to`.
 
-    - Uncontrolled: ``L = logm(K(Δt)) / Δt`` (exact for
-      ``K(Δt) = exp(L · Δt)``).
-    - Controlled: recover ``(L, B)`` by inverting the Van Loan block-matrix
-      exponential used in forward integration.
+    The forgetting factor ``λ`` is applied once per snapshot, whatever the number of
+    nodes, so the fit remembers about ``1 / (1 - λ)`` snapshots. It is applied only in
+    directions of the latent space that recent data still excite. A system that has
+    settled therefore does not erase what was learned, but a change that shows only
+    through weak excitation is tracked late.
 
-    Only ``parameterization="dense"`` operators are supported for write-back.
+    For continuous models the adapter fits the step matrix ``K(Δt)`` and converts it to
+    a generator, ``L = logm(K(Δt)) / Δt``, or to ``(L, B)`` by inverting the
+    block-matrix exponential of Van Loan when there is a control input. When ``Δt``
+    changes, the estimate is first converted to the new time step. This needs a
+    principal matrix logarithm. If there is none (large ``Δt``, or eigenvalues on the
+    negative real axis), a ``RuntimeWarning`` is raised and the old matrix is reused,
+    which biases the result.
 
-    Control layouts match the neural operator: global ``(control_dim,)``
-    broadcasts to every latent row; per-node ``(num_nodes, control_dim)``
-    keeps one control row per latent sample. Classical
-    :class:`~koopman_graph.baselines.DMDcBaseline` rejects 3-D sequence
-    controls (see architecture control layout capability matrix).
-
-    **Built-in operators only.** ``from_operator`` / ``apply_to`` accept
-    :class:`~koopman_graph.operators.KoopmanOperator` and
-    :class:`~koopman_graph.operators.ContinuousKoopmanOperator`. Custom
-    ``koopman=`` injections that only satisfy
-    :class:`~koopman_graph.operators.KoopmanOperatorContract` are supported
-    for train/predict/spectrum paths, but **not** for RLS seed or write-back
-    (no portable dense-parameter setter on the Protocol).
+    Only per-node discrete and continuous operators with ``parameterization="dense"``
+    are supported. A control may be one vector for all nodes or one row per node.
 
     Notes
     -----
-    **Discrete mode** (``mode="discrete"``) is exact for the fitted row
-    convention: RLS directly estimates ``K`` (and ``B`` when controlled).
+    While data excite every direction, the estimate equals the least-squares solution
+    with weight ``λ`` per snapshot. In a direction where recent information (weight
+    ``λ²``) falls below ``information_floor`` times the stored information, ``λ`` is not
+    applied. The covariance ``P`` is also limited to its initial value. This is a form
+    of directional forgetting, related to the method of Lai and Bernstein (2024).
 
-    **Continuous mode** fits a *discrete* propagator ``K(Δt)`` (and discrete
-    control block when controlled) per observed interval, then maps to
-    continuous parameters aligned with Van Loan / matrix-exponential forward
-    dynamics. Write-back fidelity is typically within
-    :data:`~koopman_graph.operators.VAN_LOAN_WRITEBACK_ATOL` for moderate
-    ``Δt``.
-
-    Recovery can still degrade when:
-
-    - ``Δt`` is large or ``K(Δt)`` lies near a matrix-logarithm branch cut,
-    - ``Δt`` varies across adaptation steps (each update overwrites a single
-      reference interval).
-
-    Prefer ``mode="discrete"`` for uniformly sampled data when a discrete
-    operator is acceptable. Continuous mode is appropriate when the model uses
-    ``dynamics_mode="continuous"`` and adapted parameters must match
-    continuous forward propagation.
-
-    Historical note: earlier releases used the first-order approximations
-    ``L ≈ logm(K)/Δt`` with ``B̃ ≈ B(Δt)/Δt`` for controlled systems, which
-    disagreed with Van Loan integration.
+    References
+    ----------
+    Lai, B. and Bernstein, D. S. (2024). SIFt-RLS: Subspace of information
+    forgetting recursive least squares. arXiv:2404.10844.
 
     Attributes
     ----------
     latent_dim : int
-        Latent dimension.
+        Number of latent coordinates.
     control_dim : int
-        Control dimension. Zero disables control.
+        Number of control inputs, zero without control.
     mode : str
-        Adaptation mode: ``"discrete"`` or ``"continuous"``.
+        ``"discrete"`` or ``"continuous"``.
     forgetting_factor : float
-        Exponential forgetting factor ``λ`` in ``(0, 1]``.
+        Forgetting factor ``λ`` in ``(0, 1]``, applied once per snapshot.
     regularization : float
-        Initial covariance scale on the regressor covariance ``P``.
+        Initial covariance of the estimate and upper bound on it.
+    information_floor : float
+        Ratio of recent to stored information below which forgetting pauses in a
+        direction.
     """
 
     def __init__(
@@ -127,36 +112,46 @@ class RecursiveKoopmanAdapter:
         initial_k: Tensor | None = None,
         initial_b: Tensor | None = None,
         initial_l: Tensor | None = None,
+        information_floor: float = 0.1,
+        delta_t: float = 1.0,
     ) -> None:
-        """Initialize recursive least-squares adaptation state.
+        """Set up the estimate and its covariance.
 
         Parameters
         ----------
         latent_dim : int
-            Latent dimension.
+            Number of latent coordinates.
         control_dim : int, optional
-            Control dimension. Default is ``0``.
+            Number of control inputs. Default is ``0``.
         mode : {"discrete", "continuous"}, optional
-            Whether updates apply to a discrete operator or a continuous
-            generator. Default is ``"discrete"``.
+            Whether to update a step matrix or a generator. Default is ``"discrete"``.
         forgetting_factor : float, optional
-            Exponential forgetting factor ``λ`` in ``(0, 1]``. Default is
+            Forgetting factor ``λ`` in ``(0, 1]``, applied once per snapshot. Smaller
+            values follow changes faster and are more sensitive to noise. Default is
             ``0.99``.
         regularization : float, optional
-            Initial covariance scale on the regressor covariance ``P``.
-            Larger values mean lower initial confidence. Default is ``1e3``.
+            Initial covariance ``P`` of the estimate, and its upper bound. A larger
+            value gives less weight to the starting operator. Default is ``1e3``.
         initial_k : Tensor or None, optional
-            Initial discrete propagator with shape ``(latent_dim, latent_dim)``.
+            Starting step matrix with shape ``(latent_dim, latent_dim)``.
         initial_b : Tensor or None, optional
-            Initial control matrix with shape ``(control_dim, latent_dim)``.
+            Starting control matrix with shape ``(control_dim, latent_dim)``. Required
+            in discrete mode with control inputs.
         initial_l : Tensor or None, optional
-            Initial generator with shape ``(latent_dim, latent_dim)`` for
-            continuous mode.
+            Starting generator with shape ``(latent_dim, latent_dim)`` for continuous
+            mode.
+        information_floor : float, optional
+            Ratio of recent to stored information in ``[0, 0.5)`` below which forgetting
+            pauses in a direction. Under steady excitation the ratio is ``1 / (1 + λ)``,
+            at least 0.5. ``0`` never pauses. Default is ``0.1``.
+        delta_t : float, optional
+            Time step at which a starting generator is expressed until the first update
+            supplies one. Default is ``1.0``.
 
         Raises
         ------
         ValueError
-            If configuration values are invalid.
+            If an argument is out of range.
         """
         if latent_dim < 1:
             msg = f"latent_dim must be positive, got {latent_dim}"
@@ -170,17 +165,34 @@ class RecursiveKoopmanAdapter:
         if regularization <= 0.0:
             msg = f"regularization must be positive, got {regularization}"
             raise ValueError(msg)
+        if not 0.0 <= information_floor < 0.5:
+            msg = f"information_floor must be in [0, 0.5), got {information_floor}"
+            raise ValueError(msg)
+        if delta_t <= 0.0:
+            msg = f"delta_t must be positive, got {delta_t}"
+            raise ValueError(msg)
 
         self.latent_dim = latent_dim
         self.control_dim = control_dim
         self.mode = mode
         self.forgetting_factor = forgetting_factor
         self.regularization = regularization
-        self._reference_delta_t = 1.0
+        self.information_floor = float(information_floor)
+        self._reference_delta_t = float(delta_t)
+        # Exact starting generator, used to reach the first observed time step without
+        # a matrix logarithm. Cleared by the first update.
+        self._seed_generator: tuple[Tensor, Tensor | None] | None = None
+        self._dtype = torch.get_default_dtype()
 
         regressor_dim = latent_dim + control_dim
-        self._weights = torch.zeros(regressor_dim, latent_dim)
-        self._covariance = torch.eye(regressor_dim) * regularization
+        self._weights = torch.zeros(regressor_dim, latent_dim, dtype=torch.float64)
+        # Square root F with P = F F^T, which keeps P positive semidefinite.
+        self._covariance_factor = (
+            torch.eye(regressor_dim, dtype=torch.float64) * regularization**0.5
+        )
+        self._recent_information = torch.zeros(
+            regressor_dim, regressor_dim, dtype=torch.float64
+        )
 
         if mode == "discrete":
             if initial_k is None:
@@ -191,7 +203,20 @@ class RecursiveKoopmanAdapter:
                 initial_l = torch.zeros(latent_dim, latent_dim)
             if initial_b is None and control_dim > 0:
                 initial_b = torch.zeros(control_dim, latent_dim)
-            self._set_from_generator(initial_l, initial_b)
+            self._set_from_generator(initial_l, initial_b, delta_t=float(delta_t))
+
+    @property
+    def covariance(self) -> Tensor:
+        """Covariance ``P`` of the estimate, the inverse of the stored information.
+
+        Returns
+        -------
+        Tensor
+            Symmetric positive semidefinite matrix with ``latent_dim + control_dim``
+            rows.
+        """
+        factor = self._covariance_factor
+        return (factor @ factor.T).to(dtype=self._dtype)
 
     @classmethod
     def from_operator(
@@ -201,31 +226,35 @@ class RecursiveKoopmanAdapter:
         mode: AdaptationMode,
         forgetting_factor: float = 0.99,
         regularization: float = 1e3,
+        delta_t: float = 1.0,
     ) -> RecursiveKoopmanAdapter:
-        """Build an adapter seeded from an existing Koopman operator.
+        """Create an adapter that starts from an existing operator.
 
         Parameters
         ----------
         koopman : KoopmanOperator or ContinuousKoopmanOperator
-            Source operator. Must use ``parameterization="dense"``.
+            Operator with ``parameterization="dense"``.
         mode : {"discrete", "continuous"}
-            Adaptation mode.
+            Whether to update a step matrix or a generator.
         forgetting_factor : float, optional
-            RLS forgetting factor. Default is ``0.99``.
+            Forgetting factor ``λ``. Default is ``0.99``.
         regularization : float, optional
-            Initial covariance scale. Default is ``1e3``.
+            Initial covariance of the estimate. Default is ``1e3``.
+        delta_t : float, optional
+            Time step for continuous operators. Pass ``model.time_step``. Default is
+            ``1.0``.
 
         Returns
         -------
         RecursiveKoopmanAdapter
-            Adapter initialized from ``koopman``.
+            Adapter whose estimate equals ``koopman``.
 
         Raises
         ------
         ValueError
-            If ``koopman`` does not use dense parameterization.
+            If ``koopman`` is not dense.
         TypeError
-            If ``koopman`` is not a supported operator type.
+            If ``koopman`` is not a per-node discrete or continuous operator.
         """
         cls._validate_dense_parameterization(koopman)
         if isinstance(koopman, GlobalLocalKoopmanOperator):
@@ -259,30 +288,29 @@ class RecursiveKoopmanAdapter:
                 regularization=regularization,
                 initial_l=initial_l,
                 initial_b=initial_b,
+                delta_t=delta_t,
             )
         msg = (
-            "Online adaptation seed/write-back supports built-in "
-            "KoopmanOperator and ContinuousKoopmanOperator only "
-            f"(got {type(koopman).__name__}). Custom koopman= injections "
-            "are Protocol-capable for train/predict/spectrum but not RLS."
+            "Online adaptation supports the built-in per-node operators "
+            "(KoopmanOperator and ContinuousKoopmanOperator) only, got "
+            f"{type(koopman).__name__}. Use koopman='pernode'."
         )
         raise TypeError(msg)
 
     @staticmethod
     def _validate_dense_parameterization(koopman: KoopmanPropagator) -> None:
-        """Require dense parameterization for online write-back.
+        """Raise ``ValueError`` unless an operator is dense.
 
         Parameters
         ----------
-
-        koopman : KoopmanPropagator
-            See the function signature / summary for ``koopman``.
+        koopman : KoopmanOperator or ContinuousKoopmanOperator
+            Operator to check.
 
         Raises
         ------
-
         ValueError
-            If the operator is not densely parameterized."""
+            If the parameterization of ``koopman`` is not ``"dense"``.
+        """
         if koopman.parameterization != "dense":
             msg = (
                 "Online adaptation requires dense Koopman parameterization; "
@@ -296,12 +324,12 @@ class RecursiveKoopmanAdapter:
         k_matrix: Tensor,
         b_matrix: Tensor | None,
     ) -> None:
-        """Initialize regression weights from discrete ``K`` and optional ``B``.
+        """Start from a step matrix and optional control matrix.
 
         Parameters
         ----------
         k_matrix : Tensor
-            Discrete propagator with shape ``(latent_dim, latent_dim)``.
+            Step matrix with shape ``(latent_dim, latent_dim)``.
         b_matrix : Tensor or None
             Control matrix with shape ``(control_dim, latent_dim)``.
 
@@ -311,12 +339,13 @@ class RecursiveKoopmanAdapter:
             If ``control_dim > 0`` but ``b_matrix`` is ``None``.
         """
         k_matrix = k_matrix.detach().cpu()
-        self._weights[: self.latent_dim] = k_matrix.T
+        self._dtype = k_matrix.dtype
+        self._weights[: self.latent_dim] = k_matrix.T.to(self._weights)
         if self.control_dim > 0:
             if b_matrix is None:
                 msg = "initial_b is required when control_dim > 0"
                 raise ValueError(msg)
-            self._weights[self.latent_dim :] = b_matrix.detach().cpu()
+            self._weights[self.latent_dim :] = b_matrix.detach().cpu().to(self._weights)
 
     def _set_from_generator(
         self,
@@ -325,60 +354,149 @@ class RecursiveKoopmanAdapter:
         *,
         delta_t: float = 1.0,
     ) -> None:
-        """Initialize regression weights from a generator matrix.
+        """Start from a generator and optional control matrix.
 
         Parameters
         ----------
         generator : Tensor
-            Continuous generator with shape ``(latent_dim, latent_dim)``.
+            Generator with shape ``(latent_dim, latent_dim)``.
         b_matrix : Tensor or None
-            Generator control matrix with shape ``(control_dim, latent_dim)``.
+            Control matrix of the generator with shape ``(control_dim, latent_dim)``.
         delta_t : float, optional
-            Reference interval used to map ``L`` to a discrete propagator.
-            Default is ``1.0``.
+            Time step at which the generator is converted to a step matrix. Default is
+            ``1.0``.
         """
-        generator = generator.detach().cpu()
-        if self.control_dim == 0 or b_matrix is None:
-            propagator = torch.linalg.matrix_exp(generator * delta_t)
-            discrete_control = None
-        else:
-            phi11, phi12 = van_loan_factors(
-                generator,
-                b_matrix.detach().cpu(),
-                delta_t,
-            )
-            propagator = phi11
-            discrete_control = phi12.T
+        dtype = generator.dtype
+        generator = generator.detach().cpu().to(dtype=torch.float64)
+        control = None
+        if self.control_dim > 0 and b_matrix is not None:
+            control = b_matrix.detach().cpu().to(dtype=torch.float64)
+        propagator, discrete_control = self._discretize(generator, control, delta_t)
         self._reference_delta_t = delta_t
+        self._seed_generator = (generator, control)
         self._set_from_discrete(propagator, discrete_control)
+        self._dtype = dtype
+
+    @staticmethod
+    def _discretize(
+        generator: Tensor,
+        control: Tensor | None,
+        delta_t: float,
+    ) -> tuple[Tensor, Tensor | None]:
+        """Convert a generator and its control matrix to one time step.
+
+        Parameters
+        ----------
+        generator : Tensor
+            Generator ``L`` with shape ``(latent_dim, latent_dim)``.
+        control : Tensor or None
+            Control matrix of the generator, or ``None``.
+        delta_t : float
+            Time step ``Δt``.
+
+        Returns
+        -------
+        tuple[Tensor, Tensor or None]
+            ``exp(L Δt)`` and the matching control matrix.
+        """
+        if control is None:
+            return _linalg.matrix_exp(generator * delta_t), None
+        phi11, phi12 = van_loan_factors(generator, control, delta_t)
+        return phi11, phi12.T
+
+    def _move_reference_interval(self, delta_t: float) -> None:
+        """Convert the estimate to another time step.
+
+        Parameters
+        ----------
+        delta_t : float
+            Time step of the next transition.
+        """
+        previous = self._reference_delta_t
+        self._reference_delta_t = delta_t
+        if abs(delta_t - previous) <= 1e-9 * max(delta_t, previous):
+            return
+        k_old = self._weights[: self.latent_dim].T
+        b_old = self._weights[self.latent_dim :] if self.control_dim > 0 else None
+        seeded = self._seed_generator is not None
+        if self._seed_generator is not None:
+            generator, control = self._seed_generator
+        else:
+            try:
+                if b_old is None:
+                    generator, control = matrix_log(k_old) / previous, None
+                else:
+                    generator, control = van_loan_generator_from_discrete(
+                        k_old, b_old, previous
+                    )
+            except DefectiveSpectrumError:
+                self._warn_transport_failed(previous, delta_t)
+                return
+            k_back, _ = self._discretize(generator, control, previous)
+            mismatch = torch.linalg.norm(k_back - k_old)
+            if not bool(mismatch <= _TRANSPORT_RTOL * torch.linalg.norm(k_old)):
+                self._warn_transport_failed(previous, delta_t)
+                return
+        k_new, b_new = self._discretize(generator, control, delta_t)
+        self._weights[: self.latent_dim] = k_new.T
+        if b_new is not None:
+            self._weights[self.latent_dim :] = b_new
+        if seeded:
+            # No data yet: the initial covariance refers to the first time step.
+            return
+        # dK(Δt) ≈ Δt dL, so the weight covariance scales with Δt².
+        ratio = delta_t / previous
+        self._covariance_factor = self._covariance_factor * ratio
+        self._recent_information = self._recent_information / ratio**2
+        self._cap_covariance()
+
+    @staticmethod
+    def _warn_transport_failed(previous: float, delta_t: float) -> None:
+        """Warn that the estimate could not be converted to a new time step.
+
+        Parameters
+        ----------
+        previous : float
+            Time step of the stored estimate.
+        delta_t : float
+            Time step of the new transition.
+        """
+        msg = (
+            "RLS estimate has no usable principal matrix logarithm, so it "
+            f"cannot be moved from delta_t={previous:g} to {delta_t:g}; the "
+            "stored propagator is reused at the new interval and the result "
+            "is biased. Use one interval, or shorter intervals."
+        )
+        warnings.warn(msg, RuntimeWarning, stacklevel=4)
 
     @property
     def discrete_matrix(self) -> Tensor:
-        """Current dense discrete propagator ``K``.
+        """Current estimate of the step matrix ``K``.
 
         Returns
         -------
         Tensor
             Matrix with shape ``(latent_dim, latent_dim)``.
         """
-        return self._weights[: self.latent_dim].T
+        return self._weights[: self.latent_dim].T.to(dtype=self._dtype)
 
     @property
     def control_matrix(self) -> Tensor | None:
-        """Current discrete control matrix ``B``.
+        """Current estimate of the discrete control matrix ``B``.
 
         Returns
         -------
         Tensor or None
-            Matrix with shape ``(control_dim, latent_dim)`` when controlled.
+            Matrix with shape ``(control_dim, latent_dim)``, or ``None`` without
+            control.
         """
         if self.control_dim == 0:
             return None
-        return self._weights[self.latent_dim :]
+        return self._weights[self.latent_dim :].to(dtype=self._dtype)
 
     @property
     def generator_matrix(self) -> Tensor:
-        """Current dense generator ``L`` for continuous mode.
+        """Current estimate of the generator ``L`` in continuous mode.
 
         Returns
         -------
@@ -390,12 +508,13 @@ class RecursiveKoopmanAdapter:
 
     @property
     def generator_control_matrix(self) -> Tensor | None:
-        """Current continuous control matrix ``B`` for continuous mode.
+        """Current estimate of the generator's control matrix in continuous mode.
 
         Returns
         -------
         Tensor or None
-            Matrix with shape ``(control_dim, latent_dim)`` when controlled.
+            Matrix with shape ``(control_dim, latent_dim)``, or ``None`` without
+            control.
         """
         if self.control_dim == 0:
             return None
@@ -403,25 +522,23 @@ class RecursiveKoopmanAdapter:
         return control
 
     def _continuous_parameters(self) -> tuple[Tensor, Tensor | None]:
-        """Map the current discrete RLS estimate to continuous ``(L, B)``.
+        """Convert the current estimate to a generator and control matrix.
 
         Returns
         -------
         tuple[Tensor, Tensor or None]
-            Generator and optional continuous control matrix.
+            Generator ``L`` and control matrix ``B``.
         """
+        discrete = self._weights[: self.latent_dim].T
         if self.control_dim == 0:
-            return (
-                matrix_log(self.discrete_matrix) / self._reference_delta_t,
-                None,
-            )
-        control = self.control_matrix
-        assert control is not None
-        return van_loan_generator_from_discrete(
-            self.discrete_matrix,
-            control,
+            generator = matrix_log(discrete) / self._reference_delta_t
+            return generator.to(dtype=self._dtype), None
+        generator, control = van_loan_generator_from_discrete(
+            discrete,
+            self._weights[self.latent_dim :],
             self._reference_delta_t,
         )
+        return generator.to(dtype=self._dtype), control.to(dtype=self._dtype)
 
     def update(
         self,
@@ -431,37 +548,39 @@ class RecursiveKoopmanAdapter:
         control: Tensor | None = None,
         delta_t: float | Tensor | None = None,
     ) -> AdaptationStepResult:
-        """Incorporate one latent transition into the RLS estimate.
+        """Refine the estimate with one transition.
+
+        All nodes are used together and forgetting is applied once. The order of the
+        nodes does not matter.
 
         Parameters
         ----------
         z_t : Tensor
-            Source latent states with shape ``(latent_dim,)`` or
-            ``(num_nodes, latent_dim)``.
+            Latent state before the step, with shape ``(latent_dim,)`` or ``(num_nodes,
+            latent_dim)``.
         z_tp1 : Tensor
-            Target latent states with the same shape as ``z_t``.
+            Latent state after the step, with the same shape.
         control : Tensor or None, optional
-            Control input for the transition. Required when
-            ``control_dim > 0``.
+            Control of the step. Required when ``control_dim > 0``.
         delta_t : float or Tensor or None, optional
-            Integration interval for continuous mode. Ignored in discrete mode.
+            Time between the two states. Required in continuous mode, ignored in
+            discrete mode.
 
         Returns
         -------
         AdaptationStepResult
-            Diagnostics for the update.
-
-        Notes
-        -----
-        In continuous mode, each update fits a discrete propagator for the
-        supplied ``delta_t``; write-back via :meth:`apply_to` recovers a
-        Van Loan-aligned generator (and control matrix when controlled).
+            Size of the change in the operator.
 
         Raises
         ------
         ValueError
-            If shapes are invalid, controls are missing, or continuous mode
-            is used without ``delta_t``.
+            If a shape is wrong, a control is missing, or ``delta_t`` is missing in
+            continuous mode.
+
+        Notes
+        -----
+        In continuous mode the estimate is first converted to ``delta_t``. Call
+        :meth:`apply_to` to write it into an operator.
         """
         if self.mode == "continuous" and delta_t is None:
             msg = "delta_t is required for continuous-mode adaptation"
@@ -476,7 +595,6 @@ class RecursiveKoopmanAdapter:
             )
             raise ValueError(msg)
 
-        previous_matrix = self.discrete_matrix.clone()
         control_row = self._resolve_control_row(control, batch_rows=z_rows.shape[0])
 
         if self.mode == "continuous":
@@ -485,42 +603,34 @@ class RecursiveKoopmanAdapter:
             if delta <= 0.0:
                 msg = f"delta_t must be positive, got {delta}"
                 raise ValueError(msg)
-            self._reference_delta_t = delta
+            self._move_reference_interval(delta)
+        self._seed_generator = None
 
-        for index in range(z_rows.shape[0]):
-            control_slice = None
-            if control_row is not None:
-                control_slice = (
-                    control_row[index] if control_row.ndim == 2 else control_row
-                )
-            phi = self._build_regressor(z_rows[index], control_slice)
-            self._rls_update(phi, y_rows[index])
-
+        previous_matrix = self.discrete_matrix.clone()
+        self._block_update(self._build_regressor(z_rows, control_row), y_rows)
         change = torch.linalg.norm(self.discrete_matrix - previous_matrix)
         return AdaptationStepResult(operator_change_norm=change)
 
     def apply_to(self, koopman: KoopmanPropagator) -> None:
-        """Write the current RLS estimate into ``koopman`` parameters.
+        """Write the current estimate into an operator.
 
         Parameters
         ----------
         koopman : KoopmanOperator or ContinuousKoopmanOperator
-            Dense operator to update in place.
-
-        Notes
-        -----
-        For :class:`~koopman_graph.operators.ContinuousKoopmanOperator`,
-        generator and control parameters are recovered so that
-        :meth:`~koopman_graph.operators.ContinuousKoopmanOperator.advance`
-        matches the fitted discrete propagator (Van Loan-aligned when
-        controlled). Writes go through :meth:`set_dense_matrix`.
+            Dense operator to change, in place.
 
         Raises
         ------
         ValueError
-            If ``koopman`` is not densely parameterized.
+            If ``koopman`` is not dense.
         TypeError
-            If ``koopman`` is not a supported operator type.
+            If ``koopman`` is not a per-node discrete or continuous operator.
+
+        Notes
+        -----
+        For a continuous operator, the generator and control matrix are chosen so that
+        its :meth:`~koopman_graph.operators.ContinuousKoopmanOperator.advance`
+        reproduces the fitted step.
         """
         self._validate_dense_parameterization(koopman)
         if isinstance(koopman, GlobalLocalKoopmanOperator):
@@ -545,26 +655,24 @@ class RecursiveKoopmanAdapter:
             return
 
         msg = (
-            "Online adaptation seed/write-back supports built-in "
-            "KoopmanOperator and ContinuousKoopmanOperator only "
-            f"(got {type(koopman).__name__}). Custom koopman= injections "
-            "are Protocol-capable for train/predict/spectrum but not RLS."
+            "Online adaptation supports the built-in per-node operators "
+            "(KoopmanOperator and ContinuousKoopmanOperator) only, got "
+            f"{type(koopman).__name__}. Use koopman='pernode'."
         )
         raise TypeError(msg)
 
     def _as_rows(self, z: Tensor) -> Tensor:
-        """Flatten latent tensors to ``(num_rows, latent_dim)``.
+        """Reshape latent states to one row per node.
 
         Parameters
         ----------
         z : Tensor
-            Latent tensor with shape ``(latent_dim,)`` or
-            ``(num_nodes, latent_dim)``.
+            States with shape ``(latent_dim,)`` or ``(num_nodes, latent_dim)``.
 
         Returns
         -------
         Tensor
-            Two-dimensional latent tensor.
+            States with shape ``(num_rows, latent_dim)``.
 
         Raises
         ------
@@ -599,24 +707,24 @@ class RecursiveKoopmanAdapter:
         *,
         batch_rows: int,
     ) -> Tensor | None:
-        """Normalize control inputs to one row per latent sample.
+        """Check the control input of a step.
 
         Parameters
         ----------
         control : Tensor or None
-            Global or per-node control input.
+            One vector for all nodes, or one row per node.
         batch_rows : int
-            Number of latent rows in the current update.
+            Number of nodes in the step.
 
         Returns
         -------
         Tensor or None
-            Control row or matrix aligned with latent rows.
+            Control vector or matrix, or ``None`` without control.
 
         Raises
         ------
         ValueError
-            If controls are missing or have invalid shape.
+            If a control is missing, unexpected, or has the wrong shape.
         """
         if self.control_dim == 0:
             if control is not None:
@@ -661,48 +769,73 @@ class RecursiveKoopmanAdapter:
 
     def _build_regressor(
         self,
-        z_row: Tensor,
+        z_rows: Tensor,
         control_row: Tensor | None,
     ) -> Tensor:
-        """Build an augmented regressor row ``[z, u]``.
+        """Join latent states and controls to regressors ``[z, u]``.
 
         Parameters
         ----------
-        z_row : Tensor
-            Latent row with shape ``(latent_dim,)``.
+        z_rows : Tensor
+            Latent rows with shape ``(num_rows, latent_dim)``.
         control_row : Tensor or None
-            Control row with shape ``(control_dim,)``.
+            Control with shape ``(control_dim,)`` or
+            ``(num_rows, control_dim)``.
 
         Returns
         -------
         Tensor
-            Augmented regressor with shape ``(latent_dim + control_dim,)``.
+            Regressors with shape ``(num_rows, latent_dim + control_dim)``.
         """
         if self.control_dim == 0:
-            return z_row
+            return z_rows
         assert control_row is not None
-        return torch.cat([z_row, control_row], dim=0)
+        controls = control_row.to(device=z_rows.device, dtype=z_rows.dtype)
+        if controls.ndim == 1:
+            controls = controls.unsqueeze(0).expand(z_rows.shape[0], -1)
+        return torch.cat([z_rows, controls], dim=1)
 
-    def _rls_update(self, phi: Tensor, target: Tensor) -> None:
-        """Apply one recursive least-squares update.
+    def _block_update(self, phi: Tensor, target: Tensor) -> None:
+        """Add one snapshot to the estimate, using square roots of ``P``.
+
+        Coordinates are chosen so that the stored information is the identity.
+        Directions ``V_q`` that are still excited are discounted to ``λ``, and the
+        snapshot is added: ``I - (1 - λ) V_q V_qᵀ + Fᵀ Φᵀ Φ F``.
 
         Parameters
         ----------
         phi : Tensor
-            Regressor vector with shape ``(latent_dim + control_dim,)``.
+            Regressors with shape ``(num_rows, latent_dim + control_dim)``.
         target : Tensor
-            Target latent vector with shape ``(latent_dim,)``.
-
-        Returns
-        -------
-        None
+            Latent states after the step with shape ``(num_rows, latent_dim)``.
         """
-        phi = phi.to(dtype=self._weights.dtype)
-        target = target.to(dtype=self._weights.dtype)
-        denom = self.forgetting_factor + phi @ self._covariance @ phi
-        gain = (self._covariance @ phi) / denom
+        phi = phi.detach().cpu().to(dtype=torch.float64)
+        target = target.detach().cpu().to(dtype=torch.float64)
+        factor = self._covariance_factor
+        forgetting = self.forgetting_factor
+        self._recent_information = (
+            forgetting**2 * self._recent_information + phi.T @ phi
+        )
+        ratios, basis = _linalg.eigh(factor.T @ self._recent_information @ factor)
+        keep = torch.where(
+            ratios > self.information_floor,
+            torch.full_like(ratios, forgetting),
+            torch.ones_like(ratios),
+        )
+        # QR of the stacked square roots avoids squaring the condition number.
+        stacked = torch.cat([keep.sqrt().unsqueeze(1) * basis.T, phi @ factor], dim=0)
+        triangular = torch.linalg.qr(stacked, mode="r").R
+        self._covariance_factor = torch.linalg.solve_triangular(
+            triangular, factor, upper=True, left=False
+        )
+        self._cap_covariance()
+        updated = self._covariance_factor
         residual = target - phi @ self._weights
-        self._weights = self._weights + gain.unsqueeze(1) * residual.unsqueeze(0)
-        self._covariance = (
-            self._covariance - gain.unsqueeze(1) * (phi @ self._covariance).unsqueeze(0)
-        ) / self.forgetting_factor
+        self._weights = self._weights + updated @ (updated.T @ (phi.T @ residual))
+
+    def _cap_covariance(self) -> None:
+        """Limit the eigenvalues of ``P`` to :attr:`regularization`."""
+        left, singular, _ = torch.linalg.svd(self._covariance_factor)
+        cap = self.regularization**0.5
+        if bool(singular.max() > cap):
+            self._covariance_factor = left * singular.clamp(max=cap)

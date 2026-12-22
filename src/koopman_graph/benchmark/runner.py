@@ -1,10 +1,8 @@
-"""Identity-bound benchmark summaries (not a training loop).
+"""Write and check benchmark summaries.
 
-``run_manifest`` verifies the dataset payload digest, records protocol
-identity, and writes a canonical SHA-256. It does **not** fit
-:class:`~koopman_graph.model.GraphKoopmanModel` or GNN teaching ports
-and does not invent forecast metrics. Method execution is a later
-increment.
+``run_manifest`` checks the digest of the dataset, copies the protocol from the
+manifest, and signs the result with a SHA-256 over its canonical JSON. It does not train
+a model or compute forecast errors.
 
 ``verify_summary`` recomputes that digest and binds the summary to the
 loaded manifest. Tampering a field or the stored hash fails.
@@ -75,7 +73,7 @@ _METHOD_REF_KEYS: frozenset[str] = frozenset({"name", "role"})
 
 
 class SummaryError(ValueError):
-    """Tampered, unbound, or invalid benchmark summary.
+    """Raised when a summary is invalid or was changed after it was written.
 
     Notes
     -----
@@ -85,14 +83,14 @@ class SummaryError(ValueError):
 
 @dataclass(frozen=True)
 class SummaryMethodRef:
-    """Method identity copied onto a summary.
+    """Name and role of one method in a summary.
 
     Attributes
     ----------
     name : str
         Method identifier.
     role : str
-        Honesty class from the manifest.
+        Role given in the manifest.
     """
 
     name: str
@@ -119,10 +117,10 @@ class SummaryMethodRef:
 
 @dataclass(frozen=True)
 class BenchmarkSummary:
-    """Hashed protocol identity for ``benchmark run`` / ``verify``.
+    """Record of a benchmark protocol, signed with a hash.
 
-    ``executed`` is ``False`` in this increment: the summary does not
-    contain fitted forecast metrics.
+    The summary records what was planned. It contains no forecast errors, so
+    :func:`build_summary` always sets ``executed`` to ``False``.
 
     Attributes
     ----------
@@ -143,7 +141,7 @@ class BenchmarkSummary:
     package_version : str
         ``koopman_graph.__version__`` at run time.
     executed : bool
-        Whether method metrics were computed. Default ``False``.
+        Whether method metrics were computed.
     summary_sha256 : str
         Hex SHA-256 of the canonical mapping with this field omitted.
     """
@@ -262,7 +260,7 @@ def _require_sha256(value: object) -> str:
 
 
 def canonical_sha256(payload: Mapping[str, Any]) -> str:
-    """Return SHA-256 of canonical UTF-8 JSON.
+    """Return the SHA-256 of a mapping, written as JSON with sorted keys.
 
     Keys are sorted. Separators are compact ``(",", ":")``.
 
@@ -286,7 +284,7 @@ def canonical_sha256(payload: Mapping[str, Any]) -> str:
 
 
 def summary_to_mapping(summary: BenchmarkSummary) -> dict[str, Any]:
-    """Return a JSON-friendly nested mapping.
+    """Return a summary as a dictionary for JSON.
 
     Parameters
     ----------
@@ -366,7 +364,7 @@ def _method_ref_from_mapping(payload: Mapping[str, Any]) -> SummaryMethodRef:
 
 
 def summary_from_mapping(payload: Mapping[str, Any]) -> BenchmarkSummary:
-    """Build :class:`BenchmarkSummary` from a JSON mapping.
+    """Build a :class:`BenchmarkSummary` from a dictionary.
 
     Parameters
     ----------
@@ -403,10 +401,10 @@ def summary_from_mapping(payload: Mapping[str, Any]) -> BenchmarkSummary:
         dataset_sha256=mapping["dataset_sha256"],
         track=mapping["track"],
         methods=tuple(_method_ref_from_mapping(item) for item in methods_raw),
-        seeds=tuple(mapping["seeds"]),
-        horizons=tuple(mapping["horizons"]),
-        metrics=tuple(mapping["metrics"]),
-        controls=tuple(mapping["controls"]),
+        seeds=mapping["seeds"],
+        horizons=mapping["horizons"],
+        metrics=mapping["metrics"],
+        controls=mapping["controls"],
         package_version=mapping["package_version"],
         executed=mapping["executed"],
         summary_sha256=mapping["summary_sha256"],
@@ -431,7 +429,7 @@ def _attach_digest(summary: BenchmarkSummary) -> BenchmarkSummary:
 
 
 def build_summary(manifest: ExperimentManifest) -> BenchmarkSummary:
-    """Build an identity-bound summary from a validated manifest.
+    """Build the summary of a checked manifest.
 
     Parameters
     ----------
@@ -466,7 +464,7 @@ def build_summary(manifest: ExperimentManifest) -> BenchmarkSummary:
 
 
 def dump_summary(summary: BenchmarkSummary, path: str | Path) -> None:
-    """Write a summary JSON document.
+    """Write a summary to a JSON file.
 
     Parameters
     ----------
@@ -483,7 +481,7 @@ def dump_summary(summary: BenchmarkSummary, path: str | Path) -> None:
 
 
 def load_summary(path: str | Path) -> BenchmarkSummary:
-    """Load a summary JSON document.
+    """Read a summary from a JSON file.
 
     Parameters
     ----------
@@ -516,7 +514,7 @@ def load_summary(path: str | Path) -> BenchmarkSummary:
 
 
 def resolve_summary_path(against: str | Path) -> Path:
-    """Resolve ``--against`` to a ``summary.json`` file.
+    """Find ``summary.json`` from a file or a folder.
 
     Parameters
     ----------
@@ -526,7 +524,7 @@ def resolve_summary_path(against: str | Path) -> Path:
     Returns
     -------
     Path
-        Summary file path.
+        Summary file path. The file may not exist.
     """
     destination = Path(against)
     if destination.is_dir():
@@ -539,7 +537,7 @@ def run_manifest(
     data_path: str | Path,
     out_dir: str | Path,
 ) -> Path:
-    """Verify the dataset digest and write an identity-bound summary.
+    """Check the dataset hash of a manifest and write its summary.
 
     Parameters
     ----------
@@ -571,7 +569,7 @@ def run_manifest(
 
 
 def verify_summary(manifest_path: str | Path, against: str | Path) -> BenchmarkSummary:
-    """Reject a tampered or unbound summary.
+    """Raise an error if a summary was changed or belongs to another manifest.
 
     Recomputes ``summary_sha256`` and checks identity fields against
     the loaded manifest (id, track, dataset digest, method names/roles,
@@ -595,6 +593,8 @@ def verify_summary(manifest_path: str | Path, against: str | Path) -> BenchmarkS
         If the digest or binding does not match.
     ManifestError
         If the manifest cannot be loaded.
+    ImportError
+        If the manifest is a YAML file and PyYAML is not installed.
     """
     manifest = load_manifest(manifest_path)
     summary = load_summary(resolve_summary_path(against))

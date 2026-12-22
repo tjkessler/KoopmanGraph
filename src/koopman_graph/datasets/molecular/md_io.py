@@ -1,8 +1,6 @@
-"""Lazy ``[md]`` boundary for mdtraj trajectory I/O.
+"""Read molecular-dynamics trajectories with mdtraj (``md`` extra).
 
-Importing this module does **not** import mdtraj. Call
-:func:`require_mdtraj` (or :func:`load_md_trajectory`) at use sites so core
-``import koopman_graph`` stays free of the optional extra.
+mdtraj is imported when a function needs it.
 """
 
 from __future__ import annotations
@@ -24,12 +22,17 @@ _MDTRAJ_INSTALL_HINT = (
 
 
 def require_mdtraj() -> ModuleType:
-    """Import ``mdtraj`` or raise a guided ``ImportError``.
+    """Import ``mdtraj``, or explain how to install it.
 
     Returns
     -------
     module
         The ``mdtraj`` package.
+
+    Raises
+    ------
+    ImportError
+        If ``mdtraj`` is not installed.
     """
     try:
         import mdtraj
@@ -40,12 +43,12 @@ def require_mdtraj() -> ModuleType:
 
 @dataclass(frozen=True)
 class MDTrajectory:
-    """In-repo MD coordinates after an mdtraj load.
+    """Coordinates of a loaded trajectory.
 
     Attributes
     ----------
     xyz : Tensor
-        Coordinates in nanometres with shape ``(T, n_atoms, 3)``.
+        Coordinates in nanometers with shape ``(T, n_atoms, 3)``.
     n_atoms : int
         Atom count.
     """
@@ -55,19 +58,25 @@ class MDTrajectory:
 
 
 def load_md_trajectory(path: str | Path, **kwargs: Any) -> MDTrajectory:
-    """Load an MD trajectory via mdtraj into tensors.
+    """Load a molecular-dynamics trajectory as tensors.
 
     Parameters
     ----------
     path : str or Path
         Trajectory file.
     **kwargs
-        Forwarded to ``mdtraj.load``.
+        More arguments for ``mdtraj.load``, for example ``top`` for formats that do not
+        contain the topology.
 
     Returns
     -------
     MDTrajectory
-        Coordinates in nanometres.
+        Coordinates in nanometers.
+
+    Raises
+    ------
+    ImportError
+        If ``mdtraj`` is not installed.
     """
     mdtraj = require_mdtraj()
     traj = mdtraj.load(str(path), **kwargs)
@@ -76,15 +85,14 @@ def load_md_trajectory(path: str | Path, **kwargs: Any) -> MDTrajectory:
 
 
 def alanine_dipeptide_card() -> dict[str, Any]:
-    """Return the packaged alanine-dipeptide teaching card.
+    """Return the description of the alanine dipeptide dataset.
 
-    CI uses this JSON metadata rather than downloading Folding@home-scale
-    trajectories.
+    The trajectory itself is not included.
 
     Returns
     -------
     dict of str to object
-        Packaged teaching-card fields.
+        Fields of the dataset description.
     """
     package = resources.files("koopman_graph.datasets.molecular").joinpath("data")
     payload = package.joinpath("alanine_dipeptide_v1.json").read_text(encoding="utf-8")

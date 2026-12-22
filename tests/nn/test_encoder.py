@@ -505,13 +505,12 @@ def test_diffusion_conv_checkpoint_excludes_support_cache() -> None:
     conv.eval()
     with torch.no_grad():
         conv(x, edge_index)
-    assert conv._cached_supports is not None
+    assert conv._support_cache is not None
     state = conv.state_dict()
     assert all("cached" not in key and "cache_key" not in key for key in state)
     restored = DiffusionConv(3, 2, diffusion_steps=1)
     restored.load_state_dict(state)
-    assert restored._cached_supports is None
-    assert restored._cache_key is None
+    assert restored._support_cache is None
 
 
 def test_diffconv_encoder_clear_support_cache(
@@ -567,12 +566,12 @@ def test_diffconv_decoder_clear_support_cache() -> None:
     with torch.no_grad():
         decoder(z, edge_index)
     assert all(
-        isinstance(conv, DiffusionConv) and conv._cached_supports is not None
+        isinstance(conv, DiffusionConv) and conv._support_cache is not None
         for conv in decoder.convs
     )
     decoder.clear_support_cache()
     assert all(
-        isinstance(conv, DiffusionConv) and conv._cached_supports is None
+        isinstance(conv, DiffusionConv) and conv._support_cache is None
         for conv in decoder.convs
     )
 

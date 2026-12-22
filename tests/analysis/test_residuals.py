@@ -8,7 +8,6 @@ from dataclasses import fields
 
 import pytest
 import torch
-from tests.helpers import REPO_ROOT
 from torch_geometric.data import Data
 
 import koopman_graph.analysis as analysis
@@ -27,8 +26,6 @@ from koopman_graph.analysis import (
 )
 from koopman_graph.analysis import residuals as residuals_module
 from koopman_graph.spectrum_types import KoopmanSpectrum
-
-_RESIDUALS_PATH = REPO_ROOT / "src" / "koopman_graph" / "analysis" / "residuals.py"
 
 
 def _path_edges(num_nodes: int) -> torch.Tensor:
@@ -315,7 +312,7 @@ def test_rejects_short_sequence_and_nonpositive_tolerance() -> None:
         time_step=1.0,
     )
     short = GraphSnapshotSequence([Data(x=torch.randn(2, 1), edge_index=edge_index)])
-    with pytest.raises(ValueError, match="at least two snapshots"):
+    with pytest.raises(ValueError, match="at least 2 snapshots"):
         spectral_residuals(model, short)
     sequence = GraphSnapshotSequence(
         [
@@ -372,14 +369,3 @@ def test_spectral_residuals_not_aliased_to_resdmd() -> None:
         "ResDMDReport",
     }
     assert required.issubset(set(analysis.__all__))
-
-
-def test_spectral_residuals_honesty_docs_separate_resdmd() -> None:
-    """Docs forbid renaming/aliasing spectral_residuals as ResDMD."""
-    source = _RESIDUALS_PATH.read_text(encoding="utf-8")
-    doc = (spectral_residuals.__doc__ or "") + source
-    assert "ResDMD" in doc
-    assert "not" in doc.lower()
-    assert "rename" in doc.lower() or "alias" in doc.lower()
-    assert "from koopman_graph.analysis.resdmd" not in source
-    assert "import koopman_graph.analysis.resdmd" not in source

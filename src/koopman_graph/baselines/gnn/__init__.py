@@ -1,9 +1,9 @@
-"""Spatiotemporal GNN forecaster baselines (STGCN … GraphCast).
+"""Neural forecasters to compare a Koopman model with.
 
-Lightweight in-repo reference implementations for comparing
-:class:`~koopman_graph.model.GraphKoopmanModel` against nonlinear
-spatiotemporal GNN forecasters under a shared ``fit`` / ``predict`` surface.
-They are **not** substitutes for dedicated traffic-forecasting libraries.
+Compact versions of published spatiotemporal networks. All share ``fit``, ``predict``,
+and the evaluator of :mod:`koopman_graph.metrics`, so they can be scored next to
+:class:`~koopman_graph.GraphKoopmanModel`. For published traffic results use the
+authors' code or a dedicated library.
 
 Import as::
 
@@ -18,17 +18,14 @@ Import as::
         STGODEBaseline,
     )
 
-Each baseline exposes
-:meth:`~koopman_graph.baselines.gnn.base.GNNForecasterBaseline.protocol`
-with a non-empty ``deviations`` tuple versus paper / LibCity-style scripts.
+``protocol()`` describes the evaluation setup of a baseline and lists its differences
+from the paper in ``deviations``.
 
-:meth:`~koopman_graph.baselines.gnn.base.GNNForecasterBaseline.spectrum`
-raises :class:`RuntimeError` (no linear Koopman operator).
+These models have no linear operator, so ``spectrum()`` raises :class:`RuntimeError`.
 
-``STGODEBaseline`` requires the optional ``[baselines-ode]`` extra
-(``torchdiffeq``) at fit/predict time; importing the class does not.
-``GraphCastBaseline`` is a pure-PyTorch mesh-weather teaching slice (not a
-PEMS/METR traffic forecaster); ``[baselines-graphcast]`` is reserved.
+``STGODEBaseline`` needs the ``baselines-ode`` extra (``torchdiffeq``) for ``fit`` and
+``predict``. ``GraphCastBaseline`` is meant for fields on a latitude-longitude mesh; the
+others suit sensor networks.
 """
 
 from koopman_graph.baselines.gnn.agcrn import AGCRNBaseline
@@ -51,7 +48,7 @@ from koopman_graph.baselines.gnn.stgcn import STGCNBaseline
 from koopman_graph.baselines.gnn.stgode import STGODEBaseline
 from koopman_graph.baselines.gnn.wavenet import GraphWaveNetBaseline
 
-# Source of truth for teaching forecasters (TASK-1928 registry tests).
+# Every forecaster in this package. The registry tests iterate over this tuple.
 TEACHING_BASELINES: tuple[type, ...] = (
     STGCNBaseline,
     DCRNNBaseline,

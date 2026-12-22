@@ -1,16 +1,10 @@
-"""Stacked latent / feature layout helpers for typed hetero graphs.
+"""How graphs with several node types are stacked into one matrix.
 
-Layout contract
----------------
-Typed heterogeneous graphs use ordered node types ``(τ_0, …, τ_{M-1})`` with
-per-type cardinalities ``N_τ``. Type order is the caller-supplied
-``node_type_names`` order (for
-:class:`~koopman_graph.data.HeteroGraphSnapshotSequence`, snapshot-0 schema
-order via ``node_type_names``).
+Node types ``(τ_0, …, τ_{M-1})`` keep the order of ``node_type_names``; type ``τ`` has
+``N_τ`` nodes.
 
-**Shared-d path (default).** When opt-in ``latent_dims`` is absent, physical
-features and Koopman latents are stacked row-wise into one matrix with
-``N = Σ_τ N_τ`` rows and a shared trailing width ``d``::
+By default all types share one latent width ``d``. Features and latent states are then
+stacked into one matrix with ``N = Σ_τ N_τ`` rows::
 
     rows [0, N_{τ_0})                    -> type τ_0
     rows [N_{τ_0}, N_{τ_0} + N_{τ_1})    -> type τ_1
@@ -19,25 +13,17 @@ features and Koopman latents are stacked row-wise into one matrix with
 so latents live in ``Z ∈ R^{N×d}``. Flat ``vec(Z)`` slices use
 :func:`latent_type_slices` (``[a·d, b·d)`` for node rows ``[a, b)``).
 
-**Opt-in per-type widths.** :func:`validate_latent_dims` accepts
-``latent_dims: Mapping[str, int]`` with exactly the keys in
-``node_type_names``. Unequal ``d_τ`` latents are **block-concatenated**
-(not a single ``(N, d)`` matrix): type ``τ`` contributes an ``(N_τ, d_τ)``
-block flattened in C-order, so the flat length is ``Σ_τ N_τ·d_τ``. Use
-:func:`latent_type_slices_from_dims` for those flat slices. Providing
-``latent_dims`` never silently falls back to the shared-d path.
+With per-type widths (``latent_dims``), type ``τ`` contributes a block of shape ``(N_τ,
+d_τ)``. The blocks are flattened row by row and concatenated, so the flat length is
+``Σ_τ N_τ·d_τ``. :func:`latent_type_slices_from_dims` returns the flat slices, and
+:func:`validate_latent_dims` checks the mapping.
 
-Because a stacked node block has one global numbering, per-relation
-``edge_index`` tensors stored per PyG ``(src, rel, dst)`` edge type use
-**type-local** indices and must be shifted into the global numbering with
-:func:`offset_edge_index` (or, for a whole snapshot,
-:func:`global_relation_edge_indices`) before they index shared-d stacked
-rows. Destination in-degree normalization is unaffected by the shift.
+PyG numbers the nodes of each type from zero. Shift an ``edge_index`` with
+:func:`offset_edge_index`, or all relations of a snapshot with
+:func:`global_relation_edge_indices`, before indexing the stacked rows.
 
-Dict-valued per-type features appear only at the encode / decode boundary;
-:func:`stack_typed_features` and :func:`unstack_typed_features` convert between
-the two views when every type shares a **feature** width ``F`` (independent of
-``latent_dims``).
+:func:`stack_typed_features` and :func:`unstack_typed_features` convert between per-type
+tensors and the stacked matrix.
 """
 
 from __future__ import annotations
@@ -101,7 +87,7 @@ def node_type_offsets(
     node_type_names: Sequence[str],
     num_nodes_dict: Mapping[str, int],
 ) -> dict[str, int]:
-    """Return the first stacked row index of every node type.
+    """Return the row at which each node type starts in the stacked matrix.
 
     Parameters
     ----------
@@ -149,7 +135,7 @@ def node_type_slices(
     node_type_names: Sequence[str],
     num_nodes_dict: Mapping[str, int],
 ) -> dict[str, slice]:
-    """Return the stacked row slice of every node type.
+    """Return the rows of each node type in the stacked matrix.
 
     Parameters
     ----------
@@ -180,12 +166,11 @@ def latent_type_slices(
     node_type_slices: Mapping[str, slice],
     latent_dim: int,
 ) -> dict[str, slice]:
-    """Expand node-row slices into flat ``vec(Z)`` index slices (shared ``d``).
+    """Return the flat latent slice of each node type.
 
     Under the stacked ``(N, d)`` layout with C-order ``Z.reshape(-1)``, node
-    rows ``[a, b)`` occupy flat indices ``[a·d, b·d)``. For opt-in unequal
-    ``d_τ``, use :func:`latent_type_slices_from_dims` instead — this helper
-    never interprets a ``latent_dims`` mapping.
+    rows ``[a, b)`` occupy flat indices ``[a·d, b·d)``. When widths
+    differ between types, use :func:`latent_type_slices_from_dims`.
 
     Parameters
     ----------
@@ -233,27 +218,26 @@ def validate_latent_dims(
     *,
     shared_latent_dim: int | None = None,
 ) -> dict[str, int] | None:
-    """Validate opt-in per-type latent widths ``d_τ``.
+    """Check the latent width of every node type.
 
     Parameters
     ----------
     node_type_names : sequence of str
         Ordered node-type names defining the stacking order.
     latent_dims : mapping of str to int or None
-        Opt-in ``τ -> d_τ``. ``None`` selects the shared-d path (return
-        ``None``). When provided, keys must match ``node_type_names``
-        exactly — missing or extra keys raise (no silent ignore).
+        Width ``d_τ`` per type. The keys must match ``node_type_names`` exactly.
+        ``None`` means one shared width, and the function returns ``None``.
     shared_latent_dim : int or None, optional
-        Shared width ``d`` used when ``latent_dims is None``. When set, must
-        be positive. Ignored when ``latent_dims`` is provided (callers that
+        Shared width ``d`` that is checked to be positive when ``latent_dims`` is
+        ``None``. Ignored when ``latent_dims`` is provided (callers that
         need ``d_τ == shared_latent_dim`` for every type should compare
         explicitly).
 
     Returns
     -------
     dict of str to int or None
-        Frozen ``τ -> d_τ`` in ``node_type_names`` order, or ``None`` for the
-        shared-d path.
+        Width of each type in ``node_type_names`` order, or ``None`` when
+        ``latent_dims`` is ``None``.
 
     Raises
     ------
@@ -299,7 +283,7 @@ def stacked_latent_numel(
     num_nodes_dict: Mapping[str, int],
     latent_dims: Mapping[str, int],
 ) -> int:
-    """Return flat latent length ``Σ_τ N_τ · d_τ`` for opt-in ``latent_dims``.
+    """Return the flat latent length ``Σ_τ N_τ · d_τ`` for per-type widths.
 
     Parameters
     ----------
@@ -332,12 +316,11 @@ def latent_type_slices_from_dims(
     num_nodes_dict: Mapping[str, int],
     latent_dims: Mapping[str, int],
 ) -> dict[str, slice]:
-    """Return flat latent slices for opt-in unequal ``d_τ`` layouts.
+    """Return the flat latent slice of each type when widths differ.
 
-    Block-concatenates per-type ``(N_τ, d_τ)`` matrices in
-    ``node_type_names`` order (C-order flatten within each type). Type ``τ``
-    occupies ``N_τ · d_τ`` consecutive flat indices. This is distinct from
-    :func:`latent_type_slices`, which assumes a shared trailing width ``d``.
+    Type ``τ`` occupies ``N_τ · d_τ`` consecutive entries, in the order of
+    ``node_type_names``, flattened row by row. For one shared width use
+    :func:`latent_type_slices`.
 
     Parameters
     ----------
@@ -346,7 +329,7 @@ def latent_type_slices_from_dims(
     num_nodes_dict : mapping of str to int
         Node count ``N_τ`` for every name in ``node_type_names``.
     latent_dims : mapping of str to int
-        Opt-in ``τ -> d_τ`` (validated via :func:`validate_latent_dims`).
+        Width ``d_τ`` per type, checked by :func:`validate_latent_dims`.
 
     Returns
     -------
@@ -377,7 +360,7 @@ def snapshot_num_nodes_dict(
     snapshot: HeteroData,
     node_type_names: Sequence[str],
 ) -> dict[str, int]:
-    """Return per-type node counts read from a ``HeteroData`` snapshot.
+    """Return the number of nodes of each type in a snapshot.
 
     Parameters
     ----------
@@ -406,7 +389,7 @@ def snapshot_num_nodes_dict(
                 f"present types are {sorted(present)!r}"
             )
             raise ValueError(msg)
-        features = snapshot[name].x
+        features = getattr(snapshot[name], "x", None)
         if features is None:
             msg = f"HeteroData node type {name!r} is missing feature matrix x"
             raise ValueError(msg)
@@ -418,7 +401,7 @@ def stack_typed_features(
     feature_dict: Mapping[str, Tensor],
     node_type_names: Sequence[str],
 ) -> Tensor:
-    """Stack equal-width per-type tensors into one ``(N, F)`` block.
+    """Stack the features of all node types into one matrix.
 
     Parameters
     ----------
@@ -472,7 +455,7 @@ def unstack_typed_features(
     node_type_names: Sequence[str],
     num_nodes_dict: Mapping[str, int],
 ) -> dict[str, Tensor]:
-    """Split a stacked ``(N, F)`` block into per-type views.
+    """Split a stacked matrix into one matrix per node type.
 
     Parameters
     ----------
@@ -515,7 +498,7 @@ def offset_edge_index(
     src_offset: int,
     dst_offset: int,
 ) -> Tensor:
-    """Shift a type-local ``edge_index`` into stacked global numbering.
+    """Shift edges from the numbering within a type to the stacked numbering.
 
     Parameters
     ----------
@@ -565,7 +548,7 @@ def mask_hetero_snapshot_features(
     snapshot: HeteroData,
     masks: Mapping[str, Tensor],
 ) -> HeteroData:
-    """Return a copy of ``snapshot`` with unobserved node rows zeroed.
+    """Return a copy of a snapshot with unobserved nodes set to zero.
 
     Parameters
     ----------
@@ -587,6 +570,8 @@ def mask_hetero_snapshot_features(
         If a mask shape does not match its node type's row count.
     """
     masked = HeteroData()
+    for key, value in snapshot._global_store.items():
+        masked[key] = value
     for node_type in snapshot.node_types:
         for key, value in snapshot[node_type].items():
             masked[node_type][key] = value
@@ -615,7 +600,7 @@ def global_relation_edge_indices(
     node_type_names: Sequence[str],
     num_nodes_dict: Mapping[str, int] | None = None,
 ) -> list[Tensor]:
-    """Return ordered relation banks in stacked global numbering.
+    """Return the edges of every relation in the numbering of the stacked nodes.
 
     Parameters
     ----------

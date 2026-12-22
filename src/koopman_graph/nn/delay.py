@@ -1,21 +1,7 @@
-"""Delay-coordinate encoder wrapper for partial observability.
+"""Encoder that sees several past snapshots at once.
 
-Stacks a short history of node features into encoder channels (Takens-style
-delay coordinates). Distinct from
-:class:`~koopman_graph.baselines.HankelDMDBaseline` and
-:class:`~koopman_graph.baselines.HAVOKBaseline`, which fit delay-row
-operators on flattened snapshots rather than wrapping a GNN, and distinct
-from :class:`~koopman_graph.analysis.FiniteMemoryKoopman` (convolution
-taps are not a Mori–Zwanzig decomposition).
-
-Composition style (see architecture docs): callers size the base encoder with
-``in_channels = n_delays * feature_dim`` and wrap it explicitly, or pass
-``n_delays`` to :class:`~koopman_graph.model.GraphKoopmanModel` so the model
-wraps without rebuilding layers.
-
-Pure snapshot / tensor delay-window helpers live in
-:mod:`koopman_graph.data.delay_windows` and are thin-re-exported here for
-stable ``nn.delay`` import paths.
+Use delays when one snapshot does not determine the state, for example when positions
+are measured but velocities are not.
 """
 
 from __future__ import annotations
@@ -42,25 +28,25 @@ __all__ = [
 
 
 def _feature_dim_from_base(base_encoder: nn.Module, n_delays: int) -> int:
-    """Infer per-snapshot feature width from a stacked-channel base encoder.
+    """Return the number of features per snapshot that a base encoder expects.
 
     Parameters
     ----------
     base_encoder : nn.Module
-        Encoder exposing ``in_channels`` equal to ``n_delays * feature_dim``.
+        Encoder with ``in_channels = n_delays * feature_dim``.
     n_delays : int
-        Number of delay coordinates (must be >= 1).
+        Number of snapshots, at least 1.
 
     Returns
     -------
     int
-        Per-snapshot feature dimension ``F``.
+        Number of features per node in one snapshot.
 
     Raises
     ------
     ValueError
-        If ``n_delays < 1``, the encoder lacks ``in_channels``, or
-        ``in_channels`` is not divisible by ``n_delays``.
+        If ``n_delays < 1``, or if ``in_channels`` is missing or not a multiple of
+        ``n_delays``.
     """
     if n_delays < 1:
         msg = f"n_delays must be >= 1, got {n_delays}"
@@ -80,53 +66,92 @@ def _feature_dim_from_base(base_encoder: nn.Module, n_delays: int) -> int:
 
 
 class DelayEmbeddingEncoder(nn.Module):
-    """Wrap a GNN/GAT encoder with delay-coordinate channel stacking.
+    """Feed the last ``n_delays`` snapshots of each node to another encoder.
 
-    Stacks the last ``n_delays`` per-node feature vectors along the channel
-    axis before calling ``base_encoder``. The base encoder must already be
-    sized with ``in_channels = n_delays * feature_dim`` (composition; this
-    wrapper does not rebuild layers). This is not
-    :class:`~koopman_graph.baselines.HankelDMDBaseline` or
-    :class:`~koopman_graph.baselines.HAVOKBaseline`.
+    The features of these snapshots are stacked along the feature axis, so the inner
+    encoder must be created with ``in_channels = n_delays * feature_dim``.
+    :class:`~koopman_graph.model.GraphKoopmanModel` creates this wrapper itself when you
+    pass ``n_delays`` with a GNN, GAT, SAGE, diffusion-convolution, or graph transformer
+    encoder. The inner encoder gets node features and pairwise edges, so encoders that
+    need hyperedges, faces, positions, or typed edges cannot be wrapped.
 
     Attributes
     ----------
     base_encoder : nn.Module
-        Underlying topology-aware encoder.
+        The inner encoder.
     n_delays : int
-        Number of delay coordinates.
+        Number of snapshots, the current one included.
     feature_dim : int
-        Per-snapshot feature width ``F``.
+        Number of features per node in one snapshot.
     in_channels : int
-        Stacked channel width ``n_delays * feature_dim`` (matches base).
+        ``n_delays * feature_dim``.
     latent_dim : int
-        Latent width exposed by ``base_encoder``.
+        Number of latent coordinates per node.
+
+    Examples
+    --------
+    The base encoder sees ``n_delays`` snapshots, so it needs that many times the
+    channels:
+
+    >>> import torch
+    >>> from koopman_graph import DelayEmbeddingEncoder, GNNEncoder
+    >>> edge_index = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    >>> encoder = DelayEmbeddingEncoder(GNNEncoder(6, 16, 8), n_delays=3)
+    >>> encoder(torch.randn(3, 6), edge_index).shape
+    torch.Size([3, 8])
     """
 
     def __init__(self, base_encoder: nn.Module, n_delays: int = 3) -> None:
-        """Initialize the delay-embedding wrapper.
+        """Wrap an encoder.
 
         Parameters
         ----------
         base_encoder : nn.Module
-            Encoder with ``in_channels = n_delays * feature_dim`` and
-            ``latent_dim``.
+            Encoder with ``in_channels = n_delays * feature_dim``.
         n_delays : int, optional
-            Delay window length. Default is ``3``.
+            Number of snapshots, the current one included. Default is ``3``.
 
         Raises
         ------
         ValueError
-            If ``n_delays < 1`` or base ``in_channels`` is incompatible.
+            If ``n_delays < 1`` or ``in_channels`` is not a multiple of it.
+        TypeError
+            If the encoder needs more than node features and pairwise edges.
         """
+        from koopman_graph.nn import (
+            CellComplexGNNEncoder,
+            E3EquivariantEncoder,
+            HGTEncoder,
+            HypergraphEncoder,
+            InvariantGeometryEncoder,
+            RelGraphEncoder,
+            SimplicialEncoder,
+        )
+
         super().__init__()
+        needs_other_inputs = (
+            CellComplexGNNEncoder,
+            E3EquivariantEncoder,
+            HGTEncoder,
+            HypergraphEncoder,
+            InvariantGeometryEncoder,
+            RelGraphEncoder,
+            SimplicialEncoder,
+        )
+        if isinstance(base_encoder, needs_other_inputs):
+            msg = (
+                "DelayEmbeddingEncoder passes on node features and pairwise edges, so "
+                f"it cannot wrap {type(base_encoder).__name__}, which needs "
+                "hyperedges, faces, positions, or typed edges"
+            )
+            raise TypeError(msg)
         feature_dim = _feature_dim_from_base(base_encoder, n_delays)
         self.base_encoder = base_encoder
         self.n_delays = int(n_delays)
         self.feature_dim = feature_dim
         self.in_channels = int(base_encoder.in_channels)
         self.latent_dim = int(base_encoder.latent_dim)
-        # Mirror common checkpoint fields from GCN/GAT bases when present.
+        # Copy the attributes that checkpoints read from the inner encoder.
         for attr in (
             "hidden_channels",
             "num_layers",
@@ -138,19 +163,19 @@ class DelayEmbeddingEncoder(nn.Module):
                 setattr(self, attr, getattr(base_encoder, attr))
 
     def receptive_field_hops(self) -> int:
-        """Return the spatial hop radius of the wrapped base encoder.
+        """Return how many edges away a node can influence the output.
 
-        Delay stacking is temporal and does not add graph hops.
+        Delays look back in time and do not add hops.
 
         Returns
         -------
         int
-            Base encoder hop radius.
+            Number of hops of the inner encoder.
 
         Raises
         ------
         AttributeError
-            If the base encoder does not expose a hop radius.
+            If the inner encoder does not report its hops.
         """
         getter = getattr(self.base_encoder, "receptive_field_hops", None)
         if callable(getter):
@@ -167,7 +192,7 @@ class DelayEmbeddingEncoder(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Lift a delay window or already-stacked features into latent space.
+        """Map a window of snapshots to latent coordinates.
 
         Parameters
         ----------
@@ -178,14 +203,20 @@ class DelayEmbeddingEncoder(nn.Module):
             * Stacked features ``(num_nodes, n_delays * feature_dim)``
             * ``Data`` whose ``x`` is already stacked
         edge_index : Tensor or None, optional
-            Edge index when ``x_or_data`` is a bare tensor window/stack.
+            Edges. Required for tensor input.
         edge_weight : Tensor or None, optional
-            Optional scalar edge weights.
+            Edge weights.
 
         Returns
         -------
         Tensor
-            Latent node features with shape ``(num_nodes, latent_dim)``.
+            Latent coordinates with shape ``(num_nodes, latent_dim)``.
+
+        Raises
+        ------
+        ValueError
+            If ``x_or_data`` is a tensor and ``edge_index`` is missing, or if the number
+            of snapshots or features does not match the encoder.
         """
         if isinstance(x_or_data, Data):
             x = x_or_data.x
@@ -232,28 +263,28 @@ def resolve_delay_encoder(
     encoder: nn.Module,
     n_delays: int,
 ) -> tuple[nn.Module, int]:
-    """Resolve composition of a base or delay encoder with ``n_delays``.
+    """Wrap an encoder for ``n_delays`` snapshots, if it is not wrapped yet.
 
     Parameters
     ----------
     encoder : nn.Module
-        Bare GNN/GAT encoder or an existing :class:`DelayEmbeddingEncoder`.
+        Encoder, or a :class:`~koopman_graph.nn.DelayEmbeddingEncoder`.
     n_delays : int
-        Requested delay count. ``1`` leaves a bare encoder unchanged.
+        Number of snapshots. ``1`` leaves a plain encoder unchanged.
 
     Returns
     -------
     encoder : nn.Module
-        Possibly wrapped encoder.
+        The encoder to use.
     n_delays : int
-        Effective delay count.
+        Its number of snapshots.
 
     Raises
     ------
     ValueError
-        If ``n_delays`` conflicts with an existing wrapper or base sizing.
+        If ``n_delays`` disagrees with an existing wrapper or with ``in_channels``.
     TypeError
-        If ``encoder`` is not a supported type for auto-wrapping.
+        If this type of encoder cannot be wrapped.
     """
     from koopman_graph.nn.encoder import (
         DiffConvEncoder,

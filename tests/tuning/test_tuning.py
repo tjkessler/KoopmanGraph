@@ -13,7 +13,6 @@ from tests.helpers import REPO_ROOT
 
 from koopman_graph.training.history import FitHistory
 from koopman_graph.tuning import (
-    example_lr_latent_dim_space,
     example_lr_loguniform_space,
     fit_history_metrics,
     run_ray_tune,
@@ -303,18 +302,6 @@ def test_run_ray_tune_builds_tuner_with_mocks(tmp_path: Path) -> None:
     assert tuner_kwargs.kwargs["tune_config"] is fake_tune_config
     assert tuner_kwargs.kwargs["run_config"] is fake_run_config
     fake_tuner.fit.assert_called_once_with()
-
-
-def test_example_search_space_names_and_docs_are_honest() -> None:
-    """Helpers are explicitly example-only (not scientific defaults)."""
-    from koopman_graph.tuning import search_spaces
-
-    assert example_lr_loguniform_space.__name__.startswith("example_")
-    assert example_lr_latent_dim_space.__name__.startswith("example_")
-    module_doc = search_spaces.__doc__ or ""
-    assert "not" in module_doc.lower()
-    assert "scientific" in module_doc.lower() or "defaults" in module_doc.lower()
-    assert "smoke" in module_doc.lower() or "example" in module_doc.lower()
 
 
 def test_example_lr_loguniform_space_with_mocked_tune() -> None:

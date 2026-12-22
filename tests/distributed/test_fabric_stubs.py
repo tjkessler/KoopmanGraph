@@ -57,6 +57,9 @@ def test_fabric_fit_with_stub(monkeypatch: pytest.MonkeyPatch) -> None:
             self.world_size = 1
             self.is_global_zero = True
 
+        def launch(self) -> None:
+            """One process needs no launcher."""
+
         def setup(self, *args: object) -> object:
             if len(args) == 2:
                 return args[0], args[1]
@@ -122,6 +125,9 @@ def test_fabric_val_windows_and_non_tuple_setup(
             self.global_rank = 0
             self.world_size = 1
             self.is_global_zero = True
+
+        def launch(self) -> None:
+            """One process needs no launcher."""
 
         def setup(self, *args: object) -> object:
             return args[0]

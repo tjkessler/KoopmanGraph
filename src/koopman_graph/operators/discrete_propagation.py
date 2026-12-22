@@ -1,19 +1,11 @@
-"""Discrete-time advance / inverse execution helpers.
-
-Shallow sibling of :mod:`koopman_graph.operators.discrete`. Holds cohesive
-controlled / uncontrolled forward steps, additive-control offset removal,
-bilinear inverse, and inverse-matrix execution used by
-:class:`~koopman_graph.operators.discrete.KoopmanOperator`.
-Structural assembly / reset remains in
-:mod:`~koopman_graph.operators.discrete_parameterizations`. Prefer importing
-via ``discrete`` when writing against the discrete capability surface.
-"""
+"""Forward and inverse steps in discrete time."""
 
 from __future__ import annotations
 
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.operators.contract import (
     Parameterization,
     cayley_orthogonal,
@@ -39,7 +31,7 @@ def advance_step(
     latent_dim: int,
     coupling: Tensor | None = None,
 ) -> Tensor:
-    """Advance latent states by one linear Koopman step.
+    """Advance latent states by one step.
 
     When ``control_dim > 0`` and ``control_mode="additive"``::
 
@@ -54,31 +46,30 @@ def advance_step(
     z : Tensor
         Latent states with shape ``(..., latent_dim)``.
     control : Tensor or None
-        Exogenous control input. Required when ``control_dim > 0``.
+        Control input, required when ``control_dim > 0``.
     matrix : Tensor
-        Discrete operator ``K`` with shape ``(latent_dim, latent_dim)``.
+        Operator ``K`` with shape ``(latent_dim, latent_dim)``.
     control_matrix : Tensor or None
-        Control matrix ``B`` when ``control_dim > 0``.
+        Control matrix ``B``, or ``None`` without control.
     control_dim : int
-        Control input dimension.
+        Number of control inputs.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the step.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
     coupling : Tensor or None, optional
-        Bilinear coupling stack when ``control_mode="bilinear"``.
+        Bilinear matrices ``N``, required when ``control_mode="bilinear"``.
 
     Returns
     -------
     Tensor
-        Advanced latent states with the same shape as ``z``.
+        Next latent states with the shape of ``z``.
 
     Raises
     ------
     ValueError
-        If the trailing dimension of ``z`` does not match ``latent_dim``,
-        controls are missing for a controlled operator, or ``control`` has
-        an invalid shape.
+        If the last dimension of ``z`` is not ``latent_dim``, or ``control`` is missing
+        or has the wrong shape.
     """
     if z.shape[-1] != latent_dim:
         msg = f"Expected trailing dimension {latent_dim}, got shape {tuple(z.shape)}"
@@ -117,25 +108,25 @@ def subtract_additive_control_offset(
     control_dim: int,
     latent_dim: int,
 ) -> Tensor:
-    """Remove the additive ``u @ B`` offset before inverse free advance.
+    """Subtract the control term ``u @ B`` from a state.
 
     Parameters
     ----------
     z : Tensor
-        Latents after the forward controlled step.
+        Latent states after the forward step.
     control : Tensor
         Control applied during the forward step.
     control_matrix : Tensor or None
         Control matrix ``B``.
     control_dim : int
-        Control input dimension.
+        Number of control inputs.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Latents with the additive control offset subtracted.
+        ``z - u @ B``.
     """
     offset = map_control_term(
         control,
@@ -155,7 +146,7 @@ def inverse_bilinear(
     matrix: Tensor,
     coupling: Tensor,
 ) -> Tensor:
-    """Invert a bilinear step after subtracting the additive ``u @ B`` term.
+    """Invert a bilinear step after ``u @ B`` was subtracted.
 
     Parameters
     ----------
@@ -164,14 +155,20 @@ def inverse_bilinear(
     control : Tensor
         Control that drove the forward step.
     matrix : Tensor
-        Nominal discrete map ``K``.
+        Operator ``K``.
     coupling : Tensor
-        Bilinear coupling stack ``N``.
+        Bilinear matrices ``N``.
 
     Returns
     -------
     Tensor
-        Recovered ``z_t``.
+        Latent states before the step.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is not one- or two-dimensional, or if inputs per node do not
+        match the nodes of ``adjusted``.
     """
     if control.ndim == 1:
         k_eff = effective_bilinear_matrix(matrix, control, coupling)
@@ -221,35 +218,39 @@ def inverse_step(
     coupling: Tensor | None,
     inverse_matrix: Tensor | None,
 ) -> Tensor:
-    """Apply one inverse Koopman step to recover the previous latent state.
+    """Recover the latent state before one step.
 
     Parameters
     ----------
     z : Tensor
         Latent states at time ``t+1`` with shape ``(..., latent_dim)``.
     control : Tensor or None
-        Control input that drove the forward transition. Required when
-        ``control_dim > 0``.
+        Control applied during the forward step. Required when ``control_dim > 0``.
     matrix : Tensor
-        Nominal discrete map ``K`` (used for bilinear effective inverses).
+        Operator ``K``. Used only with bilinear control.
     control_matrix : Tensor or None
-        Control matrix ``B`` when ``control_dim > 0``.
+        Control matrix ``B``, or ``None`` without control.
     control_dim : int
-        Control input dimension.
+        Number of control inputs.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the step.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
     coupling : Tensor or None
-        Bilinear coupling stack when ``control_mode="bilinear"``.
+        Bilinear matrices ``N``, required when ``control_mode="bilinear"``.
     inverse_matrix : Tensor or None
-        Precomputed ``K^{-1}`` for additive / uncontrolled inversion.
-        Unused for bilinear mode.
+        Precomputed ``K^{-1}``. Required unless the control is bilinear.
 
     Returns
     -------
     Tensor
-        Recovered latent states at time ``t``, same shape as ``z``.
+        Latent states at time ``t``, with the shape of ``z``.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is missing while ``control_dim`` is positive, ``coupling`` is
+        missing for bilinear control, or ``inverse_matrix`` is missing otherwise.
     """
     adjusted = z
     if control_dim > 0:
@@ -281,17 +282,17 @@ def inverse_step(
 
 
 def dense_inverse_or_pinv(matrix: Tensor) -> Tensor:
-    """Return ``K^{-1}`` or the pseudo-inverse when ``K`` is singular.
+    """Return ``K^{-1}``, or the pseudo-inverse when ``K`` is singular.
 
     Parameters
     ----------
     matrix : Tensor
-        Dense operator ``K``.
+        Operator ``K``.
 
     Returns
     -------
     Tensor
-        Inverse (or pseudo-inverse) with the same shape as ``matrix``.
+        Matrix with the shape of ``matrix``.
     """
     try:
         return torch.linalg.inv(matrix)
@@ -304,42 +305,41 @@ def inverse_odo_matrix(
     orthogonal_right: Tensor,
     diagonal: Tensor,
 ) -> Tensor:
-    """Return the ODO inverse ``O2 @ Λ^{-1} @ O1.T``.
+    """Return the inverse ``O_2 D^{-1} O_1^T`` of an ``"odo"`` matrix.
 
     Parameters
     ----------
     orthogonal_left : Tensor
-        Left orthogonal factor ``O1``.
+        Orthogonal factor ``O_1``.
     orthogonal_right : Tensor
-        Right orthogonal factor ``O2``.
+        Orthogonal factor ``O_2``.
     diagonal : Tensor
-        ODO diagonal factor as a diagonal matrix (or 1-D entries).
+        Diagonal factor ``D``, as a matrix or as a vector of its entries.
 
     Returns
     -------
     Tensor
-        Inverse operator matrix.
+        Inverse matrix.
     """
-    # ``safe_diagonal_inverse`` expects 1-D entries; ODO assembly exposes a
-    # diagonal matrix via ``bounded_diagonal``.
+    # ``safe_diagonal_inverse`` takes a vector, but ``D`` is assembled as a matrix.
     diag_values = torch.diag(diagonal) if diagonal.ndim == 2 else diagonal
     return orthogonal_right @ safe_diagonal_inverse(diag_values) @ orthogonal_left.T
 
 
 def inverse_schur_matrix(cayley_q: Tensor, triangular: Tensor) -> Tensor:
-    """Return the Schur inverse ``Q @ T^{-1} @ Q.T``.
+    """Return the inverse ``Q T^{-1} Q^T`` of a ``"schur"`` matrix.
 
     Parameters
     ----------
     cayley_q : Tensor
-        Cayley parameter for the orthogonal factor.
+        Parameters of the orthogonal matrix ``Q``.
     triangular : Tensor
-        Upper-triangular Schur factor.
+        Upper-triangular factor ``T``.
 
     Returns
     -------
     Tensor
-        Inverse operator matrix.
+        Inverse matrix.
     """
     q = cayley_orthogonal(cayley_q)
     triangular_inv = torch.linalg.inv(triangular)
@@ -347,35 +347,35 @@ def inverse_schur_matrix(cayley_q: Tensor, triangular: Tensor) -> Tensor:
 
 
 def inverse_dissipative_matrix(generator: Tensor) -> Tensor:
-    """Return the dissipative inverse ``exp(L)`` for ``K = exp(-L)``.
+    """Return the inverse ``exp(S)`` of a ``"dissipative"`` matrix.
 
     Parameters
     ----------
     generator : Tensor
-        Dissipative generator used by the forward assembly.
+        Matrix ``S`` of ``K = exp(-S)``.
 
     Returns
     -------
     Tensor
-        Inverse operator matrix.
+        Inverse matrix.
     """
-    return torch.linalg.matrix_exp(generator)
+    return _linalg.matrix_exp(generator)
 
 
 def inverse_lyapunov_matrix(cayley_q: Tensor, diagonal: Tensor) -> Tensor:
-    """Return the Lyapunov inverse ``Q @ Λ^{-1} @ Q.T``.
+    """Return the inverse ``Q diag(1/d) Q^T`` of a ``"lyapunov"`` matrix.
 
     Parameters
     ----------
     cayley_q : Tensor
-        Cayley parameter for the orthogonal factor.
+        Parameters of the orthogonal matrix ``Q``.
     diagonal : Tensor
-        Bounded Lyapunov diagonal.
+        Eigenvalues ``d``.
 
     Returns
     -------
     Tensor
-        Inverse operator matrix.
+        Inverse matrix.
     """
     q = cayley_orthogonal(cayley_q)
     return q @ safe_diagonal_inverse(diagonal) @ q.T
@@ -395,29 +395,35 @@ def inverse_matrix_for_parameterization(
     lyapunov_cayley_q: Tensor | None = None,
     lyapunov_diagonal: Tensor | None = None,
 ) -> Tensor:
-    """Build ``K^{-1}`` for the active discrete parameterization.
+    """Return ``K^{-1}`` from the factors of a parameterization.
 
     Parameters
     ----------
     parameterization : Parameterization
-        String-mode discrete parameterization.
+        Parameterization of ``K``. Its factors must be given.
     dense_matrix : Tensor or None, optional
-        Dense ``K`` when ``parameterization="dense"``.
+        Operator ``K``, for ``"dense"``.
     inverse_matrix : Tensor or None, optional
-        Precomputed dense inverse override.
+        Precomputed inverse, for ``"dense"``. Returned as is.
     odo_left, odo_right, odo_diagonal : Tensor or None, optional
-        ODO factors.
+        Factors of ``"odo"``.
     schur_cayley_q, schur_triangular : Tensor or None, optional
-        Schur factors.
+        Factors of ``"schur"``.
     dissipative_generator : Tensor or None, optional
-        Dissipative generator.
+        Matrix ``S``, for ``"dissipative"``.
     lyapunov_cayley_q, lyapunov_diagonal : Tensor or None, optional
-        Lyapunov factors.
+        Factors of ``"lyapunov"``.
 
     Returns
     -------
     Tensor
-        Inverse operator matrix with shape ``(latent_dim, latent_dim)``.
+        Matrix with shape ``(latent_dim, latent_dim)``.
+
+    Raises
+    ------
+    ValueError
+        If ``parameterization`` is not supported, or if a matrix that it needs is
+        missing.
     """
     if parameterization == "dense":
         if inverse_matrix is not None:

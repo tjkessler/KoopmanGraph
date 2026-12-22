@@ -1,14 +1,4 @@
-"""Exact-automorphism isotypic decomposition of the permutation representation.
-
-Computes isotypic projectors for the action of :math:`\\mathrm{Aut}(G)` on
-:math:`\\mathbb{R}^{N}` via the orbital (commutant) algebra of the exact
-automorphism group (pynauty). This is **representation theory**, not
-Weisfeiler–Lehman orbit coloring: WL-labeled methods are refused (R9).
-
-MVP ceiling: ``N <= 20``. Large symmetric groups (complete / empty graphs)
-use the closed-form trivial ⊕ standard decomposition without enumerating
-``N!`` elements.
-"""
+"""Split node signals into parts that the symmetries of a graph keep separate."""
 
 from __future__ import annotations
 
@@ -19,12 +9,15 @@ from typing import Literal
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
+
 IsotypicMethod = Literal["automorphism"]
 
 MAX_ISOTYPIC_NODES = 20
 _MAX_ENUMERATED_GROUP_ORDER = 100_000
 _CLUSTER_ATOL = 1e-7
 _PROJ_ATOL = 1e-6
+_LINK_ATOL = 1e-6
 
 _PYNAUTY_INSTALL_HINT = (
     "exact automorphism isotypic decomposition requires pynauty. "
@@ -35,26 +28,28 @@ _PYNAUTY_INSTALL_HINT = (
 
 @dataclass(frozen=True)
 class IsotypicDecomposition:
-    """Isotypic projectors for the permutation representation of ``Aut(G)``.
+    """Orthogonal projectors that commute with every symmetry of a graph.
+
+    Any linear map of node signals that respects the symmetries of the graph also
+    respects this split: it maps the range of each projector into itself.
 
     Attributes
     ----------
     projectors : tuple of Tensor
-        Symmetric ``(num_nodes, num_nodes)`` projectors, one per isotypic
-        component. Each satisfies ``P @ P ≈ P``; distinct projectors are
-        mutually orthogonal and sum to ``I``.
+        Symmetric matrices with shape ``(num_nodes, num_nodes)``, mutually orthogonal,
+        with sum ``I``. There is one per irreducible representation, which covers all
+        copies of it.
     dimensions : tuple of int
-        ``trace(P_k)`` (component dimension) for each projector.
+        Rank of each projector.
     multiplicities : tuple of int
-        Reported as the component dimensions for this MVP (the permutation
-        representation on vertices is typically multiplicity-free on the
-        textbook fixtures; full irrep multiplicity recovery is deferred).
+        How often each irreducible representation occurs. ``dimensions`` divided by this
+        is its dimension.
     method : str
-        Decomposition method (``\"automorphism\"``).
+        ``"automorphism"``.
     num_nodes : int
-        Graph order ``N``.
+        Number of nodes ``N``.
     group_order : int
-        Order of ``Aut(G)`` used to build the projectors.
+        Number of symmetries of the graph.
     """
 
     projectors: tuple[Tensor, ...]
@@ -71,32 +66,33 @@ def compute_isotypic_decomposition(
     *,
     method: str = "automorphism",
 ) -> IsotypicDecomposition:
-    """Compute isotypic projectors from the exact automorphism group.
+    """Split node signals by the exact symmetry group of a graph.
 
     Parameters
     ----------
     edge_index : Tensor
-        COO edges ``(2, E)``. Undirected graphs may list one or both
-        directions; self-loops are ignored.
+        Edge index with shape ``(2, num_edges)``, read as undirected. Self-loops are
+        ignored.
     num_nodes : int
-        Node count ``N`` (MVP requires ``1 <= N <= 20``).
+        Number of nodes ``N``, from 1 to 20.
     method : str, optional
-        Must be ``\"automorphism\"``. Values such as ``\"wl\"`` raise
-        ``ValueError`` — WL orbit refinement is not an isotypic
-        decomposition.
+        Must be ``"automorphism"``.
 
     Returns
     -------
     IsotypicDecomposition
-        Projectors, dimensions, and group metadata.
+        Projectors, their ranks, and the size of the symmetry group.
 
     Raises
     ------
     ValueError
-        If ``method`` is not exact automorphism, ``N`` exceeds the MVP
-        ceiling, or inputs are invalid.
+        If ``method`` is not ``"automorphism"``, ``num_nodes`` is outside 1 to 20, the
+        group has more than 100,000 elements, or an edge is invalid.
     ImportError
-        If ``pynauty`` is not installed.
+        If ``pynauty`` is not installed. Empty and complete graphs do not need it.
+    RuntimeError
+        If the number of listed symmetries differs from the group size reported by
+        ``pynauty``.
     """
     if method != "automorphism":
         msg = (
@@ -110,8 +106,8 @@ def compute_isotypic_decomposition(
         raise ValueError(msg)
     if num_nodes > MAX_ISOTYPIC_NODES:
         msg = (
-            f"isotypic decomposition MVP supports num_nodes <= "
-            f"{MAX_ISOTYPIC_NODES}, got {num_nodes}"
+            f"isotypic decomposition supports at most {MAX_ISOTYPIC_NODES} nodes, "
+            f"got {num_nodes}"
         )
         raise ValueError(msg)
     if edge_index.ndim != 2 or edge_index.shape[0] != 2:
@@ -135,16 +131,17 @@ def compute_isotypic_decomposition(
         msg = f"enumerated |Aut(G)|={len(group)} != reported order {group_order}"
         raise RuntimeError(msg)
 
-    projectors = _projectors_from_orbital_algebra(group, num_nodes)
+    projectors, multiplicities = _projectors_from_orbital_algebra(group, num_nodes)
     return _pack_decomposition(
         projectors,
+        multiplicities,
         num_nodes=num_nodes,
         group_order=group_order,
     )
 
 
 def _require_pynauty():
-    """Import pynauty or raise a guided ``ImportError``.
+    """Import ``pynauty``, or explain how to install it.
 
     Returns
     -------
@@ -167,18 +164,27 @@ def _automorphism_generators(
     edge_index: Tensor,
     num_nodes: int,
 ) -> tuple[list[tuple[int, ...]], int]:
-    """Return pynauty generators and the automorphism group order.
+    """Return generators and size of the symmetry group of a graph.
 
     Parameters
     ----------
-    edge_index
-        See signature.
-    num_nodes
-        See signature.
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    tuple of (list of tuple of int, int)
+        Permutations that generate the group, and the number of its elements.
+
+    Raises
+    ------
+    ImportError
+        If the installed ``pynauty`` cannot compute symmetry groups.
+    RuntimeError
+        If ``pynauty`` reports a group size below 1.
+    """
     pynauty = _require_pynauty()
     adjacency = _adjacency_dict(edge_index, num_nodes)
     graph = pynauty.Graph(
@@ -186,7 +192,7 @@ def _automorphism_generators(
         directed=False,
         adjacency_dict=adjacency,
     )
-    # pynauty exposes ``autgrp`` (nauty); some docs historically said ``autgroup``.
+    # pynauty versions differ in the name of this function.
     aut_fn = getattr(pynauty, "autgrp", None) or getattr(pynauty, "autgroup", None)
     if aut_fn is None:  # pragma: no cover - defensive
         msg = "pynauty.autgrp is unavailable"
@@ -201,18 +207,25 @@ def _automorphism_generators(
 
 
 def _adjacency_dict(edge_index: Tensor, num_nodes: int) -> dict[int, list[int]]:
-    """Build an undirected adjacency dict for pynauty.
+    """Return the neighbors of each node, reading edges as undirected.
 
     Parameters
     ----------
-    edge_index
-        See signature.
-    num_nodes
-        See signature.
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    dict of int to list of int
+        Neighbors of each node, without self-loops.
+
+    Raises
+    ------
+    ValueError
+        If an edge uses a node outside 0 to ``num_nodes - 1``.
+    """
     adjacency: dict[int, list[int]] = {i: [] for i in range(num_nodes)}
     if edge_index.numel() == 0:
         return adjacency
@@ -234,18 +247,20 @@ def _adjacency_dict(edge_index: Tensor, num_nodes: int) -> dict[int, list[int]]:
 
 
 def _is_symmetric_group_graph(edge_index: Tensor, num_nodes: int) -> bool:
-    """Return True for empty or complete undirected graphs (``Aut = S_N``).
+    """Return whether every permutation of the nodes is a symmetry.
 
     Parameters
     ----------
-    edge_index
-        See signature.
-    num_nodes
-        See signature.
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    bool
+        ``True`` for graphs without edges and for complete graphs.
+    """
     if num_nodes <= 1:
         return True
     undirected: set[tuple[int, int]] = set()
@@ -260,16 +275,20 @@ def _is_symmetric_group_graph(edge_index: Tensor, num_nodes: int) -> bool:
 
 
 def _symmetric_group_decomposition(num_nodes: int) -> IsotypicDecomposition:
-    """Closed-form trivial ⊕ standard projectors for ``S_N``.
+    """Return the decomposition for a graph whose nodes are all interchangeable.
+
+    The two parts are the mean of the signal and the deviation from it.
 
     Parameters
     ----------
-    num_nodes
-        See signature.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    IsotypicDecomposition
+        Decomposition with one or two projectors.
+    """
     eye = torch.eye(num_nodes, dtype=torch.float64)
     trivial = torch.full(
         (num_nodes, num_nodes),
@@ -280,6 +299,7 @@ def _symmetric_group_decomposition(num_nodes: int) -> IsotypicDecomposition:
     projectors = [trivial, standard] if num_nodes > 1 else [trivial]
     return _pack_decomposition(
         projectors,
+        [1] * len(projectors),
         num_nodes=num_nodes,
         group_order=int(math.factorial(num_nodes)),
     )
@@ -287,36 +307,41 @@ def _symmetric_group_decomposition(num_nodes: int) -> IsotypicDecomposition:
 
 def _pack_decomposition(
     projectors: list[Tensor],
+    multiplicities: list[int],
     *,
     num_nodes: int,
     group_order: int,
 ) -> IsotypicDecomposition:
-    """Sort projectors by descending dimension and build the result object.
+    """Sort projectors by rank, largest first, and build the result.
 
     Parameters
     ----------
-    projectors
-        See signature.
-    num_nodes
-        See signature.
-    group_order
-        See signature.
+    projectors : list of Tensor
+        Matrices with shape ``(num_nodes, num_nodes)``.
+    multiplicities : list of int
+        Number of copies of the representation behind each projector.
+    num_nodes : int
+        Number of nodes.
+    group_order : int
+        Number of symmetries of the graph.
 
     Returns
     -------
-        See signature."""
+    IsotypicDecomposition
+        Sorted projectors with their ranks.
+    """
     ordered = sorted(
-        projectors,
-        key=lambda p: (
-            -int(round(float(torch.trace(p).item()))),
-            float(p.reshape(-1)[0].item()),
+        zip(projectors, multiplicities, strict=True),
+        key=lambda pair: (
+            -int(round(float(torch.trace(pair[0]).item()))),
+            float(pair[0].reshape(-1)[0].item()),
         ),
     )
-    dimensions = tuple(int(round(float(torch.trace(p).item()))) for p in ordered)
+    dimensions = tuple(int(round(float(torch.trace(p).item()))) for p, _ in ordered)
     return IsotypicDecomposition(
-        projectors=tuple(ordered),
+        projectors=tuple(p for p, _ in ordered),
         dimensions=dimensions,
-        multiplicities=dimensions,
+        multiplicities=tuple(count for _, count in ordered),
         method="automorphism",
         num_nodes=int(num_nodes),
         group_order=int(group_order),
@@ -329,20 +354,27 @@ def _enumerate_group(
     *,
     max_order: int,
 ) -> list[tuple[int, ...]]:
-    """Enumerate the group generated by permutations (image tuples).
+    """List all elements of the group generated by permutations.
 
     Parameters
     ----------
-    generators
-        See signature.
-    num_nodes
-        See signature.
-    max_order
-        See signature.
+    generators : list of tuple of int
+        Permutations; entry ``i`` is the image of node ``i``.
+    num_nodes : int
+        Number of nodes.
+    max_order : int
+        Largest number of elements to list. More raise ``ValueError``.
 
     Returns
     -------
-        See signature."""
+    list of tuple of int
+        All permutations of the group.
+
+    Raises
+    ------
+    ValueError
+        If the group has more than ``max_order`` elements.
+    """
     identity = tuple(range(num_nodes))
     if not generators:
         return [identity]
@@ -367,56 +399,77 @@ def _enumerate_group(
 def _projectors_from_orbital_algebra(
     group: list[tuple[int, ...]],
     num_nodes: int,
-) -> list[Tensor]:
-    """Build isotypic projectors from a generic commutant element.
+) -> tuple[list[Tensor], list[int]]:
+    """Compute projectors from random-looking matrices that commute with the group.
+
+    Each eigenspace of the first matrix is one copy of an irreducible representation.
+    Two copies of the same representation are recognized by a second matrix, which maps
+    one into the other, and are merged.
 
     Parameters
     ----------
-    group
-        See signature.
-    num_nodes
-        See signature.
+    group : list of tuple of int
+        All permutations of the group.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    projectors : list of Tensor
+        One matrix with shape ``(num_nodes, num_nodes)`` per irreducible representation.
+    multiplicities : list of int
+        Number of copies of each representation.
+    """
     orbitals = _pair_orbitals(group, num_nodes)
     matrices = [_orbital_matrix(orbit, num_nodes) for orbit in orbitals]
-    # Deterministic generic combination (avoids accidental eigenvalue ties).
+    # Fixed irrational-looking weights, so that eigenvalues do not coincide by accident.
     combo = torch.zeros(num_nodes, num_nodes, dtype=torch.float64)
+    link = torch.zeros_like(combo)
     for index, matrix in enumerate(matrices):
         combo = combo + math.sqrt(2.0 + index) * matrix
+        link = link + math.log(2.0 + index) * matrix
     combo = 0.5 * (combo + combo.T)
-    eigenvalues, eigenvectors = torch.linalg.eigh(combo)
+    eigenvalues, eigenvectors = _linalg.eigh(combo)
     scale = max(1.0, float(combo.abs().max().item()))
     atol = _CLUSTER_ATOL * scale
     clusters = _cluster_eigenvalues(eigenvalues, atol=atol)
+    bases = [eigenvectors[:, start:stop] for start, stop in clusters]
+    labels = list(range(len(bases)))
+    for i, basis in enumerate(bases):
+        for j, other in enumerate(bases[:i]):
+            if float((basis.T @ link @ other).norm()) > _LINK_ATOL:
+                labels = [
+                    labels[j] if label == labels[i] else label for label in labels
+                ]
     projectors: list[Tensor] = []
-    for start, stop in clusters:
-        basis = eigenvectors[:, start:stop]
-        projector = basis @ basis.mT
-        projector = 0.5 * (projector + projector.T)
-        projectors.append(projector)
+    multiplicities: list[int] = []
+    for kept in dict.fromkeys(labels):
+        copies = [b for b, label in zip(bases, labels, strict=True) if label == kept]
+        joined = torch.cat(copies, dim=1)
+        projectors.append(joined @ joined.T)
+        multiplicities.append(len(copies))
     _validate_projectors(projectors, num_nodes)
-    return projectors
+    return projectors, multiplicities
 
 
 def _pair_orbitals(
     group: list[tuple[int, ...]],
     num_nodes: int,
 ) -> list[frozenset[tuple[int, int]]]:
-    """Orbits of ``Aut(G)`` on ordered pairs ``(i, j)``.
+    """Group ordered pairs of nodes that a symmetry maps onto each other.
 
     Parameters
     ----------
-    group
-        See signature.
-    num_nodes
-        See signature.
+    group : list of tuple of int
+        All permutations of the group.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    list of frozenset of (int, int)
+        Disjoint groups that cover all pairs.
+    """
     seen: set[tuple[int, int]] = set()
     orbitals: list[frozenset[tuple[int, int]]] = []
     for i in range(num_nodes):
@@ -433,18 +486,20 @@ def _orbital_matrix(
     orbit: frozenset[tuple[int, int]],
     num_nodes: int,
 ) -> Tensor:
-    """Symmetric matrix indicator of an ordered-pair orbital.
+    """Return the symmetrized indicator matrix of a group of node pairs.
 
     Parameters
     ----------
-    orbit
-        See signature.
-    num_nodes
-        See signature.
+    orbit : frozenset of (int, int)
+        Pairs of nodes.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Symmetric matrix with shape ``(num_nodes, num_nodes)``.
+    """
     matrix = torch.zeros(num_nodes, num_nodes, dtype=torch.float64)
     for i, j in orbit:
         matrix[i, j] = 1.0
@@ -456,18 +511,20 @@ def _cluster_eigenvalues(
     *,
     atol: float,
 ) -> list[tuple[int, int]]:
-    """Return half-open index ranges of numerically equal eigenvalues.
+    """Group sorted eigenvalues that are equal up to a tolerance.
 
     Parameters
     ----------
-    eigenvalues
-        See signature.
-    atol
-        See signature.
+    eigenvalues : Tensor
+        Eigenvalues in ascending order.
+    atol : float
+        Largest difference within a group.
 
     Returns
     -------
-        See signature."""
+    list of (int, int)
+        First and one-past-last index of each group.
+    """
     num = int(eigenvalues.numel())
     if num == 0:
         return []
@@ -481,14 +538,20 @@ def _cluster_eigenvalues(
 
 
 def _validate_projectors(projectors: list[Tensor], num_nodes: int) -> None:
-    """Check idempotence, mutual orthogonality, and partition of identity.
+    """Check that projectors are idempotent, orthogonal, and sum to the identity.
 
     Parameters
     ----------
-    projectors
-        See signature.
-    num_nodes
-        See signature."""
+    projectors : list of Tensor
+        Matrices with shape ``(num_nodes, num_nodes)``.
+    num_nodes : int
+        Number of nodes.
+
+    Raises
+    ------
+    RuntimeError
+        If a check fails.
+    """
     eye = torch.eye(num_nodes, dtype=torch.float64)
     total = torch.zeros_like(eye)
     for index, projector in enumerate(projectors):

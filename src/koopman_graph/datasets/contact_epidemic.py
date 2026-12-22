@@ -1,17 +1,14 @@
-"""SocioPatterns primary-school contact-network benchmark (cached download).
+"""Face-to-face contacts in a primary school, from SocioPatterns.
 
-Real-telemetry factory: ``load_topology`` / ``load_sequence`` only (no
-``generate``). Complements synthetic
-:class:`~koopman_graph.datasets.EpidemicNetworkBenchmark` (SIR on ring /
-small-world) with a **real face-to-face contact graph** and time-binned
-contact-intensity series.
+A measured contact network with a time series of contact counts. For simulated epidemics
+see :class:`~koopman_graph.datasets.EpidemicNetworkBenchmark`.
 
 Licensing
 ---------
-Upstream data are CC-BY-NC-SA (SocioPatterns). Raw TSV/GZ archives are
-**not** bundled; use :mod:`scripts.download_contact_epidemic` with SHA256
-verification. Users are responsible for complying with the non-commercial
-ShareAlike terms.
+The data are licensed CC-BY-NC-SA by SocioPatterns. The package does not include them;
+the repository has a small derived file in ``data/contact_epidemic/``.
+``scripts/download_contact_epidemic.py`` downloads them and checks their SHA-256. You
+are responsible for the non-commercial and share-alike terms.
 """
 
 from __future__ import annotations
@@ -26,13 +23,20 @@ import numpy as np
 import torch
 
 from koopman_graph.data import GraphSnapshotSequence
+from koopman_graph.datasets.cache_cli import warn_force_ignored
 from koopman_graph.datasets.download import (
     download_url_bytes,
     resolve_cache_path,
     verify_sha256,
     verify_sha256_bytes,
 )
-from koopman_graph.datasets.metr_la import normalize_speeds
+from koopman_graph.datasets.teaching_cache import (
+    DEFAULT_TRAIN_RATIO,
+    NormalizeMode,
+    cache_units,
+    raw_cache_fields,
+    sequence_from_cache,
+)
 from koopman_graph.datasets.topology import TopologyPayload
 
 CONTACTS_URL = "https://sociopatterns.org/assets/data/primaryschool.csv.gz"
@@ -45,6 +49,7 @@ DATASET_PAGE_URL = (
 
 NUM_NODES = 242
 IN_CHANNELS = 1
+INTENSITY_UNITS = "contacts / bin"
 DEFAULT_BIN_SECONDS = 3600
 DEFAULT_NUM_BINS = 24
 CACHE_FILENAME = "contact.pt"
@@ -52,19 +57,18 @@ DEFAULT_CACHE_DIR = Path(__file__).resolve().parents[3] / "data" / "contact_epid
 
 
 def _default_cache_path(cache_dir: Path | None = None) -> Path:
-    """Return the default on-disk path for ``contact.pt``.
+    """Return the default path of ``contact.pt``.
 
     Parameters
     ----------
-
-    cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+    cache_dir : Path or None
+        Folder of the file. ``None`` uses ``data/contact_epidemic``.
 
     Returns
     -------
-
     Path
-        See summary line."""
+        Path of the cache file.
+    """
     return resolve_cache_path(
         cache_dir,
         default_dir=DEFAULT_CACHE_DIR,
@@ -77,21 +81,21 @@ def download_contacts_bytes(*, verify: bool = True) -> bytes:
 
     Parameters
     ----------
-
     verify : bool
-        See the function signature / summary for ``verify``.
+        Check the download against the pinned SHA256. Default ``True``.
 
     Returns
     -------
-
     bytes
-        See summary line.
+        The gzip file as downloaded (not decompressed).
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``verify`` is ``True`` and the SHA256 does not match.
+    OSError
+        If the download fails.
+    """
     raw = download_url_bytes(
         CONTACTS_URL, label="SocioPatterns primary-school contacts"
     )
@@ -110,21 +114,21 @@ def download_metadata_text(*, verify: bool = True) -> str:
 
     Parameters
     ----------
-
     verify : bool
-        See the function signature / summary for ``verify``.
+        Check the download against the pinned SHA256. Default ``True``.
 
     Returns
     -------
-
     str
-        See summary line.
+        UTF-8 decoded metadata, one ``id class gender`` row per node.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``verify`` is ``True`` and the SHA256 does not match.
+    OSError
+        If the download fails.
+    """
     raw = download_url_bytes(
         METADATA_URL, label="SocioPatterns primary-school metadata"
     )
@@ -142,15 +146,20 @@ def parse_metadata(text: str) -> tuple[list[int], list[str], list[str]]:
 
     Parameters
     ----------
-
     text : str
-        See the function signature / summary for ``text``.
+        Whitespace-separated ``id class gender`` rows, 242 non-blank lines.
 
     Returns
     -------
-
     tuple
-        ``(node_ids, classes, genders)`` aligned lists."""
+        ``(node_ids, classes, genders)`` aligned lists.
+
+    Raises
+    ------
+    ValueError
+        If a line has fewer than three fields, or the number of nodes is not the
+        expected one.
+    """
     node_ids: list[int] = []
     classes: list[str] = []
     genders: list[str] = []
@@ -172,19 +181,18 @@ def parse_metadata(text: str) -> tuple[list[int], list[str], list[str]]:
 
 
 def _open_contacts_text(contacts: bytes | str | Path) -> io.TextIOBase:
-    """Return a text stream for gzipped or plain contact data.
+    """Open contact data as text, whether it is gzipped or plain.
 
     Parameters
     ----------
-
-    contacts : bytes | str | Path
-        See the function signature / summary for ``contacts``.
+    contacts : bytes, str, or Path
+        The data, their text, or a file to read.
 
     Returns
     -------
-
     io.TextIOBase
-        See summary line."""
+        Text stream over the contact list.
+    """
     if isinstance(contacts, Path):
         raw = contacts.read_bytes()
     elif isinstance(contacts, str):
@@ -207,12 +215,18 @@ def parse_contact_events(
     Parameters
     ----------
     contacts : bytes, str, or Path
-        Gzipped or plain tab-separated contact list.
+        Gzipped or plain tab-separated contact list: the data (``bytes``), the text
+        itself (``str``), or a file to read (``Path``).
 
     Returns
     -------
     list of tuple
         Events as ``(time_seconds, node_i, node_j)``.
+
+    Raises
+    ------
+    ValueError
+        If a line has fewer than three fields, or there are no events.
     """
     events: list[tuple[int, int, int]] = []
     with _open_contacts_text(contacts) as handle:
@@ -240,42 +254,43 @@ def build_contact_cache_payload(
     time_offset: int | None = None,
     source_url: str = DATASET_PAGE_URL,
 ) -> dict[str, Any]:
-    """Assemble a teaching-cache payload from contacts + metadata.
+    """Build the cached dataset from the contact list and the metadata.
 
     Parameters
     ----------
-
     contacts : bytes | str | Path
-        See the function signature / summary for ``contacts``.
+        Contact list ``t i j ...``: gzip or plain bytes, the text itself
+        (``str``), or a file to read (``Path``).
     metadata_text : str
-        See the function signature / summary for ``metadata_text``.
+        Contents of the node metadata file (``id class gender`` rows).
     bin_seconds : int
-        See the function signature / summary for ``bin_seconds``.
+        Width of one time bin in seconds, ``>= 1``. Default ``3600``.
     num_bins : int
-        See the function signature / summary for ``num_bins``.
+        Number of bins in the window, ``>= 1``. Default ``24``.
     time_offset : int | None
-        See the function signature / summary for ``time_offset``.
+        Window start in dataset seconds. ``None`` uses the earliest event.
     source_url : str
-        See the function signature / summary for ``source_url``.
+        Provenance URL stored in the payload.
 
     Returns
     -------
-
     dict[str, Any]
-        See summary line.
+        Topology (``edge_index``, ``edge_weight``), ``speeds`` holding contact
+        counts ``(num_bins, 242, 1)``, node metadata, and window settings.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid.
+        If a bin setting is below ``1``, parsing fails, or the window has no
+        contacts.
 
     Notes
     -----
-
-    Topology edges aggregate undirected contact counts over the teaching
-    window. Sequence features are per-bin per-node contact intensities
-    (event counts), z-scored along time."""
+    One contact is one 20-second interval in which two people were close. An edge weight
+    is the number of contacts between two people in the window. Features are contact
+    counts per person and time bin, unscaled; the loader standardizes them on the
+    training part. Contacts with a person who is not in the metadata are left out.
+    """
     if bin_seconds < 1:
         msg = f"bin_seconds must be >= 1, got {bin_seconds}"
         raise ValueError(msg)
@@ -310,7 +325,7 @@ def build_contact_cache_payload(
 
     if not edge_counts:
         msg = (
-            f"No contacts in teaching window "
+            f"No contacts in the selected time window "
             f"[start={start}, bins={num_bins}, bin_seconds={bin_seconds}]"
         )
         raise ValueError(msg)
@@ -325,7 +340,6 @@ def build_contact_cache_payload(
 
     edge_index = torch.tensor([src, dst], dtype=torch.long)
     edge_weight = torch.tensor(weights, dtype=torch.float32)
-    normalized = normalize_speeds(intensities)
 
     return {
         "benchmark": "contact_epidemic",
@@ -334,7 +348,7 @@ def build_contact_cache_payload(
         "node_genders": genders,
         "edge_index": edge_index,
         "edge_weight": edge_weight,
-        "speeds": torch.tensor(normalized, dtype=torch.float32).unsqueeze(-1),
+        **raw_cache_fields(intensities, units=INTENSITY_UNITS),
         "num_nodes": NUM_NODES,
         "source_url": source_url,
         "bin_seconds": int(bin_seconds),
@@ -357,36 +371,42 @@ def ensure_contact_cache(
     expected_contacts_sha256: str | None = None,
     fetch: bool = False,
 ) -> Path:
-    """Build the contact-epidemic teaching cache if missing.
+    """Build the cached dataset if the file is missing.
 
     Parameters
     ----------
-
     fetch : bool, optional
         When ``True`` and local paths are omitted, download SocioPatterns
         assets (with built-in SHA256 verification).
     cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+        Cache directory. ``None`` uses ``data/contact_epidemic``.
     force : bool
-        See the function signature / summary for ``force``.
+        Rebuild over an existing cache. With no inputs and ``fetch=False``,
+        the existing file is kept, with a warning.
     contacts_path : Path | None
-        See the function signature / summary for ``contacts_path``.
+        Local contact list, gzip or plain.
     metadata_path : Path | None
-        See the function signature / summary for ``metadata_path``.
+        Local node metadata file.
     bin_seconds : int
-        See the function signature / summary for ``bin_seconds``.
+        Width of one time bin in seconds. Default ``3600``.
     num_bins : int
-        See the function signature / summary for ``num_bins``.
+        Number of time bins. Default ``24``.
     time_offset : int | None
-        See the function signature / summary for ``time_offset``.
+        Window start in dataset seconds. ``None`` uses the earliest event.
     expected_contacts_sha256 : str | None
-        See the function signature / summary for ``expected_contacts_sha256``.
+        If given, verify ``contacts_path`` against this digest.
 
     Returns
     -------
-
     Path
-        See summary line."""
+        Location of ``contact.pt``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is no cached file, ``fetch`` is ``False``, and ``contacts_path`` or
+        ``metadata_path`` is missing.
+    """
     path = _default_cache_path(cache_dir)
     if path.exists() and not force:
         return path
@@ -414,6 +434,7 @@ def ensure_contact_cache(
                 metadata_dest = cache_root / "primaryschool_metadata.txt"
                 metadata_dest.write_text(metadata_text, encoding="utf-8")
         elif path.exists():
+            warn_force_ignored(path)
             return path
         else:
             msg = (
@@ -444,17 +465,24 @@ def load_contact_cache(
 
     Parameters
     ----------
-
     cache_dir : Path | None
-        See the function signature / summary for ``cache_dir``.
+        Cache directory. ``None`` uses ``data/contact_epidemic``. The cache
+        must already exist.
     dtype : torch.dtype
-        See the function signature / summary for ``dtype``.
+        Dtype of ``speeds`` and ``edge_weight``.
 
     Returns
     -------
-
     dict[str, Any]
-        See summary line."""
+        Saved payload. ``speeds`` with shape ``(T, 242, 1)`` holds contact counts, or
+        z-scores of them when the file has no ``units`` entry, as the file in the
+        repository.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is no cached file.
+    """
     path = ensure_contact_cache(cache_dir)
     payload = torch.load(path, weights_only=False)
     payload["edge_index"] = payload["edge_index"].to(dtype=torch.long)
@@ -465,7 +493,7 @@ def load_contact_cache(
 
 
 class ContactEpidemicBenchmark:
-    """SocioPatterns primary-school face-to-face contact benchmark.
+    """Contacts between children and teachers in a primary school.
 
     Public entry points: ``load_topology`` / ``load_sequence`` (no ``generate``).
 
@@ -480,25 +508,22 @@ class ContactEpidemicBenchmark:
     -----
     Dataset card:
 
-    * **Scope:** Primary-school face-to-face proximity contacts (children +
-      teachers), 20-second resolution, used in infectious-disease contact
-      studies
-    * **Size:** 242 individuals; teaching cache defaults to ``24`` hourly
-      bins (``bin_seconds=3600``) of per-node contact intensity
-    * **Format:** SocioPatterns TSV/GZ contacts + metadata → cached
-      ``contact.pt`` (``float32``, 1 channel, z-scored intensities;
-      weighted undirected topology)
-    * **Source:** SocioPatterns Primary School temporal network
-      (https://sociopatterns.org/datasets/primary-school-temporal-network-data/);
-      cite Gemmetto et al., BMC Infect Dis 2014 and Stehlé et al., PLoS ONE
-      2011; acknowledge the SocioPatterns collaboration
-    * **License:** CC-BY-NC-SA — **do not redistribute** raw archives in this
-      repository; fetch-script + SHA256 only; non-commercial / ShareAlike
-      obligations remain with the user
-    * **Limitations:** Contact intensity is not SIR state; teaching window is
-      a short aggregate; class/gender metadata are attributes, not dynamics;
-      NC-SA restricts commercial redistribution of the upstream data
-    * **Version:** ``contact_epidemic_v1`` teaching-cache schema
+    * Scope: face-to-face contacts of children and teachers, 20-second resolution.
+    * Size: 242 people. The cache holds 24 hourly bins by default
+      (``bin_seconds=3600``).
+    * Format: one channel, contact counts, on a weighted undirected graph. The copy in
+      the repository stores the counts as z-scores over the whole window; rebuild the
+      file to get counts.
+    * Source: SocioPatterns, primary school temporal network
+      (https://sociopatterns.org/datasets/primary-school-temporal-network-data/). Cite
+      Gemmetto et al., BMC Infect Dis 2014, and Stehlé et al., PLoS ONE 2011, and
+      acknowledge the SocioPatterns collaboration.
+    * License: CC BY-NC-SA, also for files derived from the data. No commercial use.
+      The repository holds a copy under this license; the package on PyPI does not.
+    * Limits: contact counts are not infection states. The cached window is one day, and
+      14 of its 24 hourly bins are the night without contacts, which includes most of
+      the validation and test parts.
+    * Version: ``contact_epidemic_v1``.
     """
 
     NUM_NODES = NUM_NODES
@@ -515,24 +540,28 @@ class ContactEpidemicBenchmark:
 
         Parameters
         ----------
-
         cache_dir : Path | None
-            See the function signature / summary for ``cache_dir``.
+            Cache directory. ``None`` uses ``data/contact_epidemic``.
         dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+            Ignored; edge weights are ``float32``.
 
         Returns
         -------
-
         TopologyPayload
-            See summary line.
+            Undirected contact graph (both directions) weighted by contact
+            counts, with node IDs and units.
+
+        Raises
+        ------
+        FileNotFoundError
+            If there is no cached file.
 
         Notes
         -----
-
         Node identifiers are exposed via ``sensor_ids`` (SocioPatterns
         anonymous integer IDs as strings). Class/gender lists are stored in
-        the on-disk cache and are not part of ``TopologyPayload`` fields."""
+        the on-disk cache and are not part of ``TopologyPayload`` fields.
+        """
         del dtype  # topology tensors are index/weight only
         payload = load_contact_cache(cache_dir)
         return TopologyPayload(
@@ -541,6 +570,7 @@ class ContactEpidemicBenchmark:
             edge_weight=payload.get("edge_weight"),
             sensor_ids=list(payload["sensor_ids"]),
             source_url=payload.get("source_url", DATASET_PAGE_URL),
+            feature_units=cache_units(payload),
         )
 
     @classmethod
@@ -549,28 +579,42 @@ class ContactEpidemicBenchmark:
         cache_dir: Path | None = None,
         *,
         dtype: torch.dtype = torch.float32,
+        normalize: NormalizeMode = "train",
+        train_ratio: float = DEFAULT_TRAIN_RATIO,
     ) -> GraphSnapshotSequence:
-        """Load the cached per-node contact-intensity snapshot sequence.
+        """Load the contact counts per person and time bin.
 
         Parameters
         ----------
-
-        cache_dir : Path | None
-            See the function signature / summary for ``cache_dir``.
-        dtype : torch.dtype
-            See the function signature / summary for ``dtype``.
+        cache_dir : Path or None, optional
+            Directory containing ``contact.pt``.
+        dtype : torch.dtype, optional
+            Feature dtype. Default is ``torch.float32``.
+        normalize : {"train", "none"}, optional
+            ``"train"`` standardizes each node with statistics of the first
+            ``train_ratio`` of the window; ``"none"`` returns the stored
+            values. Default is ``"train"``.
+        train_ratio : float, optional
+            Training fraction used for scaling. Default is ``0.7``.
 
         Returns
         -------
-
         GraphSnapshotSequence
-            See summary line.
+            Contact-intensity snapshots. Zero counts are genuine (nobody met),
+            so no observation mask is attached.
 
         Raises
         ------
-
         ValueError
-            Raised when inputs are invalid."""
+            If the cached series or node count has an unexpected shape.
+        FileNotFoundError
+            If there is no cached file.
+
+        Warns
+        -----
+        TeachingCacheWarning
+            If the file stores z-scores instead of contact counts.
+        """
         payload = load_contact_cache(cache_dir, dtype=dtype)
         speeds = payload["speeds"]
         if speeds.ndim != 3 or speeds.shape[2] != IN_CHANNELS:
@@ -582,9 +626,11 @@ class ContactEpidemicBenchmark:
         if int(payload["num_nodes"]) != NUM_NODES:
             msg = f"Expected {NUM_NODES} nodes, got {payload['num_nodes']}"
             raise ValueError(msg)
-        return GraphSnapshotSequence.from_arrays(
-            speeds,
-            payload["edge_index"],
-            edge_weight=payload.get("edge_weight"),
+        return sequence_from_cache(
+            payload,
+            name="contact-epidemic",
             dtype=dtype,
+            normalize=normalize,
+            train_ratio=train_ratio,
+            detect_outages=False,
         )

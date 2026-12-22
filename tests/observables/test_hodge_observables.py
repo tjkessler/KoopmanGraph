@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 import torch
-from tests.helpers import REPO_ROOT
 from torch_geometric.data import Data
 
 from koopman_graph.observables import (
@@ -15,8 +14,6 @@ from koopman_graph.observables import (
     simplicial_one_laplacian_features,
     simplicial_one_laplacian_matvec,
 )
-
-_MODULE_PATH = REPO_ROOT / "src" / "koopman_graph" / "observables.py"
 
 
 def _triangle_plus_isolate(*, channels: int = 2) -> Data:
@@ -110,15 +107,6 @@ def test_invalid_face_index_rejected_by_lifts() -> None:
         simplicial_one_laplacian_features(data)
     with pytest.raises(ValueError, match="lie in"):
         hodge_gradient_features(data)
-
-
-def test_hodge_honesty_docs() -> None:
-    """Module docs distinguish simplicial-1 / L1 from sheaf and L_sym."""
-    source = _MODULE_PATH.read_text(encoding="utf-8").lower()
-    assert "simplicial-1" in source or "simplicial 1" in source
-    assert "sheaf" in source
-    assert "not" in source
-    assert "l_1" in source or "b_1" in source
 
 
 def test_face_index_validation_edge_cases() -> None:

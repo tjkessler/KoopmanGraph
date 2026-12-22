@@ -1,46 +1,14 @@
-"""Training utilities for trainable Koopman graph models.
+"""Loss weights, training loops, and callbacks behind ``GraphKoopmanModel.fit``.
 
-Functions annotate against
-:class:`~koopman_graph.protocols.TrainableKoopmanModel` (satisfied by
-:class:`~koopman_graph.model.GraphKoopmanModel`).
+Most users need only :class:`~koopman_graph.training.LossWeights`, which chooses the
+loss terms, and :class:`~koopman_graph.training.FitHistory`, which ``fit`` returns.
+:func:`~koopman_graph.training.linear_ramp_loss_weights` changes the weights during
+training, and :class:`~koopman_graph.training.FitCallback` is the interface for logging.
 
-Capability layout
------------------
-``history``
-    ``LossWeights``, ``FitHistory``, and related type aliases (internal
-    ``TrainingLossBreakdown`` lives here but is not package-exported).
-``schedules``
-    Static and ramped loss-weight schedules.
-``device``
-    Training device resolution and sequence placement.
-``pair_objectives``
-    One-step / pair reconstruction and forward/backward consistency
-    composition over :mod:`koopman_graph.losses`.
-``timestep_encode``
-    Private ``encode_at_timestep`` helper shared by pair losses and the
-    latent cache (not exported from this package ``__all__``).
-``latent_cache``
-    Private sequence latent cache helpers for shared teacher-forced
-    encodings (not exported from this package ``__all__``).
-``extra_objectives``
-    Lie / PDE / sparsity / worst-case composition helpers.
-``objectives``
-    Thin ``compute_training_loss`` orchestrator plus eigenvalue / rollout
-    composition (re-exports pair helpers for stable deep imports).
-``epochs``
-    ``train_one_epoch``, ``train_windowed_epoch``, ``eval_one_epoch``.
-``batched_objectives``
-    Opt-in ``compute_batched_training_loss`` for collated multi-graph
-    reconstruction / forward (package import; not on root ``__all__``).
-``inputs``
-    Multi-trajectory classification and
-    ``resolve_training_sequences`` / ``resolve_validation_sequences``.
-``loop``
-    ``run_fit_loop`` plus early-stopping / LR-scheduler helpers.
-``callbacks``
-    Observe-only :class:`FitCallback` protocol, :class:`NoOpFitCallback`,
-    and :class:`ResDMDFitCallback` (default ``mode="observe"``;
-    ``mode="gate"`` may raise at fit end without mutating parameters).
+For your own training loop, :func:`~koopman_graph.training.compute_training_loss`
+returns the loss of a trajectory, and :func:`~koopman_graph.training.train_one_epoch`
+takes one optimizer step. They work with every model that satisfies
+:class:`~koopman_graph.protocols.TrainableKoopmanModel`.
 """
 
 from koopman_graph.training.batched_objectives import (
@@ -88,8 +56,17 @@ from koopman_graph.training.objectives import (
     compute_training_loss,
     one_step_loss,
 )
+from koopman_graph.training.preflight import (
+    AsymmetricTopologyWarning,
+    FeatureScaleWarning,
+    warn_about_feature_scale,
+    warn_about_learned_edges,
+    warn_about_one_way_edges,
+)
 from koopman_graph.training.schedules import (
+    DEFAULT_ROLLOUT_HORIZON,
     constant_loss_weights,
+    default_loss_weights,
     linear_ramp_loss_weights,
     resolve_loss_weights_for_epoch,
 )
@@ -113,7 +90,11 @@ __all__ = [
     "compute_rollout_loss",
     "compute_sequence_loss",
     "compute_training_loss",
+    "DEFAULT_ROLLOUT_HORIZON",
+    "AsymmetricTopologyWarning",
+    "FeatureScaleWarning",
     "constant_loss_weights",
+    "default_loss_weights",
     "eval_one_epoch",
     "linear_ramp_loss_weights",
     "mean_training_loss_breakdown",

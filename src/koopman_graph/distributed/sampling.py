@@ -1,20 +1,8 @@
-"""Rank-aware sampling helpers for data-parallel training.
-
-``DistributedWindowSampler`` partitions the global window-origin list so each
-rank trains on a disjoint shard. ``windows_per_epoch`` is applied as a
-**global** cap before sharding (same meaning as
-:class:`~koopman_graph.data.WindowSampler` when ``world_size == 1``).
-
-:func:`shard_sequences_for_rank` shards full trajectories for non-windowed
-multi-trajectory fit (raises when there are fewer trajectories than ranks).
-
-Both helpers accept homogeneous
-:class:`~koopman_graph.data.GraphSnapshotSequence` and multiplex
-:class:`~koopman_graph.data.HeteroGraphSnapshotSequence` trajectories.
-"""
+"""Divide training data over processes."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Sequence
 
 import torch
@@ -39,35 +27,30 @@ def shard_sequences_for_rank(
     rank: int | None = None,
     world_size: int | None = None,
 ) -> list[SnapshotSequence]:
-    """Return this rank's shard of full trajectories for non-windowed fit.
+    """Return the trajectories that this process trains on.
 
-    Partitions with ``sequences[rank::world_size]``. Use
-    :class:`DistributedWindowSampler` when training on temporal windows
-    instead of whole trajectories.
+    Process ``r`` of ``n`` gets ``sequences[r::n]``. To train on windows, use
+    :class:`~koopman_graph.distributed.DistributedWindowSampler` instead.
 
     Parameters
     ----------
     sequences : GraphSnapshotSequence or HeteroGraphSnapshotSequence or sequence
-        Training trajectories to shard (including
-        :class:`~koopman_graph.data.MultiTrajectory`).
+        All training trajectories.
     rank : int or None, optional
-        Process rank. Defaults to
-        :func:`~koopman_graph.distributed.get_rank`.
+        Number of this process. ``None`` (default) detects it.
     world_size : int or None, optional
-        Number of processes. Defaults to
-        :func:`~koopman_graph.distributed.get_world_size`.
+        Number of processes. ``None`` (default) detects it.
 
     Returns
     -------
     list of GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Trajectories assigned to ``rank``.
+        Trajectories of this process.
 
     Raises
     ------
     ValueError
-        If ``sequences`` is empty, ``rank`` / ``world_size`` are invalid, or
-        ``len(sequences) < world_size`` (full-sequence DDP needs at least one
-        trajectory per rank; prefer windowed sampling or fewer ranks).
+        If there are no trajectories, fewer trajectories than processes, or ``rank`` or
+        ``world_size`` is invalid.
     """
     sequence_list = as_trajectory_list(sequences)
 
@@ -100,39 +83,32 @@ def shard_sequences_for_rank(
 
 
 class DistributedWindowSampler:
-    """Sample fixed-length temporal windows on a per-rank shard.
+    """Sample training windows and divide them over processes.
+
+    All processes shuffle the windows in the same order, and process ``r`` of ``n``
+    takes every ``n``-th window starting at ``r``. No window is used twice in an epoch.
 
     Parameters
     ----------
     sequences : GraphSnapshotSequence or HeteroGraphSnapshotSequence or sequence
-        Source trajectories. Each must contain at least ``window_length``
-        snapshots.
+        Training trajectories, each with at least ``window_length`` snapshots.
     window_length : int
-        Number of snapshots per sampled window. Must be at least ``2``.
+        Snapshots per window, at least ``2``.
     batch_size : int, optional
-        Number of windows yielded together. Default is ``8``.
+        Windows per batch in each process. Default is ``8``.
     windows_per_epoch : int or None, optional
-        Global cap on windows per epoch **before** rank sharding. ``None``
-        uses every valid window. Each rank then receives
-        ``selected[rank::world_size]``.
+        Largest number of windows per epoch, over all processes together. ``None``
+        (default) uses all.
     shuffle : bool, optional
-        Randomize the global window order each epoch (identical permutation
-        on every rank when ``seed`` is set). Default is ``True``.
+        Shuffle the windows in each epoch. Default is ``True``.
     seed : int or None, optional
-        Base seed for the global shuffle (``seed + epoch``). Required when
-        ``shuffle=True`` and ``world_size > 1`` so ranks agree on the
-        permutation before sharding.
+        Random seed for shuffling; epoch ``e`` uses ``seed + e``. Required when
+        ``shuffle=True`` and there are several processes, because they must agree on the
+        order.
     rank : int or None, optional
-        Process rank. Defaults to
-        :func:`~koopman_graph.distributed.get_rank`.
+        Number of this process. ``None`` (default) detects it.
     world_size : int or None, optional
-        Number of processes. Defaults to
-        :func:`~koopman_graph.distributed.get_world_size`.
-
-    Notes
-    -----
-    Global shuffle uses ``seed + epoch`` only (not ``seed + rank``) so every
-    rank builds the same ordered list before ``indices[rank::world_size]``.
+        Number of processes. ``None`` (default) detects it.
     """
 
     def __init__(
@@ -147,32 +123,31 @@ class DistributedWindowSampler:
         rank: int | None = None,
         world_size: int | None = None,
     ) -> None:
-        """Initialize a rank-sharded temporal window sampler.
+        """List the windows and check the settings.
 
         Parameters
         ----------
         sequences : GraphSnapshotSequence or HeteroGraphSnapshotSequence or sequence
-            Source trajectories.
+            Training trajectories.
         window_length : int
-            Number of snapshots per sampled window.
+            Snapshots per window.
         batch_size : int, optional
-            Windows per yielded batch. Default is ``8``.
+            Windows per batch. Default is ``8``.
         windows_per_epoch : int or None, optional
-            Global cap before sharding.
+            Largest number of windows per epoch, over all processes together.
         shuffle : bool, optional
-            Whether to shuffle the global origin list. Default is ``True``.
+            Shuffle the windows. Default is ``True``.
         seed : int or None, optional
-            Base seed for the global shuffle.
+            Random seed for shuffling.
         rank : int or None, optional
-            Override for the process rank.
+            Number of this process, to override the detected one.
         world_size : int or None, optional
-            Override for the world size.
+            Number of processes, to override the detected one.
 
         Raises
         ------
         ValueError
-            If configuration is invalid or ``shuffle=True`` with
-            ``world_size > 1`` and ``seed is None``.
+            If a setting is out of range, or ``seed`` is missing when it is required.
         """
         if batch_size < 1:
             msg = f"batch_size must be >= 1, got {batch_size}"
@@ -219,27 +194,27 @@ class DistributedWindowSampler:
 
     @property
     def num_windows(self) -> int:
-        """Return the global number of valid windows (before sharding).
+        """Number of windows in all trajectories together.
 
         Returns
         -------
         int
-            Total valid temporal origins across all source trajectories.
+            Number of windows before they are divided.
         """
         return len(self._origins)
 
     def _global_selected_indices(self, epoch: int) -> list[int]:
-        """Return the globally capped (and optionally shuffled) origin indices.
+        """Return the windows of an epoch for all processes, in order.
 
         Parameters
         ----------
         epoch : int
-            Zero-based epoch index.
+            Epoch, counted from zero.
 
         Returns
         -------
         list of int
-            Indices into ``_origins`` after shuffle and global cap.
+            Indices of windows after shuffling and the limit per epoch.
         """
         indices = list(range(self.num_windows))
         if self.shuffle:
@@ -259,17 +234,22 @@ class DistributedWindowSampler:
         return indices[:limit]
 
     def rank_origin_indices(self, epoch: int = 0) -> list[int]:
-        """Return this rank's shard of global origin indices for ``epoch``.
+        """Return the windows of an epoch for this process.
 
         Parameters
         ----------
         epoch : int, optional
-            Zero-based epoch index. Default is ``0``.
+            Epoch, counted from zero. Default is ``0``.
 
         Returns
         -------
         list of int
-            Indices into the global origin list assigned to this rank.
+            Indices of windows in the list of all windows.
+
+        Raises
+        ------
+        ValueError
+            If ``epoch`` is negative.
         """
         if epoch < 0:
             msg = f"epoch must be >= 0, got {epoch}"
@@ -277,21 +257,39 @@ class DistributedWindowSampler:
         selected = self._global_selected_indices(epoch)
         return selected[self.rank :: self.world_size]
 
-    def iter_epoch(
-        self,
-        epoch: int = 0,
-    ) -> Iterator[list[SnapshotSequence]]:
-        """Yield batches of windows for one epoch on this rank's shard.
+    def batches_per_epoch(self, epoch: int = 0) -> int:
+        """Return the number of optimizer steps per epoch.
+
+        The number is the same for every process.
 
         Parameters
         ----------
         epoch : int, optional
-            Zero-based epoch index mixed into ``seed``. Default is ``0``.
+            Epoch, counted from zero. Default is ``0``.
+
+        Returns
+        -------
+        int
+            Number of batches. A process with fewer windows can have one batch less.
+        """
+        largest = math.ceil(len(self._global_selected_indices(epoch)) / self.world_size)
+        return math.ceil(largest / self.batch_size)
+
+    def iter_epoch(
+        self,
+        epoch: int = 0,
+    ) -> Iterator[list[SnapshotSequence]]:
+        """Yield the batches of an epoch for this process.
+
+        Parameters
+        ----------
+        epoch : int, optional
+            Epoch, counted from zero. Default is ``0``.
 
         Yields
         ------
         list of GraphSnapshotSequence or HeteroGraphSnapshotSequence
-            A batch containing at most ``batch_size`` temporal windows.
+            Up to ``batch_size`` windows.
         """
         shard = self.rank_origin_indices(epoch)
         for offset in range(0, len(shard), self.batch_size):
@@ -307,11 +305,11 @@ class DistributedWindowSampler:
             yield batch
 
     def __iter__(self) -> Iterator[list[SnapshotSequence]]:
-        """Yield the epoch-zero batch sequence for this rank.
+        """Yield the batches of the first epoch for this process.
 
         Yields
         ------
         list of GraphSnapshotSequence or HeteroGraphSnapshotSequence
-            A batch of fixed-length temporal windows.
+            Up to ``batch_size`` windows.
         """
         return self.iter_epoch(0)

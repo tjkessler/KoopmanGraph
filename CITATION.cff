@@ -2,9 +2,9 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata below."
 title: "KoopmanGraph: Topology-Aware Koopman Autoencoders for Networked Dynamics"
 abstract: >-
-  A PyTorch Geometric library for topology-aware Koopman autoencoders on
-  graphs: GNN lifting and decoding with a learned linear latent operator for
-  forecasting and analyzing networked dynamical systems.
+  A PyTorch Geometric library for linear models of dynamics on networks. It fits
+  graph Koopman operators, by least squares or with graph neural network lifts, for
+  forecasting, modal analysis, stability certificates, and transfer between graphs.
 type: software
 authors:
   - given-names: Travis
@@ -22,6 +22,8 @@ identifiers:
     description: "Archived software (version DOI)"
 keywords:
   - koopman-operator
+  - dynamic-mode-decomposition
+  - network-dynamics
   - graph-neural-networks
   - pytorch-geometric
   - spatiotemporal-dynamics

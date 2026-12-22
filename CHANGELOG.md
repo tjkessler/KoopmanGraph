@@ -7,23 +7,467 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This release corrects results. An audit against systems with known answers
+(`docs/audit/2026-12-koopman-audit.md`) found that several defaults and
+diagnostics gave misleading output. Numbers produced with 0.16 or earlier will
+change, usually for the better. `tests/known_answers/` now guards the fixes.
+
+### Migration
+
+- `fit()` without weights trains a different objective. Pass
+  `loss_weights=LossWeights()` for the old one-step loss.
+- `GNNEncoder`, `GATEncoder`, `HypergraphEncoder`, `SimplicialEncoder`,
+  `SheafGNNEncoder`, `CellComplexGNNEncoder` and their decoders have extra
+  parameters. Pass `root_weight=False` for the old layers. Old checkpoints load
+  unchanged.
+- If you trained with a `validation_sequence` and an `odo`, `schur`, `lyapunov`,
+  or `dissipative` operator, retrain: the operator had stopped learning after
+  one step.
+- If you used `dynamics_mode="continuous"` with `koopman="graph"` or
+  `"hetero_graph"`, recompute forecasts: they could use weights from an earlier
+  step or epoch.
+- If you used `DiffConvEncoder` with sampled, batched, or changing graphs,
+  rerun: layers could use another graph's edges.
+- Conformal calibration at `alpha=0.1` needs at least nine sequences, and
+  adaptive calibration files must be regenerated.
+- The METR-LA ranking of GraphKoopman above STGCN, DCRNN, and Graph WaveNet is
+  withdrawn.
+- Refit `HierarchicalGraphKoopmanModel`. The default `pool_schedule` is now
+  `"hold_perm"`, and `"per_snapshot"` refuses to fit when the kept nodes change.
+- Retrain models that used `NeighborWindowSampler`, and check that `num_hops` covers
+  the reach of the model.
+- Retrain anything fitted with more than one process.
+- Retrain models that used `bilinear_rank`: the bilinear factors never received a
+  gradient.
+- Recompute forecasts of continuous `koopman="graph"` or `"hetero_graph"` models with
+  per-node controls, and retrain those with bilinear control and a backward loss.
+- `IdentificationConfig(select_on=...)` is removed; it never had an effect.
+- `MixtureKoopmanOperator` with more than one matrix refuses `inverse_advance`, so train
+  it without a backward loss.
+- If the edges of a sequence stay the same and only their weights change, refit: the
+  weights of the first snapshot were used for every step.
+- Retrain models with `learn_topology="self_adaptive"`. `fit` never trained the graph, so
+  it stayed random, and it trained the linear step and the decoder on the edges in the
+  data, while forecasts use the learned graph.
+- Pass a function as `lr_scheduler`, such as `lambda opt: StepLR(opt, 30)`. A ready-made
+  scheduler never had an effect and is now refused.
+
+### Fixed: training and models
+
+- The default objective left the eigenvalues of `K` undetermined and long
+  rollouts diverged. `fit` now uses `default_loss_weights()`: one-step
+  prediction, autoencoding, variance-normalized forward consistency, and a
+  rollout of up to eight steps. On the quickstart of 0.16 the 29-step error falls
+  from 29.4 to below 0.1 (holding the last value gives 0.88).
+- A validation pass froze every non-dense operator, and low-rank bilinear
+  control factors, after the first step.
+- Continuous graph and hetero operators predicted with a stale generator after
+  `fit`, `restore_best_weights`, or `load_state_dict`.
+- `DiffusionConv` identified graphs by memory address and could reuse the
+  supports of a freed graph.
+- GCN, GAT, HGT, hypergraph, simplicial, sheaf, cell-complex, and geometric stacks could
+  not carry an arbitrary node signal. Each layer now adds a linear map of the node's own
+  features, and Laplacian layers are scaled by an eigenvalue bound.
+- Dense operators started with growing modes at large `latent_dim`; bounded
+  modes started where gradients vanish. Dense operators now start as small
+  rotations on the unit circle, bounded ones just inside their bound.
+- The eigenvalue penalty was silently zero above `N * d = 4096`. Graph operators
+  now use an exact block form, or above 2048 nodes a grid for undirected graphs,
+  and the penalty warns when it is skipped.
+- Rollout loss for directed hypergraph operators passes the directed incidence.
+- Gradient accumulation with structural operators no longer reuses a freed graph.
+- Stochastic models learn their noise scale instead of shrinking it to zero, and
+  `predict` follows the mean unless `sample=True`.
+- `koopman="switched"` trains its gate and every mode. Mixture, parametric, and
+  switched bounds hold under mixing and switching.
+- `predict`, `predict_at`, `evaluate`, and `spectrum` failed after
+  `fit(device="cuda")` unless you moved the data yourself. Inputs now follow the
+  model. On Apple GPUs, spectra, eigenvalue penalties, and continuous-time models
+  failed outright; they now fall back to the CPU for the missing operations.
+- `fit(device=...)` moved the caller's `HeteroData` snapshots to the device in place.
+
+- `koopman="hodge"` stepped with the graph Laplacian but reported spectra,
+  stability, and inverses for the normalized adjacency. All now use the Laplacian,
+  and `"stable"` is refused because its certificate does not hold there.
+- With orbit ties, assembled matrices, spectra, and inverses used the first orbit's
+  neighbor factor for every node. `koopman_auto_orbits` reused the first graph's
+  symmetries on any other graph of the same size; that is now an error.
+- Spectra of graph operators with one-way edges came from a solver for symmetric
+  matrices. A directed 3-cycle now gives the cube roots of unity.
+- The hypergraph filter was cached by memory address, so forecasts could use a
+  previous graph's filter. Assembled matrices could also go stale after
+  `param.data` writes, `vector_to_parameters`, or `torch.func.functional_call`.
+  All caches now compare contents, and models can be copied at any time.
+- `ContinuousGraphKoopmanOperator(sparsity="distributed").inverse_advance` stepped
+  forward instead of back, and `sparsity="block_diagonal"` reported a spectrum with
+  the coupling that its forward step ignores.
+- The matrix-free spectrum could skip an unconverged leading eigenvalue. It now
+  enlarges its search space until the leading ones converge.
+- Training windows without any observed reading turned the model into NaN.
+- Distributed training never averaged gradients. Each process trained on its own
+  shard and rank 0's weights were kept, so extra processes had no effect. Two
+  processes now match one process, including with uneven shards. The Fabric and
+  Ray Train adapters share this fix.
+- Default training of `koopman="parametric"` raised an error.
+
+- Hierarchical models trained on coarse rows that stood for different nodes at
+  consecutive steps, forecast from rescaled features, and returned one constant for
+  all dropped nodes. Kept nodes now stay fixed and unscaled, and dropped nodes are
+  interpolated from kept neighbors. `refine_unpool` now defaults to `False`, because
+  the learned correction doubled the error on held-out data in example 23.
+- `MassConservingDecoder` (affine) and `LinearConservingDecoder` passed no gradient,
+  and `PositivityDecoder` (softplus) could not be trained. All of them now train
+  inside `GraphKoopmanModel.fit`.
+- `NeighborWindowSampler` counted nodes with truncated neighborhoods in the loss,
+  which biased the neighbor coupling by 20 to 50% in our tests.
+- `export_inference_module` ignored edge weights and exported process noise.
+- Cluster subgraphs dropped edge weights.
+- Forecasts with `topology_head="sparse_candidate"` changed from call to call.
+
+### Fixed: diagnostics and classical baselines
+
+- ResDMD reported every mode as reliable when transitions did not exceed the
+  dictionary rank. It now truncates by rank, accepts held-out pairs, and marks
+  such cases as vacuous. Per-node models pool nodes as samples.
+- `subspace_invariance_report` was zero for every full-rank encoding. It is now
+  the sine of the largest principal angle, with a separate `operator_error`.
+- `spectral_residuals` used generator eigenvalues as step multipliers on
+  continuous graph models.
+- `graph_dispersion` paired wavenumbers with the wrong growth rates.
+- `discrete_lyapunov_lmi` returned a certificate for the transposed operator.
+- Granger scores condition on the target's own past.
+- Spectral clustering of continuous models used the fastest-decaying modes.
+- `OptDMDBaseline` implements Askham-Kutz variable projection. `FBDMDBaseline`
+  and TLS handle rank-deficient data. The Ulam baseline no longer adds a false
+  slow mode. Streaming DMD is accurate in single precision.
+- The VAMP-2 score no longer depends on feature units.
+- `evaluate_forecast` accepts any model with `predict(graph, steps)`.
+
+- `vamp2_score` worked in single precision and could exceed its maximum on nearly
+  collinear features (2.55 for an exact value of 0.88), which training then exploited.
+- `evaluate_topology_transfer` rebuilt models without the template's operator
+  settings.
+- `GraphDMDBaseline` skips rows with a masked lag, does not depend on channel units,
+  and gets its delays from `evaluate_forecast`.
+
+### Fixed: control, estimation, and uncertainty
+
+- `KoopmanMPC` ignored the decoder's offset, so references and output bounds were
+  shifted. Bilinear MPC linearizes along the predicted trajectory. An initial
+  output outside its box no longer makes the problem infeasible.
+- `KoopmanObserver(observation_model="decoder_jacobian")` used the wrong
+  innovation for any decoder with an offset or nonlinearity.
+- Recursive least squares forgot once per node instead of once per snapshot and
+  could diverge at steady state.
+- `JointStateTopologyObserver` was biased toward its starting operator and
+  ignored controls.
+- `method="adaptive"` is adaptive conformal inference with an online `update`.
+  Before, it covered 7 to 71 percent at a 90 percent target.
+- Conformal calibration refuses sets too small for `alpha`. Neighbor smoothing
+  keeps per-node scales.
+- The Laplace posterior narrows with better fits and more data.
+- Ensemble intervals use Student-t factors; `calibrate_residuals` adds noise.
+
+- `GraphKoopmanEnv` ignored learned and predicted topologies, and creating it froze
+  the caller's encoder and decoder for any later `fit`.
+
+### Fixed: data and evaluation
+
+- `EpidemicNetworkBenchmark` broke S + I + R = 1 for `beta > 1` and failed in
+  float64.
+- The cylinder-wake builder overstated the limit-cycle amplitude by 15%. The shipped
+  cache is rebuilt.
+- `integrate_reaction_system(method="auto")` returned NaN for stiff systems.
+- `federated_average` rounded float64 parameters to float32.
+- `StandardScaler.fit` returned NaN when masked entries were NaN.
+- Hold-last references no longer score sensors that have no reading yet with the
+  missing-value code, which had flattered model skill.
+- `IEEE118DynamicBenchmark` control inputs were one step late. Loads never affect
+  voltage in this benchmark, and its documentation now says so.
+- Unseeded `NeighborWindowSampler` draws follow `torch.manual_seed`.
+- `force=True` on dataset caches warns when no raw files were given.
+- METR-LA, PEMS, and contact loaders normalized with held-out data. Statistics
+  now come from the training split.
+- The METR-LA teaching day contains a sensor outage (59 of 201 training steps).
+  Those readings are masked, and unobserved targets are not scored.
+- GNN teaching baselines took one optimizer step per epoch. They now train on
+  mini-batches with history, early stopping, and a multi-step masked loss. The
+  Graph WaveNet skip connection is taken from the gated output.
+- One-way road links stay directed. PEMS03/04/07/08 use a 6:2:2 split.
+- `run_ray_tune` selects on validation loss.
+
 ### Added
 
-- Example `56_reaction_network_koopman.ipynb`: Michaelis-Menten with
-  species-graph, per-node, hypergraph, and bipartite encodings against
-  `hold_last`, DMD, and EDMD; ResDMD-gated implied timescales versus the
-  card oracle; a ridge operator refit on frozen encodings; atom balance
-  versus the log-floor bias; a `LinearConservingDecoder` projection on a
-  fixed-atom-budget family; and a `k_cat` shift. It runs in the
-  full-suite notebook shard only.
+- `koopman_parameterization="stable"` for per-node and graph operators in
+  discrete and continuous time. It covers every stable matrix, complex
+  eigenvalues included. For graph operators the bound holds for the whole
+  network on every undirected graph and under switching graphs. The older
+  `schur`, `lyapunov`, and `dissipative` modes force real eigenvalues.
+- `GraphDMDBaseline`: one least-squares operator shared by all nodes, with
+  delays, a constant, and quadratic terms. It needs a few snapshots and applies
+  to graphs it was not fitted on.
+- `fit(identification=...)` for `koopman="graph"`, and
+  `identify_graph_operator`, which pools trajectories on different graphs.
+- `StandardScaler` and `scaled_temporal_split`. `evaluate_forecast` gains
+  history, pooled aggregation, physical units, zero-masking, and batched
+  origins, and always reports skill against holding the last value.
+  `reference_forecasts` adds naive and linear rows.
+- `LossWeights.autoencoding` and `LossWeights.normalize_forward`.
+- Warnings for an undetermined spectrum, one-way edges on a symmetric operator,
+  badly scaled features, and a skipped eigenvalue penalty.
+- Executed benchmarks: `benchmarks/network_transfer` (forecast and spectrum on
+  unseen graphs) and `benchmarks/pems07` (12-step traffic flow in physical
+  units).
+
+### Changed
+
+- Training evaluates all snapshots of a fixed graph in one call, about three
+  times faster on CPU for plain configurations. Results are identical.
+- Generator spectra list the slowest-decaying mode first.
+  `spectrum_distance("wasserstein")` compares complex eigenvalues; use
+  `"magnitude"` for the old metric.
+- Nonlinear EDMD dictionaries include the constant function. `constrained_ls`
+  solves a constrained problem instead of rescaling `K`.
+- `markov_closure_report` tests the residual vector; `statistic="energy"` keeps
+  the old test.
+
+### Fixed: silent failures
+
+- NaN and infinite values raise in `fit`, for the neural model and the baselines: in the
+  features of training and validation data, and in controls and edge weights that the
+  model uses. They used to turn every weight into NaN.
+- Discrete fits warn about uneven timestamps, and baselines warn when they ignore
+  `control_inputs`.
+- `fit` warns when learned edges meet `koopman_adjacency="symmetric"`, which is
+  unbounded for one-way weights.
+- A graph operator with `row_stochastic` or `doubly_stochastic` factors warns: its
+  forecasts at least double at every step.
+- `IdentificationConfig(gate_resdmd=True)` raises for graph operators instead of doing
+  nothing.
+- `GraphKoopmanOperator.effective_matrix` works with `parameterization="symplectic"`,
+  and `leave_one_regime_out` accepts double precision.
+- A failed `enable_online_adaptation` no longer leaves the encoder frozen.
+- `GraphDMDBaseline` warns about one-way edges with `adjacency="symmetric"`, and
+  `monitor_critical_transition` warns when an eigenvalue equal to 1 hides the margin.
+- `KoopmanSparsityLoss` counted only the first orbit's self matrix and ignored higher
+  hops.
+- Baselines that fit one trajectory say so when they get a `MultiTrajectory`.
+- Edge weights that change while the edges stay the same count as a changing graph.
+- Timestamps are kept in double precision. In single precision, Unix times 60 seconds
+  apart were rejected or rounded to other time steps.
+- `fit(identification=...)` leaves out missing readings for per-node operators too, and
+  so does its report.
+- `fit` and the distributed loops train the graph of `learn_topology="self_adaptive"`. Its
+  parameters were created after the optimizer, which therefore missed them.
+  `KoopmanLightningModule` refuses such a model until its graph has a size, and one with
+  `koopman_auto_orbits=True` until its node groups are known.
+- With `learn_topology="self_adaptive"`, the loss terms, `KoopmanObserver`,
+  `JointStateTopologyObserver`, `BayesianKoopmanUQ`, `KoopmanMPC`, `TubeKoopmanMPC`,
+  `decode_mode_shapes`, and `identify_sparse_dynamics` use the learned graph, as forecasts
+  do. They used the edges in the data. Physics features and known equations keep the edges
+  in the data.
+- `KoopmanObserver`, `JointStateTopologyObserver`, and `BayesianKoopmanUQ` use the graph
+  after each step, as forecasts do. So does the decoder in one-step training, which used
+  the graph before the step. Results change for graphs that vary over time. The three
+  classes refuse models that predict their edges in every step
+  (`recursive_training=True`).
+- `BayesianKoopmanUQ` refuses `koopman="hodge"`, `koopman_filter_degree` other than 1, and
+  node groups, and `JointStateTopologyObserver` refuses node groups and `koopman="hodge"`.
+  They ignored part of these operators, and sampling forecasts overwrote the matrices of
+  all groups.
+- In full-batch training without validation data, `restore_best_weights` and
+  `checkpoint_path` keep the weights that had the best loss. They kept the weights one
+  update later, which could be much worse when training diverged.
+- `save` refuses your own subclasses of built-in operators, encoders, and decoders. They
+  were loaded as the built-in class.
+- `evaluate(include_resdmd=True)` works with `n_delays > 1` and no longer depends on
+  dropout. Mode residuals of delay models leave out the first states, whose history is
+  padded with zeros.
+- `KoopmanSparsityLoss` counts the neighbor matrices of continuous and typed graph
+  operators, `K_bwd` of directed hypergraph operators, and every matrix of switched,
+  mixture, and parametric ones. The eigenvalue penalty of these three averages over their
+  matrices; it used one matrix or their average.
+- Continuous operators treated a time step below 1e-8 as zero, and `predict_at` of
+  discrete models accepted wrong steps when `time_step` was that small.
+- `MpEDMDBaseline` no longer fails on data with small values.
+- Classical baselines, the uncertainty tools, and `spectral_residuals` warn when they
+  ignore masks. `evaluate` of a continuous model and `spectral_residuals` warn when they
+  ignore timestamps that differ from the time step.
+- `KoopmanObserver`, `BayesianKoopmanUQ`, `KoopmanMPC`, and `GraphKoopmanEnv` refuse
+  models with `n_delays > 1` instead of failing later with an unrelated error.
+- A download with the wrong checksum is deleted.
+- `fit(batch_graphs=True)` sets missing readings to zero, as the default path does. It
+  trained on whatever value was filled in.
+- `bound_metric` covers the matrices of every node group. It read the first group only.
+  Typed operators refuse node groups in a distributed spectrum, and skip the eigenvalue
+  penalty there with a warning. Both had the same fault.
+- Typed operators refuse `normalization="random_walk"` with different `latent_dims`: the
+  coupling between node types was zero.
+- `evaluate_topology_transfer` starts `DiffConvEncoder` and `SheafGNNEncoder` from new
+  weights. They kept the trained ones. It also
+  works with control inputs and on GPUs.
+- The CSV and TensorBoard loggers write the `topology` and `presence` terms.
+- `LeaderboardProtocol(zscore=False)` keeps the units. It standardized the data anyway.
+- Benchmark manifests and summaries refuse a text where they need a list. They split it
+  into letters.
+- `estimate_coupling_from_snapshots` warns when it ignores masks.
+- `set_dense_matrix`, `set_dense_matrices`, and `set_basis_factors` leave the operator as
+  it was if an argument is wrong.
+- `fit(checkpoint_path=...)` refuses a model that cannot be saved before training, not
+  after.
+- `CsvFitLogger(overwrite=False)` refuses a file with other columns.
+- `HierarchicalGraphKoopmanModel.spectrum` with one node type and several relations gave
+  wrong eigenvalues unless `koopman_edge_types` was sorted by name. Models now keep these
+  relations sorted, so a matrix always belongs to the relation it is labeled with, and
+  refuse an operator of your own in another order. Checkpoints with another order load
+  with corrected labels and give the same forecasts as before. Unnamed relations are
+  sorted too: `r10` comes before `r2`.
+- `export_inference_module` refuses hypergraph encoders. It used the pairwise edges as
+  hyperedges.
+- Physics observables of models with `n_delays > 1` see zeros for missing readings, as
+  without delays.
+- `dense_hyperedge_normalized_adjacency` returns a copy. Changing the result in place
+  changed later results.
+- `receptive_field_hops` counts every step of diffusion layers, so `fit` now warns when
+  they reach further than the operator.
+- `ReactionNetworkBenchmark.generate_from_card` refuses unknown simulators, and
+  `ReactionDataset.subset` accepts a boolean mask. It read the mask as indices.
+- `prepare_ddp_model` raises an error when `WORLD_SIZE` is set and no process group is
+  running. Each process would have trained alone.
+- `koopman-graph train` checks `checkpoint.format` before training, not after.
+- `koopman-graph` reports a missing PyYAML, a damaged data file, and an incomplete data
+  section as an error message instead of a traceback.
+- `export_inference_module` works for `koopman="graph"` with bounded matrices, such as
+  `koopman_parameterization="stable"`. It raised an error.
+- `save` refuses a `GraphKoopmanOperator` with `adjacency="laplacian"`, which could not be
+  loaded again. On undirected graphs with one hop, `koopman="hodge"` is the same operator
+  and can be saved.
+- `mode_amplitudes` raises `DefectiveSpectrumError` when the modes are dependent to
+  working precision. It returned amplitudes of any size with only a warning. Many
+  defective matrices still give only the warning, because rounding hides the defect.
+- `koopman-graph train` is reproducible: `fit.seed` defaults to 0.
+- Removed `interop.topologicx.require_topologicx`, which imported a package that does
+  not exist.
+
+### Fixed: operators and inference calls
+
+- `koopman_parameterization="stable"` could break its own guarantee in single precision.
+  With large parameters, rounding pushed the spectral radius past the bound, in extreme
+  cases by orders of magnitude, and continuous generators could get growing modes. The
+  matrices are now measured in double precision and corrected when needed; all others are
+  unchanged bit for bit.
+- Low-rank bilinear control never trained, because both factors started at zero.
+- Continuous graph and hetero operators counted per-node bilinear control twice,
+  approximated per-node additive control, and ignored the bilinear term in
+  `inverse_advance`. All are now exact.
+- `ContinuousHeteroGraphKoopmanOperator(sparsity="block_diagonal")` reported a spectrum
+  with the relations that its step ignores.
+- `koopman_sparsity="distributed"` returned an identity matrix as eigenvectors. It now
+  returns the computed modes, one column each.
+- With orbit ties and `sparsity="distributed"`, the spectrum and the eigenvalue penalty
+  used the first orbit's matrices for every node.
+- `inverse_advance` did not undo the step for parametric operators with bilinear
+  control, or for equivariant operators given `inverse_matrix`.
+- `expm_action` of the matrix-free operators failed in single precision and was wrong
+  for large norms; `rmatvec` was wrong for one-way edges.
+- `koopman_spectral_clustering` failed for every model with a per-node operator.
+- `koopman="hypergraph"` with `koopman_auto_orbits=True` could not be fitted.
+- `run_ray_tune(storage_path=...)` failed with current versions of Ray, and changed URIs
+  such as `s3://` into local paths.
+- `leading_eigpairs` failed for operators with several hops.
+- Training with an eigenvalue penalty and `koopman_sparsity="distributed"` failed for
+  one-way graphs, node groups, and typed operators.
+- `export_onnx` failed for the modules that `export_inference_module` returns. The files
+  it writes have not been tested.
+- `HierarchicalGraphKoopmanModel.predict` accepts future graphs without node features.
+- `compute_card_oracle` works for reactor cards with one fixed input, and
+  `integrate_reaction_system` accepts a single time with stiff methods.
+- `koopman_parameterization="auxiliary_spectral"` failed with one latent coordinate, and
+  with batches of states and controls per node.
+- `HeteroGraphKoopmanOperator.reset_parameters` failed with different `latent_dims`.
+- Node groups with bilinear control, a single snapshot passed to `fit`, and missing node
+  features raise errors that name the problem.
+- `save` refuses switched and mixture operators unless they have two matrices, which could
+  not be loaded again.
+- `compute_isotypic_decomposition` split repeated representations, and `multiplicities`
+  repeated `dimensions`.
+- `PersistenceRegularizer` passed no gradient.
+- `identify_sparse_dynamics`, `KoopmanMPC`, `KoopmanObserver`, and `adapt_step` ran with
+  dropout on when the model was in training mode.
+- `explain_representation` ignored edge weights and unfroze frozen parameters.
+- `fit` with observation masks failed for `HypergraphEncoder` and
+  `InvariantGeometryEncoder`.
+- `predict_at` drew noise for stochastic models with several edge types.
+- `materialize_reverse_relation_edges` dropped edge weights.
+- `DelayEmbeddingEncoder` refuses encoders that need hyperedges, faces, positions, or
+  typed edges, and `export_inference_module` refuses models that predict their edges.
+
+### Fixed: GPUs and several processes
+
+- With the model on a GPU and the data on the CPU, `encode`, `spectral_residuals`,
+  `adapt_step`, `explain_representation`, `decode_mode_shapes`, and the uncertainty tools
+  failed. They now move their inputs.
+- Operators with orbit ties kept their matrices on the CPU when trained on a GPU.
+- On Apple GPUs, `mode_amplitudes` and `spectral_residuals` reported every spectrum as
+  defective.
+- On Apple GPUs, closed-form identification, conserving decoders, sparse regression, and
+  several diagnostics failed for lack of double precision. Those steps now run on the CPU.
+- Several processes match one when rollout starts are set and trajectories differ in
+  length.
+- `run_ray_train_fit_loop` works with `koopman_auto_orbits=True`, adds the rank to the
+  seed once, and keeps the record that lets `spectrum` warn after one-step training.
+- `average_gradients` can be imported from `koopman_graph.distributed`.
+- `fit_with_fabric(devices=2)` stopped with an error because it never launched the other
+  processes.
+- `tests/known_answers/test_gpu.py` compares GPU and CPU results, and
+  `tests/distributed/test_two_workers.py` compares two workers with one process for Ray
+  Train, Lightning Fabric, and the Lightning `Trainer`.
+
+### Added: coupling and controls
+
+- `adjacency="laplacian"` for `GraphDMDBaseline` and `GraphKoopmanOperator`: a node
+  responds to the sum of differences to its neighbors, as in diffusion, circuits, and
+  the swing equation. Spectra are exact, and `"stable"` refuses it because the
+  Laplacian has no bound that holds for every graph.
+- `GraphDMDBaseline(filter_degree=0)` ignores the graph. Use it as a control.
+- Graph-free autoregressions in the PEMS07 benchmark. They match the graph operator,
+  so the graph does not help on that dataset, and the documentation says so.
+
+### Documentation
+
+- The transfer benchmark scores the cosine and sine of the oscillators only. It also
+  counted their natural frequency, a constant that every model is given, so its errors
+  were 5 to 10% too low. A new table compares models fitted to a recording of the
+  network itself, where plain DMD is the most accurate on Kuramoto oscillators.
+- New landing page and README, an animated forecast on an unseen power grid, and
+  figures that come from the scripts in `docs/figures/`. Tests check the numbers
+  quoted beside them.
+- New page "Koopman operators on graphs": the idea, how to read a spectrum, and why
+  learned frequencies and decay rates can differ from the exact ones.
+- New notebook `57_grid_waves_unseen_network.ipynb`: fit on small grids, forecast a
+  larger one, read its modes, and ask what happens when tie lines are lost.
+- The tutorials page is a gallery with one figure per notebook. Notebook text was
+  revised, and results are compared with a simple reference.
+- The API reference is split into one page per topic with links between types.
+- The quickstart, installation, data, FAQ, capabilities, limitations, and guide pages
+  were rewritten. Tests run the code on them.
+- `pip install "koopman-graph[examples]"` installs what the notebooks import, except the
+  solver for notebook 31, which is in the `mpc` extra.
+- Docstrings list the errors they raise, and tests compare the parameters and defaults
+  that they state with the code.
+
+### Added: reaction-network material
+
+- Example `56_reaction_network_koopman.ipynb`: Michaelis-Menten forecasts with
+  polynomial EDMD, DMD, and a neural species-graph model against holding the last
+  value; a refitted operator; atom balance with a projection; and a `k_cat` shift.
 - `docs/source/reaction.rst` guide page for
   `koopman_graph.datasets.reaction` (cards, encodings, oracles,
   recommended workflow, limitations), linked from the toctree and the
   tutorial gallery.
 - FAIR dataset cards for the six reaction-network datasets in
   `docs/source/data.rst` (scope, size, format, units, oracle, source,
-  license, limitations, version), and a "Reaction networks" group plus a
-  `ReactionNetworkBenchmark` row in `docs/source/capabilities.rst`. The
+  license, limitations, version). The
   Cantera card names its mechanism source: Cantera 3.2.0's `h2o2.yaml`,
   a hydrogen-oxygen submechanism of GRI-Mech 3.0.
 - `ReactionNetworkBenchmark.generate_from_card` generates a dataset from
@@ -41,12 +485,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compares regenerations within `rtol=1e-5`. CI `benchmark-smoke`
   verifies the new manifests, and `tests/benchmark/test_smoke.py` covers
   both directories.
-- A "Reaction networks" section in `docs/source/limitations.rst`: the
-  log-floor bias, enforced balance only for a fixed atom budget,
-  discrete-only hypergraph operators, export refusals, per-node-only MPC,
-  process noise versus chemical noise, Cantera trajectories as
-  simulations of a published mechanism, and the compact, identity-bound
-  v0.16 payloads.
 
 ## [0.16.0] - 2026-10-15
 

@@ -1,7 +1,7 @@
-"""Closed-form sparse identification of graph Koopman factors.
+"""Sparse least-squares fit of a graph Koopman operator.
 
-Fits shared :math:`K_{\\mathrm{self}}` / :math:`K_{\\mathrm{nbr}}` on frozen
-node latents for the one-tap map
+Finds which entries of the self matrix :math:`K_{\\mathrm{self}}` and the neighbor
+matrix :math:`K_{\\mathrm{nbr}}` are needed in
 
 .. math::
 
@@ -11,16 +11,13 @@ node latents for the one-tap map
     +
     (\\hat A Z_t) K_{\\mathrm{nbr}}^{\\top}.
 
-STLSQ (Brunton et al., 2016) or a proximal group-threshold iteration
-selects support; an unpenalized least-squares refit follows. This is
-**not** :func:`~koopman_graph.analysis.identify_sparse_dynamics`
-(library :math:`\\Theta(z)`, not factor :math:`K`), **not**
-:class:`~koopman_graph.losses.KoopmanSparsityLoss` (training penalty),
-and **not** Pan et al. (2021) multi-task EDMD dictionary pruning.
+Small entries or groups are removed by sequential thresholding (Brunton et al., 2016) or
+by a group-lasso iteration, and the remaining ones are fitted again without penalty.
 
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`. Dual random-walk and polynomial
-:math:`P>1` maps are out of scope.
+To make an operator sparse while training a model, use
+:class:`~koopman_graph.losses.KoopmanSparsityLoss`. To find polynomial equations for the
+latent states, use :func:`~koopman_graph.analysis.identify_sparse_dynamics`. Pan et al.
+(2021) prune an EDMD dictionary by multi-task feature learning, a different problem.
 
 References
 ----------
@@ -44,6 +41,7 @@ from typing import Literal
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.graph_utils.topology import (
     dense_random_walk_normalized_adjacency,
     dense_symmetric_normalized_adjacency,
@@ -72,30 +70,29 @@ _ADJACENCIES = frozenset({"symmetric", "random_walk"})
 
 @dataclass(frozen=True)
 class SparseFactorReport:
-    """Sparse one-tap graph-factor fit on frozen encodings.
+    """Sparse matrices of a graph operator.
 
-    ``K_self`` / ``K_nbr`` follow the package row convention
-    ``Z_next = Z @ K_self.T + (Â Z) @ K_nbr.T``. Inactive entries are
-    exactly zero after the unpenalized refit.
+    The matrices act on row vectors, ``Z_next = Z @ K_self.T + (Â Z) @ K_nbr.T``.
+    Removed entries are exactly zero.
 
     Attributes
     ----------
     K_self, K_nbr : Tensor
-        Identified factors with shape ``(d, d)``.
+        Self and neighbor matrices with shape ``(d, d)``.
     active_mask_self, active_mask_nbr : Tensor
-        Boolean masks with the same shape as the factors.
+        ``True`` for entries that were kept.
     residual : float
-        Mean squared residual of the refit map on the stacked pairs.
+        Mean squared one-step error in latent space.
     nnz : int
-        Number of nonzero entries in both factors.
+        Number of nonzero entries in both matrices.
     n_samples : int
-        Number of node×transition rows in the stacked design.
+        Number of transitions, counting nodes separately.
     method : {"stlsq", "group_lasso"}
-        Support selector.
+        Method used to select entries.
     group : {"none", "self_nbr", "orbit"}
-        Grouping used for thresholding.
+        Which entries were kept or removed together.
     threshold : float
-        Absolute (STLSQ) or group-norm (group-lasso) cutoff.
+        Threshold used.
     """
 
     K_self: Tensor
@@ -110,13 +107,12 @@ class SparseFactorReport:
     threshold: float
 
     def __post_init__(self) -> None:
-        """Validate factor shapes, residual, and counts.
+        """Check shapes, error, and counts.
 
         Raises
         ------
         ValueError
-            If shapes disagree, ``residual`` is non-finite, or counts
-            are invalid.
+            If the shapes differ, ``residual`` is not finite, or a count is invalid.
         """
         if self.K_self.shape != self.K_nbr.shape:
             msg = (
@@ -148,17 +144,17 @@ class SparseFactorReport:
 
 
 def _finite_float(value: float) -> bool:
-    """Return whether ``value`` is a finite Python float.
+    """Return whether a number is finite.
 
     Parameters
     ----------
     value : float
-        Scalar to test.
+        Number to test.
 
     Returns
     -------
     bool
-        ``True`` when ``value`` is finite.
+        ``False`` for infinite values and NaN.
     """
     return value == value and value not in (float("inf"), float("-inf"))
 
@@ -171,30 +167,30 @@ def _assemble_adjacency(
     dtype: torch.dtype,
     adjacency: SparseFactorAdjacency,
 ) -> Tensor:
-    """Build dense :math:`\\hat A` matching the one-tap graph operator.
+    """Build the normalized adjacency matrix :math:`\\hat A`.
 
     Parameters
     ----------
     edge_index : Tensor
-        COO edges with shape ``(2, E)``.
+        Edges with shape ``(2, E)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     edge_weight : Tensor or None
-        Optional non-negative weights with shape ``(E,)``.
+        Edge weights with shape ``(E,)``, non-negative.
     dtype : torch.dtype
-        Floating dtype of the encodings.
+        Data type of the encodings.
     adjacency : {"symmetric", "random_walk"}
         Normalization.
 
     Returns
     -------
     Tensor
-        Dense ``(N, N)`` shift.
+        Dense matrix with shape ``(N, N)``.
 
     Raises
     ------
     ValueError
-        If ``edge_index`` is not ``(2, E)`` or indices exceed ``N``.
+        If ``edge_index`` has the wrong shape or refers to missing nodes.
     """
     if edge_index.ndim != 2 or edge_index.shape[0] != 2:
         msg = (
@@ -230,20 +226,19 @@ def _stacked_design(
     z_pairs: Tensor,
     adjacency: Tensor,
 ) -> tuple[Tensor, Tensor]:
-    """Stack consecutive pairs into ``X = [Z | ÂZ]`` and ``Y = Z_next``.
+    """Build the regressors ``[Z | ÂZ]`` and targets ``Z_next``.
 
     Parameters
     ----------
     z_pairs : Tensor
         Encodings with shape ``(T, N, d)``.
     adjacency : Tensor
-        Dense ``Â`` with shape ``(N, N)``.
+        Normalized adjacency with shape ``(N, N)``.
 
     Returns
     -------
     tuple of Tensor
-        ``X`` with shape ``((T-1) N, 2d)`` and ``Y`` with shape
-        ``((T-1) N, d)``.
+        Regressors with shape ``((T-1) N, 2d)`` and targets with shape ``((T-1) N, d)``.
     """
     current = z_pairs[:-1]
     target = z_pairs[1:]
@@ -261,16 +256,16 @@ def _group_masks(
     *,
     device: torch.device,
 ) -> tuple[Tensor, ...]:
-    """Boolean masks over the stacked solution ``(2d, d)``.
+    """Return one mask per group of entries in the stacked solution.
 
     Parameters
     ----------
     group : {"none", "self_nbr", "orbit"}
-        Grouping.
+        Which entries belong together.
     latent_dim : int
-        Factor width ``d``.
+        Latent width ``d``.
     device : torch.device
-        Device of the encodings.
+        Device of the masks.
 
     Returns
     -------
@@ -306,21 +301,21 @@ def _threshold_groups(
     masks: tuple[Tensor, ...],
     threshold: float,
 ) -> Tensor:
-    """Zero groups whose Euclidean norm is below ``threshold``.
+    """Set groups with a Euclidean norm below ``threshold`` to zero.
 
     Parameters
     ----------
     solution : Tensor
-        Stacked ``[K_self.T; K_nbr.T]`` with shape ``(2d, d)``.
+        Stacked matrices ``[K_self.T; K_nbr.T]`` with shape ``(2d, d)``.
     masks : tuple of Tensor
-        Group membership masks.
+        One mask per group.
     threshold : float
-        Group-norm cutoff (absolute value when a group is one entry).
+        Smallest norm to keep. For single entries this is the absolute value.
 
     Returns
     -------
     Tensor
-        Thresholded copy of ``solution``.
+        Copy of ``solution`` with small groups removed.
     """
     out = solution.clone()
     for mask in masks:
@@ -335,21 +330,21 @@ def _refit_on_support(
     target: Tensor,
     support: Tensor,
 ) -> Tensor:
-    """Unpenalized least squares on the remaining entries of ``S``.
+    """Fit the kept entries again by least squares without penalty.
 
     Parameters
     ----------
     design : Tensor
-        Stacked ``X`` with shape ``(M, 2d)``.
+        Regressors with shape ``(M, 2d)``.
     target : Tensor
-        Stacked ``Y`` with shape ``(M, d)``.
+        Targets with shape ``(M, d)``.
     support : Tensor
-        Boolean mask with shape ``(2d, d)``.
+        ``True`` for kept entries, shape ``(2d, d)``.
 
     Returns
     -------
     Tensor
-        Refit ``S`` with inactive entries exactly zero.
+        Solution with removed entries exactly zero.
     """
     latent_dim = target.shape[1]
     solution = torch.zeros(
@@ -383,23 +378,23 @@ def _stlsq_factors(
     threshold: float,
     max_iter: int,
 ) -> Tensor:
-    """Sequentially thresholded least squares on stacked factor columns.
+    """Alternate thresholding and refitting until the kept entries settle.
 
     Parameters
     ----------
     design, target : Tensor
-        Stacked regression pair.
+        Regressors and targets.
     masks : tuple of Tensor
-        Group masks.
+        One mask per group.
     threshold : float
-        Group-norm cutoff.
+        Smallest group norm to keep.
     max_iter : int
-        Maximum STLSQ iterations.
+        Largest number of iterations.
 
     Returns
     -------
     Tensor
-        Sparse stacked solution.
+        Sparse solution with shape ``(2d, d)``.
     """
     solution = torch.linalg.lstsq(design, target).solution
     for _ in range(max_iter):
@@ -418,21 +413,21 @@ def _group_soft_threshold(
     masks: tuple[Tensor, ...],
     tau: float,
 ) -> Tensor:
-    """Proximal group soft-threshold with scale ``tau``.
+    """Shrink the norm of each group by ``tau``, or to zero.
 
     Parameters
     ----------
     solution : Tensor
-        Current stacked map.
+        Stacked matrices.
     masks : tuple of Tensor
-        Group masks.
+        One mask per group.
     tau : float
-        ``step * lambda`` shrinkage.
+        Amount of shrinkage.
 
     Returns
     -------
     Tensor
-        Shrinkage of each group.
+        Shrunken copy of ``solution``.
     """
     out = solution.clone()
     for mask in masks:
@@ -453,26 +448,26 @@ def _ista_group_lasso(
     threshold: float,
     max_iter: int,
 ) -> Tensor:
-    """ISTA group-lasso followed by a hard group cutoff and unpenalized refit.
+    """Select groups with a group-lasso iteration, then refit.
 
     Parameters
     ----------
     design, target : Tensor
-        Stacked regression pair.
+        Regressors and targets.
     masks : tuple of Tensor
-        Group masks.
+        One mask per group.
     threshold : float
-        Penalty ``λ`` and post-ISTA group-norm cutoff.
+        Penalty ``λ``, also used as the smallest group norm to keep.
     max_iter : int
-        Maximum ISTA steps.
+        Largest number of iterations.
 
     Returns
     -------
     Tensor
-        Sparse stacked solution after refit.
+        Sparse solution with shape ``(2d, d)``.
     """
     gram = design.T @ design
-    lipschitz = torch.linalg.eigvalsh(gram).amax()
+    lipschitz = _linalg.eigvalsh(gram).amax()
     step = 1.0 / float(lipschitz.clamp(min=1e-12).item())
     solution = torch.linalg.lstsq(design, target).solution
     for _ in range(max_iter):
@@ -501,50 +496,47 @@ def identify_sparse_graph_factors(
     adjacency: SparseFactorAdjacency = "symmetric",
     max_iter: int | None = None,
 ) -> SparseFactorReport:
-    """Identify sparse :math:`K_{\\mathrm{self}}` / :math:`K_{\\mathrm{nbr}}`.
+    """Fit a graph operator with as few nonzero entries as possible.
 
-    Distinct from :func:`~koopman_graph.analysis.identify_sparse_dynamics`
-    and :class:`~koopman_graph.losses.KoopmanSparsityLoss`. Existing L1
-    training and latent SINDy paths still ship. This is not Pan et al.
-    (2021) multi-task EDMD dictionary pruning.
+    Compare the residual at several thresholds. It rises sharply once needed entries are
+    removed.
 
     Parameters
     ----------
     z_pairs : Tensor
-        Consecutive frozen encodings with shape ``(T, N, d)``, ``T >= 2``.
+        Encodings of consecutive snapshots with shape ``(T, N, d)`` and ``T >= 2``.
     edge_index : Tensor
-        COO topology with shape ``(2, E)``.
+        Edges with shape ``(2, E)``.
     group : {"none", "self_nbr", "orbit"}, optional
-        ``"none"`` is elementwise; ``"self_nbr"`` treats each factor as
-        one group; ``"orbit"`` groups latent **rows** (row ``i`` of
-        both factors). Default is ``"self_nbr"``.
+        Which entries are kept or removed together. ``"self_nbr"`` (default) treats each
+        matrix as one group and thus tests whether neighbors matter at all. ``"none"``
+        treats every entry separately. ``"orbit"`` groups row ``i`` of both matrices,
+        which holds everything that drives latent coordinate ``i``.
     method : {"stlsq", "group_lasso"}, optional
-        ``"stlsq"`` is sequentially thresholded least squares.
-        ``"group_lasso"`` is ISTA group soft-threshold (teaching-thin),
-        then the same unpenalized refit. Default is ``"stlsq"``.
+        ``"stlsq"`` (default) is sequentially thresholded least squares.
+        ``"group_lasso"`` shrinks groups by proximal gradient steps. Both end with a fit
+        without penalty.
     threshold : float
-        Non-negative cutoff. STLSQ uses group Euclidean norms (absolute
-        value for ``group="none"``). Group-lasso uses the same value as
-        ``λ`` and as the post-ISTA cutoff.
+        Smallest group norm to keep, or smallest absolute value for ``group="none"``.
+        The group lasso also uses it as the penalty weight ``λ``.
     edge_weight : Tensor or None, optional
-        Optional edge weights with shape ``(E,)``. Default is ``None``.
+        Edge weights with shape ``(E,)``. ``None`` (default) weights every edge equally.
     adjacency : {"symmetric", "random_walk"}, optional
-        Shift used to form ``Â Z``. Dual random-walk is refused.
-        Default is ``"symmetric"``.
+        Normalization of the adjacency matrix. Default is ``"symmetric"``. Use the one
+        of the model that produced the encodings.
     max_iter : int or None, optional
-        Iteration cap. Default is ``10`` for STLSQ and ``200`` for
-        group-lasso.
+        Largest number of iterations. ``None`` (default) means ``10`` for ``"stlsq"``
+        and ``200`` for ``"group_lasso"``.
 
     Returns
     -------
     SparseFactorReport
-        Factors, masks, residual, and metadata.
+        Matrices, kept entries, and residual.
 
     Raises
     ------
     ValueError
-        If shapes, ``group``, ``method``, ``adjacency``, or
-        ``threshold`` are invalid, or ``T < 2``.
+        If a shape or argument is invalid, or ``T < 2``.
     """
     if group not in _GROUPS:
         msg = f"group must be one of {sorted(_GROUPS)}, got {group!r}"
@@ -586,6 +578,7 @@ def identify_sparse_graph_factors(
         msg = f"max_iter must be >= 1, got {resolved_iter}"
         raise ValueError(msg)
 
+    z_pairs = _linalg.on_solver_device(z_pairs)
     shift = _assemble_adjacency(
         edge_index,
         num_nodes=num_nodes,

@@ -1,4 +1,4 @@
-"""Masked MSE and worst-case reconstruction losses."""
+"""Prediction errors: mean over observed nodes, and maximum over nodes."""
 
 from __future__ import annotations
 
@@ -11,33 +11,29 @@ def masked_mse_loss(
     target: Tensor,
     mask: Tensor,
 ) -> Tensor:
-    """Compute mean squared error over contributing nodes only.
+    """Return the mean squared error over the nodes marked in a mask.
 
-    Averages squared errors over all feature channels of masked nodes::
+    For the set ``O`` of marked nodes this is::
 
         sum_{n in O, f} (pred_{n,f} - target_{n,f})^2 / (|O| * feature_dim)
 
-    The denominator uses the count of contributing nodes ``|O|``, not the
-    padded universe size ``N_max``. Callers should pass a mask that already
-    composes presence and observation (see
-    :meth:`~koopman_graph.data.GraphSnapshotSequence.loss_mask_at`) so inactive
-    or unobserved rows neither contribute to the numerator nor inflate the
-    mean.
+    Unmarked nodes affect neither the sum nor the number of entries. For sequences with
+    missing nodes or readings, use the mask from
+    :meth:`~koopman_graph.data.GraphSnapshotSequence.loss_mask_at`.
 
     Parameters
     ----------
     prediction : Tensor
         Predicted node features with shape ``(num_nodes, feature_dim)``.
     target : Tensor
-        Ground-truth node features with the same shape as ``prediction``.
+        Observed node features with the same shape.
     mask : Tensor
-        Boolean node mask with shape ``(num_nodes,)``. ``True`` marks a
-        contributing node included in the average.
+        Boolean mask with shape ``(num_nodes,)``. ``True`` marks nodes that count.
 
     Returns
     -------
     Tensor
-        Scalar masked mean squared error.
+        The error. Zero if no node is observed.
     """
     node_mask = mask.to(device=prediction.device, dtype=prediction.dtype)
     expanded = node_mask.unsqueeze(-1)
@@ -49,18 +45,13 @@ def masked_mse_loss(
 
 
 class WorstCaseReconstructionLoss(nn.Module):
-    """Batch :math:`L_\\infty`-style reconstruction penalty (robust training).
+    """Largest mean squared error of any node.
 
-    For a prediction/target pair, computes per-node mean squared error over
-    feature channels, then takes the maximum over nodes (optionally restricted
-    to an observation mask). This is an **empirical robust training term** that
-    emphasizes hard nodes within a batch/pair. It is **not** a PAC,
-    :math:`L_\\infty`, or generalization-error certificate.
+    The mean loss can hide a few nodes with large errors. Added with a small weight,
+    this term makes training work on them.
 
-    Notes
-    -----
-    Prefer reporting this alongside mean MSE rather than claiming max-error
-    training “bounds generalization error.”
+    It controls the error on the training data, not on new data. Judge generalization on
+    held-out data.
     """
 
     def forward(
@@ -69,28 +60,26 @@ class WorstCaseReconstructionLoss(nn.Module):
         target: Tensor,
         mask: Tensor | None = None,
     ) -> Tensor:
-        """Compute the max per-node MSE between ``prediction`` and ``target``.
+        """Return the largest error over the nodes.
 
         Parameters
         ----------
         prediction : Tensor
             Predicted node features with shape ``(num_nodes, feature_dim)``.
         target : Tensor
-            Ground-truth node features with the same shape as ``prediction``.
+            Observed node features with the same shape.
         mask : Tensor or None, optional
-            Boolean node mask with shape ``(num_nodes,)``. When provided, the
-            max is taken only over observed nodes.
+            Observed nodes, with shape ``(num_nodes,)``. Only they count.
 
         Returns
         -------
         Tensor
-            Scalar worst-case (max over nodes) mean-squared error.
+            Largest mean squared error of a node. Zero if ``mask`` marks no node.
 
         Raises
         ------
         ValueError
-            If ``mask`` is provided but has the wrong length, or no nodes remain
-            after masking.
+            If ``mask`` has the wrong length.
         """
         node_mse = (prediction - target).square().mean(dim=-1)
         if mask is None:

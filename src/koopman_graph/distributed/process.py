@@ -1,21 +1,7 @@
-"""Process-group and rank helpers for distributed training.
+"""Information about the processes of a training run.
 
-Framework-agnostic wrappers around :mod:`torch.distributed`. When the
-process group is unavailable or not initialized, helpers behave as a
-single-process job (rank ``0``, world size ``1``, no-op barrier).
-
-Backend default for :func:`init_process_group_from_env`:
-
-* ``nccl`` when CUDA is available and the intended world size is greater
-  than ``1``
-* ``gloo`` otherwise (CPU / CI)
-
-Multi-process gloo smoke coverage lives in
-``tests/distributed/test_distributed_ddp.py`` and
-``tests/distributed/test_hetero_distributed.py``
-(``@pytest.mark.distributed``, opt-in via
-``KOOPMAN_GRAPH_DISTRIBUTED_TESTS=1``); this module's unit tests cover the
-single-process defaults only.
+Without a process group every function behaves as in a single process: rank ``0``, world
+size ``1``, and nothing to wait for.
 """
 
 from __future__ import annotations
@@ -24,8 +10,10 @@ import os
 
 import torch
 import torch.distributed as dist
+from torch import Tensor, nn
 
 __all__ = [
+    "average_gradients",
     "barrier",
     "get_rank",
     "get_world_size",
@@ -35,24 +23,23 @@ __all__ = [
 
 
 def _is_initialized() -> bool:
-    """Return whether a default process group is active.
+    """Return whether a process group is active.
 
     Returns
     -------
     bool
-        ``True`` when :mod:`torch.distributed` is available and initialized.
+        ``True`` after :mod:`torch.distributed` was initialized.
     """
     return dist.is_available() and dist.is_initialized()
 
 
 def get_rank() -> int:
-    """Return the global rank, or ``0`` when distributed is inactive.
+    """Return the number of this process, starting at 0.
 
     Returns
     -------
     int
-        Process rank in ``[0, world_size)``, or ``0`` if
-        :mod:`torch.distributed` is unavailable or not initialized.
+        Rank in ``[0, world_size)``, or ``0`` without a process group.
     """
     if not _is_initialized():
         return 0
@@ -60,12 +47,12 @@ def get_rank() -> int:
 
 
 def get_world_size() -> int:
-    """Return the world size, or ``1`` when distributed is inactive.
+    """Return the number of processes.
 
     Returns
     -------
     int
-        Number of processes, or ``1`` if unavailable / not initialized.
+        World size, or ``1`` without a process group.
     """
     if not _is_initialized():
         return 1
@@ -73,22 +60,22 @@ def get_world_size() -> int:
 
 
 def is_main_process() -> bool:
-    """Return ``True`` when this process should own logging / checkpoints.
+    """Return whether this process should write logs and checkpoints.
 
     Returns
     -------
     bool
-        ``True`` iff :func:`get_rank` is ``0``.
+        ``True`` for the process with rank ``0``.
     """
     return get_rank() == 0
 
 
 def barrier() -> None:
-    """Synchronize all ranks, or no-op when distributed is inactive.
+    """Wait until all processes reach this point.
 
     Notes
     -----
-    When no process group is active this function returns immediately.
+    Returns at once without a process group.
     """
     if not _is_initialized():
         return
@@ -96,12 +83,12 @@ def barrier() -> None:
 
 
 def _env_world_size() -> int | None:
-    """Parse ``WORLD_SIZE`` from the environment when present.
+    """Read the environment variable ``WORLD_SIZE``.
 
     Returns
     -------
     int or None
-        Parsed world size, or ``None`` when the variable is unset or empty.
+        Its value, or ``None`` when it is unset or empty.
     """
     raw = os.environ.get("WORLD_SIZE")
     if raw is None or raw == "":
@@ -110,17 +97,17 @@ def _env_world_size() -> int | None:
 
 
 def _default_backend(*, world_size: int) -> str:
-    """Choose ``nccl`` or ``gloo`` from CUDA visibility and world size.
+    """Choose the communication backend.
 
     Parameters
     ----------
     world_size : int
-        Intended process-group size from the environment.
+        Number of processes.
 
     Returns
     -------
     str
-        Backend name (``"nccl"`` or ``"gloo"``).
+        ``"nccl"`` for several processes on CUDA GPUs, ``"gloo"`` otherwise.
     """
     if world_size > 1 and torch.cuda.is_available():
         return "nccl"
@@ -131,28 +118,32 @@ def init_process_group_from_env(
     *,
     backend: str | None = None,
 ) -> dist.ProcessGroup | None:
-    """Initialize the default process group from ``torchrun``-style env vars.
+    """Start communication between processes launched by ``torchrun``.
 
-    Reads ``RANK``, ``WORLD_SIZE``, ``LOCAL_RANK``, ``MASTER_ADDR``, and
-    ``MASTER_PORT`` when present (as set by ``torchrun``).
+    Reads the variables that ``torchrun`` sets: ``RANK``, ``WORLD_SIZE``,
+    ``LOCAL_RANK``, ``MASTER_ADDR``, and ``MASTER_PORT``.
 
     Parameters
     ----------
     backend : str or None, optional
-        Distributed backend. When ``None``, uses ``nccl`` if CUDA is
-        available and world size ``> 1``, otherwise ``gloo``.
+        Communication backend. ``None`` (default) uses ``"nccl"`` for several processes
+        on CUDA GPUs and ``"gloo"`` otherwise.
 
     Returns
     -------
     torch.distributed.ProcessGroup or None
-        The default process group when initialized (or already
-        initialized). ``None`` when env vars are absent and the group was
-        not previously initialized (single-process no-op).
+        The process group, or ``None`` when ``WORLD_SIZE`` is not set, as in a single
+        process.
+
+    Raises
+    ------
+    ValueError
+        If ``WORLD_SIZE`` is set but one of the other variables that PyTorch needs is
+        missing.
 
     Notes
     -----
-    If a process group is already initialized, this function returns the
-    existing default group without re-initializing.
+    If a process group already exists, it is returned unchanged.
     """
     if _is_initialized():
         return dist.group.WORLD
@@ -174,3 +165,57 @@ def init_process_group_from_env(
     ):
         torch.cuda.set_device(int(local_rank))
     return dist.group.WORLD
+
+
+def average_gradients(module: nn.Module, weight: float) -> bool:
+    """Replace every gradient by its weighted mean over all processes.
+
+    PyTorch's ``DistributedDataParallel`` averages gradients only when the loss is
+    computed by calling the wrapped model. Koopman losses call the encoder, operator,
+    and decoder directly, so call this function after ``backward``. Every process must
+    call it once per optimizer step.
+
+    Parameters
+    ----------
+    module : nn.Module
+        Model with gradients.
+    weight : float
+        Number of samples in the mean loss of this process, including samples without an
+        observed target. ``0`` if it had no batch.
+
+    Returns
+    -------
+    bool
+        ``False`` when no process has gradients, so the optimizer step can be skipped.
+    """
+    parameters = [p for p in module.parameters() if p.requires_grad]
+    if get_world_size() == 1:
+        return any(p.grad is not None for p in parameters)
+    device = parameters[0].device
+    # Parameters that no process used keep grad=None, as in one process.
+    used = [float(p.grad is not None) for p in parameters]
+    counts = torch.tensor([float(weight), *used], dtype=torch.float32, device=device)
+    dist.all_reduce(counts)
+    total, *users = counts.tolist()
+    if not any(users):
+        return False
+    active = [p for p, count in zip(parameters, users, strict=True) if count > 0]
+    groups: dict[torch.dtype, list[Tensor]] = {}
+    for parameter in active:
+        groups.setdefault(parameter.dtype, []).append(parameter)
+    for members in groups.values():
+        flat = torch.cat(
+            [
+                torch.zeros_like(p).flatten()
+                if p.grad is None
+                else (p.grad * weight).flatten()
+                for p in members
+            ]
+        )
+        dist.all_reduce(flat)
+        flat /= total
+        for parameter, mean in zip(
+            members, flat.split([p.numel() for p in members]), strict=True
+        ):
+            parameter.grad = mean.view_as(parameter).clone()
+    return True

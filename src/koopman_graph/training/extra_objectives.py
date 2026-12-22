@@ -1,11 +1,4 @@
-"""Extra-loss objective composition over ``ExtraLosses`` / ``LossWeights``.
-
-Owns Lie / PDE / sparsity / worst-case / VAMP-2 training-side composition
-helpers used by
-:func:`~koopman_graph.training.objectives.compute_training_loss`. Shared pair
-utilities come from :mod:`~koopman_graph.training.pair_objectives` as documented
-non-private names.
-"""
+"""Loss terms for known equations, sparsity, worst case, and VAMP-2."""
 
 from __future__ import annotations
 
@@ -46,19 +39,19 @@ _WORST_CASE_RECONSTRUCTION_LOSS = WorstCaseReconstructionLoss()
 
 
 def _snapshot_with_x(snapshot: Data, x: Tensor) -> Data:
-    """Clone a snapshot and replace its node features.
+    """Copy a snapshot with other node features.
 
     Parameters
     ----------
     snapshot : Data
-        Source graph metadata.
+        Snapshot to copy.
     x : Tensor
-        Replacement node features.
+        New node features.
 
     Returns
     -------
     Data
-        Cloned snapshot whose ``x`` attribute is ``x``.
+        The copy.
     """
     updated = snapshot.clone()
     updated.x = x
@@ -72,23 +65,29 @@ def compute_lie_consistency_loss(
     weight: float,
     extra_losses: ExtraLosses | None,
 ) -> Tensor:
-    """Average Lie consistency across snapshots when enabled.
+    """Average the disagreement between the generator and a known ``dx/dt``.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Continuous model supplying observables and latent generator.
+        Model in continuous time.
     sequence : GraphSnapshotSequence
-        Snapshots at which to evaluate the known vector field.
+        Snapshots at which the two are compared.
     weight : float
-        Active Lie loss weight; zero skips evaluation.
+        Weight of the term. Nothing is computed for zero.
     extra_losses : ExtraLosses or None
-        Fit-time known-vector-field configuration.
+        Holds the known right-hand side.
 
     Returns
     -------
     Tensor
-        Scalar mean Lie consistency loss.
+        Mean loss.
+
+    Raises
+    ------
+    ValueError
+        If ``weight`` is not zero and the model is not continuous, ``extra_losses`` has
+        no ``lie_dynamics_fn``, or a snapshot has no features.
     """
     device = next(model.parameters()).device
     if weight == 0.0:
@@ -112,36 +111,36 @@ def compute_lie_consistency_loss(
             raise ValueError(msg)
 
         def observable_fn(x: Tensor, context: Data = snapshot) -> Tensor:
-            """Observable fn.
+            """Encode node features on the graph of a snapshot.
 
             Parameters
             ----------
-            x
-                Value for ``x``.
-            context
-                Value for ``context``.
+            x : Tensor
+                Node features ``(num_nodes, channels)``.
+            context : Data, optional
+                Snapshot that supplies the graph.
 
             Returns
             -------
-            object
-                Function result.
+            Tensor
+                Latent coordinates ``(num_nodes, latent_dim)``.
             """
             return model.encode(_snapshot_with_x(context, x))
 
         def dynamics_fn(x: Tensor, context: Data = snapshot) -> Tensor:
-            """Dynamics fn.
+            """Evaluate the known right-hand side.
 
             Parameters
             ----------
-            x
-                Value for ``x``.
-            context
-                Value for ``context``.
+            x : Tensor
+                Node features ``(num_nodes, channels)``.
+            context : Data, optional
+                Snapshot that supplies the graph.
 
             Returns
             -------
-            object
-                Function result.
+            Tensor
+                ``dx/dt`` at every node.
             """
             return dynamics_from_snapshot(_snapshot_with_x(context, x))
 
@@ -164,26 +163,31 @@ def compute_pde_residual_loss(
     extra_losses: ExtraLosses | None,
     predictions: Sequence[Tensor] | None = None,
 ) -> Tensor:
-    """Average decoded-field PDE residuals across one-step predictions.
+    """Average the residual of a known equation over one-step forecasts.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model producing decoded one-step forecasts.
+        The model.
     sequence : GraphSnapshotSequence
-        Source/target pairs and graph context.
+        Training trajectory.
     weight : float
-        Active PDE loss weight; zero skips evaluation.
+        Weight of the term. Nothing is computed for zero.
     extra_losses : ExtraLosses or None
-        Fit-time PDE residual configuration.
+        Holds the residual function.
     predictions : sequence of Tensor or None, optional
-        Shared one-step decoded forecasts (length ``T - 1``). When set, skips
-        a per-pair ``model(...)`` forward.
+        One-step forecasts, if already computed. There are ``T - 1``.
 
     Returns
     -------
     Tensor
-        Scalar mean PDE residual loss.
+        Mean loss.
+
+    Raises
+    ------
+    ValueError
+        If ``weight`` is not zero and ``extra_losses`` has no ``pde_residual_fn``, or
+        ``predictions`` does not have one entry per step.
     """
     device = next(model.parameters()).device
     if weight == 0.0:
@@ -235,19 +239,19 @@ def compute_sparsity_loss(
     *,
     weight: float,
 ) -> Tensor:
-    """Compute the Koopman-matrix sparsity penalty when enabled.
+    """Return the penalty that favors a sparse operator.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose public Koopman factors are penalized.
+        Model whose matrices are penalized.
     weight : float
-        Active sparsity weight; zero skips evaluation.
+        Weight of the term. Nothing is computed for zero.
 
     Returns
     -------
     Tensor
-        Scalar sparsity penalty.
+        The penalty.
     """
     device = next(model.parameters()).device
     if weight == 0.0:
@@ -262,23 +266,23 @@ def _worst_case_pair(
     *,
     prediction: Tensor | None = None,
 ) -> Tensor:
-    """Compute worst-case reconstruction loss for one consecutive pair.
+    """Return the largest prediction error over the nodes for one step.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model implementing a single-step forward pass.
+        The model.
     sequence : GraphSnapshotSequence
-        Snapshot sequence containing the consecutive pair.
+        Training trajectory.
     timestep : int
-        Index of the source snapshot in the transition pair.
+        Position of the snapshot before the step.
     prediction : Tensor or None, optional
-        Shared one-step decoded forecast. When omitted, calls ``model(...)``.
+        Forecast, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar max-over-nodes mean-squared error for the pair.
+        Largest mean squared error of a node.
     """
     target_mask = sequence.loss_mask_at(timestep + 1)
     if prediction is None:
@@ -305,24 +309,29 @@ def compute_worst_case_reconstruction_loss(
     weight: float,
     predictions: Sequence[Tensor] | None = None,
 ) -> Tensor:
-    """Average worst-case reconstruction over consecutive pairs when enabled.
+    """Average the largest prediction error over the nodes over all steps.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model producing one-step forecasts.
+        The model.
     sequence : GraphSnapshotSequence
-        Source/target pairs.
+        Training trajectory.
     weight : float
-        Active worst-case weight; zero skips evaluation.
+        Weight of the term. Nothing is computed for zero.
     predictions : sequence of Tensor or None, optional
-        Shared one-step decoded forecasts (length ``T - 1``). When set, skips
-        a per-pair ``model(...)`` forward.
+        One-step forecasts, if already computed. There are ``T - 1``.
 
     Returns
     -------
     Tensor
-        Scalar mean of per-pair max-over-nodes MSE.
+        Mean over the steps of the largest error of a node.
+
+    Raises
+    ------
+    ValueError
+        If ``predictions`` does not have one entry per step, or ``sequence`` has fewer
+        than two snapshots.
     """
     device = next(model.parameters()).device
     if weight == 0.0:
@@ -358,27 +367,31 @@ def compute_vamp2_loss(
     weight: float,
     cache: SequenceLatentCache | None = None,
 ) -> Tensor:
-    """Topology-blind VAMP-2 precursor on flattened encoder latents.
+    """Return the negative VAMP-2 score of the latent coordinates.
 
-    Builds lag-1 feature matrices by flattening each teacher-forced latent
-    ``z_t`` to ``N · d``, then returns
-    :func:`~koopman_graph.baselines.vamp2.vamp2_loss`.
+    All nodes are flattened into one vector of length ``N · d``, so the graph is not
+    used. See :func:`~koopman_graph.baselines.vamp2.vamp2_loss`.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model providing encoder latents.
+        Model that encodes.
     sequence : GraphSnapshotSequence
-        Homogeneous trajectory with at least two snapshots.
+        Trajectory with at least two snapshots.
     weight : float
-        Active VAMP-2 weight; zero skips evaluation.
+        Weight of the term. Nothing is computed for zero.
     cache : SequenceLatentCache or None, optional
-        Shared teacher-forced latents. When ``None``, encodes ``sequence``.
+        Encoded trajectory, if already computed.
 
     Returns
     -------
     Tensor
-        Scalar ``-vamp2_score`` (unweighted).
+        The negative score, without the weight.
+
+    Raises
+    ------
+    ValueError
+        If ``weight`` is not zero and ``sequence`` has fewer than two snapshots.
     """
     device = next(model.parameters()).device
     if weight == 0.0:

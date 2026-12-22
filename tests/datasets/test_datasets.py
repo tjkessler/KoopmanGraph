@@ -276,144 +276,45 @@ def test_advection_zero_preferred_weights_keeps_self_retention_without_nan() -> 
     assert torch.allclose(sequence[1].x[3], expected_corner, atol=1e-6)
 
 
-def test_advection_grid_gat_beats_gcn_on_rollout() -> None:
-    """Verify attention helps on asymmetric advection dynamics."""
-    from koopman_graph import GATEncoder, GNNDecoder, GNNEncoder, GraphKoopmanModel
-    from koopman_graph.training import constant_loss_weights
+@pytest.mark.parametrize("name", ["GNN", "GAT", "DiffConv"])
+def test_encoders_forecast_advection_better_than_hold_last(name: str) -> None:
+    """Each encoder forecasts unseen runs far better than the last value.
 
-    sequence = AnisotropicAdvectionGridBenchmark.generate(
-        num_rows=8,
-        num_cols=8,
-        num_timesteps=30,
-        seed=0,
-    )
-    in_channels = sequence.in_channels
-    hidden = 64
-    latent = 64
-    weights = constant_loss_weights(reconstruction=1.0, forward=1.0, rollout=2.0)
-    fit_kwargs = {
-        "epochs": 80,
-        "lr": 1e-3,
-        "loss_weights": weights,
-        "rollout_horizon": 5,
-        "max_grad_norm": 1.0,
-    }
+    The encoders are not ranked: the order changes with the random start.
+    """
+    import koopman_graph as kg
 
-    gat_model = GraphKoopmanModel(
-        GATEncoder(in_channels, hidden, latent, heads=4),
-        GNNDecoder(latent, hidden, in_channels),
-        latent_dim=latent,
+    def run(seed: int) -> GraphSnapshotSequence:
+        """Simulate one run from a random field."""
+        return AnisotropicAdvectionGridBenchmark.generate(
+            num_rows=6,
+            num_cols=6,
+            num_timesteps=10,
+            seed=seed,
+            initial_state="random",
+        )
+
+    train = kg.MultiTrajectory([run(seed) for seed in range(1, 9)])
+    channels = train[0].in_channels
+    decoder = kg.DiffConvDecoder if name == "DiffConv" else kg.GNNDecoder
+    torch.manual_seed(0)  # before building: the initial weights are drawn there
+    model = kg.GraphKoopmanModel(
+        getattr(kg, f"{name}Encoder")(channels, 32, 16),
+        decoder(16, 32, channels),
+        latent_dim=16,
         time_step=0.1,
     )
-    gcn_model = GraphKoopmanModel(
-        GNNEncoder(in_channels, hidden, latent),
-        GNNDecoder(latent, hidden, in_channels),
-        latent_dim=latent,
-        time_step=0.1,
-    )
-    torch.manual_seed(0)
-    gat_model.fit(sequence, **fit_kwargs)
-    torch.manual_seed(0)
-    gcn_model.fit(sequence, **fit_kwargs)
+    model.fit(train, epochs=40, lr=5e-3, max_grad_norm=1.0)
 
-    gat_preds = gat_model.predict(sequence[0], steps=5)
-    gcn_preds = gcn_model.predict(sequence[0], steps=5)
-    ground_truth = sequence[1:6]
-    gat_mse = torch.mean(
-        torch.stack(
-            [
-                torch.mean((pred.x - truth.x) ** 2)
-                for pred, truth in zip(gat_preds, ground_truth, strict=True)
-            ]
-        )
-    )
-    gcn_mse = torch.mean(
-        torch.stack(
-            [
-                torch.mean((pred.x - truth.x) ** 2)
-                for pred, truth in zip(gcn_preds, ground_truth, strict=True)
-            ]
-        )
-    )
-    assert gat_mse < gcn_mse
-
-
-def test_advection_grid_diffconv_beats_gcn_on_rollout() -> None:
-    """Verify DiffConv beats GCN on asymmetric advection at matched capacity."""
-    from koopman_graph import (
-        DiffConvDecoder,
-        DiffConvEncoder,
-        GNNDecoder,
-        GNNEncoder,
-        GraphKoopmanModel,
-    )
-    from koopman_graph.training import constant_loss_weights
-
-    sequence = AnisotropicAdvectionGridBenchmark.generate(
-        num_rows=8,
-        num_cols=8,
-        num_timesteps=30,
-        seed=0,
-    )
-    in_channels = sequence.in_channels
-    hidden = 32
-    latent = 32
-    weights = constant_loss_weights(reconstruction=1.0, forward=1.0, rollout=2.0)
-    fit_kwargs = {
-        "epochs": 60,
-        "lr": 1e-3,
-        "loss_weights": weights,
-        "rollout_horizon": 5,
-        "max_grad_norm": 1.0,
-    }
-
-    diff_model = GraphKoopmanModel(
-        DiffConvEncoder(
-            in_channels,
-            hidden,
-            latent,
-            diffusion_steps=2,
-        ),
-        DiffConvDecoder(
-            latent,
-            hidden,
-            in_channels,
-            diffusion_steps=2,
-        ),
-        latent_dim=latent,
-        time_step=0.1,
-    )
-    gcn_model = GraphKoopmanModel(
-        GNNEncoder(in_channels, hidden, latent),
-        GNNDecoder(latent, hidden, in_channels),
-        latent_dim=latent,
-        time_step=0.1,
-    )
-    torch.manual_seed(0)
-    diff_model.fit(sequence, **fit_kwargs)
-    torch.manual_seed(0)
-    gcn_model.fit(sequence, **fit_kwargs)
-
-    diff_preds = diff_model.predict(sequence[0], steps=5)
-    gcn_preds = gcn_model.predict(sequence[0], steps=5)
-    ground_truth = sequence[1:6]
-    diff_mse = torch.mean(
-        torch.stack(
-            [
-                torch.mean((pred.x - truth.x) ** 2)
-                for pred, truth in zip(diff_preds, ground_truth, strict=True)
-            ]
-        )
-    )
-    gcn_mse = torch.mean(
-        torch.stack(
-            [
-                torch.mean((pred.x - truth.x) ** 2)
-                for pred, truth in zip(gcn_preds, ground_truth, strict=True)
-            ]
-        )
-    )
-    assert diff_mse < gcn_mse
+    forecast_error = hold_error = 0.0
+    for test in (run(seed) for seed in range(100, 104)):
+        for predicted, truth in zip(
+            model.predict(test[0], steps=5), test[1:6], strict=True
+        ):
+            forecast_error += float((predicted.x - truth.x).square().mean())
+            hold_error += float((test[0].x - truth.x).square().mean())
+    # Over six random starts the root mean square ratio was 0.41 to 0.53.
+    assert forecast_error < 0.7**2 * hold_error
 
 
 def test_grid_generate_returns_graph_snapshot_sequence() -> None:

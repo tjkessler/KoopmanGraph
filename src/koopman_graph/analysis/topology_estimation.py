@@ -1,16 +1,16 @@
-"""DMD-estimated inter-node coupling from graph snapshots.
+"""Estimate which nodes influence each other from snapshots.
 
-Fits a flattened linear map with the classical DMD least-squares helper
-(:func:`~koopman_graph.baselines.base.fit_row_operator`), then reduces the
-``(N·F)×(N·F)`` operator to an ``N×N`` coupling magnitude matrix. Intended for
-diagnostics and warm-starting adaptive topology — a **linear coupling
-estimate**, not causal structure discovery.
+Fits a linear map from the full state at one step to the next by least squares, and
+reduces it to one coupling strength per pair of nodes. Use it when the graph is unknown,
+or to check a graph you assume. The estimate measures linear one-step prediction, so a
+common cause can appear as coupling between two nodes.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import torch
 from torch import Tensor
@@ -22,26 +22,27 @@ from koopman_graph.baselines.base import (
     require_static_topology,
 )
 from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
+from koopman_graph.data.validation import warn_about_ignored_masks
 
 
 @dataclass(frozen=True)
 class CouplingEstimate:
-    """Data-driven inter-node coupling recovered from snapshot DMD.
+    """Coupling strengths between nodes, estimated from snapshots.
 
     Attributes
     ----------
     coupling : Tensor
-        Dense coupling magnitudes with shape ``(num_nodes, num_nodes)``.
-        Entry ``(i, j)`` is ``|K_ij|`` when ``in_channels == 1``, otherwise the
-        Frobenius norm of the ``(i, j)`` feature block of the flattened DMD
-        operator.
+        Coupling strengths with shape ``(num_nodes, num_nodes)``. Entry ``(i, j)``
+        measures how much node ``i`` at the next step depends on node ``j`` now:
+        ``|K_ij|`` for one feature per node, and the Frobenius norm of the ``(i, j)``
+        block of the fitted map otherwise.
     edge_index : Tensor
-        Thresholded directed edges with shape ``(2, E)`` (diagonal excluded).
+        Directed edges above the threshold with shape ``(2, E)``, without self-loops,
+        oriented as requested by ``edge_convention``.
     edge_weight : Tensor
-        Coupling magnitudes for those edges with shape ``(E,)``.
+        Coupling strength of each edge with shape ``(E,)``.
     rank : int or None
-        Truncated-SVD rank passed to the DMD fit, or ``None`` for full
-        least squares.
+        Rank of the truncated fit, or ``None`` for full least squares.
     """
 
     coupling: Tensor
@@ -55,29 +56,27 @@ def _block_frobenius_coupling(
     num_nodes: int,
     in_channels: int,
 ) -> Tensor:
-    """Reduce a flattened DMD operator to an ``N×N`` block-Frobenius matrix.
+    """Reduce a map on the full state to one strength per pair of nodes.
 
     Parameters
     ----------
-
     operator : Tensor
-        See the function signature / summary for ``operator``.
+        Map with shape ``(num_nodes * in_channels, num_nodes * in_channels)``.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes.
     in_channels : int
-        See the function signature / summary for ``in_channels``.
+        Number of features per node.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        Block norms with shape ``(num_nodes, num_nodes)``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``operator`` does not have the expected shape.
+    """
     state_dim = num_nodes * in_channels
     if operator.shape != (state_dim, state_dim):
         msg = (
@@ -104,27 +103,27 @@ def _block_frobenius_coupling(
 
 
 def _threshold_edges(coupling: Tensor, threshold: float) -> tuple[Tensor, Tensor]:
-    """Build directed COO edges with ``|C_ij| >= threshold``, excluding diagonal.
+    """List the pairs of distinct nodes with coupling of at least ``threshold``.
 
     Parameters
     ----------
-
     coupling : Tensor
-        See the function signature / summary for ``coupling``.
+        Coupling strengths with shape ``(N, N)``.
     threshold : float
-        See the function signature / summary for ``threshold``.
+        Smallest strength to keep.
 
     Returns
     -------
-
-    tuple[Tensor, Tensor]
-        See summary line.
+    edge_index : Tensor
+        ``(row, column)`` pairs with shape ``(2, E)``.
+    edge_weight : Tensor
+        Strengths with shape ``(E,)``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``threshold`` is negative.
+    """
     if threshold < 0:
         msg = f"threshold must be non-negative, got {threshold}"
         raise ValueError(msg)
@@ -143,35 +142,53 @@ def estimate_coupling_from_snapshots(
     *,
     rank: int | None = None,
     threshold: float,
+    edge_convention: Literal["operator", "source_to_target"] = "operator",
 ) -> CouplingEstimate:
-    """Estimate inter-node coupling via flattened DMD least squares.
+    """Estimate coupling between nodes by a linear fit to snapshots.
+
+    Fits one matrix for the whole network, so it needs more snapshots than ``num_nodes *
+    in_channels``, or a small ``rank``. With fewer snapshots the fit is not unique and
+    the strengths are unreliable.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or sequence of Data
-        Static-topology snapshots (no hyperedges). Needs at least two frames.
+        Snapshots on a fixed graph without hyperedges, at least two. Only the node
+        features are used.
     rank : int or None, optional
-        Optional truncated-SVD rank for
-        :func:`~koopman_graph.baselines.base.fit_row_operator`. ``None`` uses
-        full least squares.
+        Rank of a truncated singular value decomposition of the data. ``None`` (default)
+        uses full least squares.
     threshold : float
-        Absolute floor on coupling magnitude for the returned COO edges.
-        Required (no silent default).
+        Smallest coupling strength that counts as an edge, in units of next-step change
+        per unit of the neighbor's state.
+    edge_convention : {"operator", "source_to_target"}, optional
+        Orientation of the returned edges for an influence of ``j`` on ``i``.
+        ``"operator"`` (default) stores ``(i, j)``, which
+        :class:`~koopman_graph.operators.GraphKoopmanOperator` with
+        ``adjacency="random_walk"`` expects. ``"source_to_target"`` stores ``(j, i)``,
+        which PyTorch Geometric layers and the GNN encoders expect. Both agree for
+        symmetric coupling.
 
     Returns
     -------
     CouplingEstimate
-        Dense coupling matrix, thresholded directed edges (no self-loops), and
-        the rank used for the fit.
+        Coupling matrix, edges above the threshold, and the rank used.
 
     Raises
     ------
     ValueError
-        If the sequence has dynamic topology or hyperedges, fewer than two
-        snapshots, invalid ``rank`` / ``threshold``, or inconsistent shapes.
+        If the graph changes or has hyperedges, there are fewer than two snapshots, or
+        ``rank``, ``threshold``, or ``edge_convention`` is invalid.
     """
+    if edge_convention not in ("operator", "source_to_target"):
+        msg = (
+            "edge_convention must be 'operator' or 'source_to_target', "
+            f"got {edge_convention!r}"
+        )
+        raise ValueError(msg)
     resolved = resolve_sequence(sequence)
     require_static_topology(resolved)
+    warn_about_ignored_masks(resolved, "estimate_coupling_from_snapshots")
     if resolved.num_timesteps < 2:
         msg = "estimate_coupling_from_snapshots requires at least two snapshots"
         raise ValueError(msg)
@@ -182,6 +199,8 @@ def estimate_coupling_from_snapshots(
     in_channels = resolved.in_channels
     coupling = _block_frobenius_coupling(operator, num_nodes, in_channels)
     edge_index, edge_weight = _threshold_edges(coupling, threshold)
+    if edge_convention == "source_to_target":
+        edge_index = edge_index.flip(0)
     return CouplingEstimate(
         coupling=coupling,
         edge_index=edge_index,

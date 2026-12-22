@@ -176,6 +176,7 @@ def test_ray_train_worker_seed_val_and_non_main_report() -> None:
         {
             "fit_history": fake_history,
             "state_dict": model.state_dict(),
+            "operator_identified": True,
         },
         Path(result_dir) / ray_train_mod._RESULT_FILENAME,
     )
@@ -214,7 +215,7 @@ def test_ray_train_worker_seed_val_and_non_main_report() -> None:
                 patch.object(
                     ray_train_mod,
                     "seed_everything",
-                    side_effect=lambda value: seed_calls.append(int(value)),
+                    side_effect=lambda value, rank: seed_calls.append(value + rank),
                 )
             )
             stack.enter_context(
@@ -260,7 +261,7 @@ def test_ray_train_worker_seed_val_and_non_main_report() -> None:
         )
     assert history.epochs == 1
     assert history.loss == (0.25,)
-    # seed + rank (world_rank mocked to 1) → seed_everything(8) twice
+    # seed + rank (world_rank mocked to 1) = 8, once in each of two loops
     assert seed_calls.count(8) >= 2
 
     # Shard branch (no window sampler) in a second in-process fit.

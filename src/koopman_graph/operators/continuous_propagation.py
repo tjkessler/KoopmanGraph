@@ -1,20 +1,11 @@
-"""Continuous-time advance / inverse execution helpers.
-
-Shallow sibling of :mod:`koopman_graph.operators.continuous`. Holds cohesive
-controlled / uncontrolled Van Loan application, interval advance / inverse
-orchestration, and bilinear inverse mechanics used by
-:class:`~koopman_graph.operators.continuous.ContinuousKoopmanOperator`.
-Van Loan **factor construction** remains in
-:mod:`~koopman_graph.operators.continuous_van_loan`; this module applies those
-factors. Prefer importing via ``continuous`` re-exports when writing against
-the continuous capability surface.
-"""
+"""Forward and inverse steps in continuous time."""
 
 from __future__ import annotations
 
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.operators.auxiliary_spectral import (
     advance_controlled as advance_auxiliary_controlled,
 )
@@ -30,6 +21,7 @@ from koopman_graph.operators.control import (
     ControlMode,
     broadcast_control_term,
     effective_bilinear_matrix,
+    map_control_term,
 )
 
 
@@ -42,27 +34,33 @@ def advance_van_loan(
     control_matrix: Tensor,
     latent_dim: int,
 ) -> Tensor:
-    """Apply Van Loan factors for a fixed generator over ``Δt``.
+    """Advance latent states with control under a fixed generator.
 
     Parameters
     ----------
     z : Tensor
         Latent states with shape ``(..., latent_dim)``.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
     control : Tensor
-        Control with shape ``(control_dim,)`` or ``(num_nodes, control_dim)``.
+        Control with shape ``(control_dim,)`` for all nodes, or
+        ``(num_nodes, control_dim)`` per node.
     generator : Tensor
-        Fixed generator ``L`` (or effective ``L_eff``) for the interval.
+        Generator ``L`` with shape ``(latent_dim, latent_dim)``.
     control_matrix : Tensor
         Control matrix ``B`` with shape ``(control_dim, latent_dim)``.
     latent_dim : int
-        Trailing latent dimension (for global-control broadcasting).
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Advanced latents.
+        Latent states after ``delta_t``.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is not one- or two-dimensional.
     """
     phi11, phi12 = van_loan_factors(generator, control_matrix, delta_t)
     if control.ndim == 1:
@@ -79,28 +77,72 @@ def advance_van_loan(
     raise ValueError(msg)
 
 
+def advance_controlled_network(
+    z: Tensor,
+    delta_t: Tensor,
+    control: Tensor,
+    *,
+    generator: Tensor,
+    control_matrix: Tensor,
+) -> Tensor:
+    """Advance all nodes of a network with control, by one matrix exponential.
+
+    Solves ``dz/dt = L_eff z + c`` exactly, where ``c`` stacks ``u @ B`` of every node.
+    A negative ``delta_t`` undoes the step.
+
+    Parameters
+    ----------
+    z : Tensor
+        Latent states with shape ``(num_nodes, latent_dim)``.
+    delta_t : Tensor
+        Length of the interval.
+    control : Tensor
+        Control with shape ``(control_dim,)`` for all nodes, or
+        ``(num_nodes, control_dim)`` per node.
+    generator : Tensor
+        Generator of the network with shape ``(N·d, N·d)``, including bilinear terms.
+    control_matrix : Tensor
+        Control matrix ``B`` with shape ``(control_dim, latent_dim)``.
+
+    Returns
+    -------
+    Tensor
+        Latent states after ``delta_t``, with the shape of ``z``.
+    """
+    rate = map_control_term(
+        control,
+        control_matrix,
+        control_dim=control_matrix.shape[0],
+        num_nodes=z.shape[0],
+    )
+    phi11, phi12 = van_loan_factors(
+        generator, rate.expand_as(z).reshape(1, -1), delta_t
+    )
+    return (z.reshape(1, -1) @ phi11.T + phi12.T).view_as(z)
+
+
 def advance_uncontrolled_fixed(
     z: Tensor,
     generator: Tensor,
     delta_t: Tensor,
 ) -> Tensor:
-    """Uncontrolled advance ``z @ exp(L · Δt).T`` for a fixed generator.
+    """Return ``z @ expm(L Δt).T``.
 
     Parameters
     ----------
     z : Tensor
-        Latent states.
+        Latent states with shape ``(..., latent_dim)``.
     generator : Tensor
-        Fixed generator ``L``.
+        Generator ``L``.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
 
     Returns
     -------
     Tensor
-        Advanced latents.
+        Latent states after ``delta_t``.
     """
-    transition = torch.linalg.matrix_exp(generator * delta_t)
+    transition = _linalg.matrix_exp(generator * delta_t)
     return z @ transition.T
 
 
@@ -116,38 +158,43 @@ def advance_controlled(
     coupling: Tensor | None,
     parameterization: Parameterization,
 ) -> Tensor:
-    """Advance with Van Loan block-matrix exponential integration.
+    """Advance latent states with control.
 
-    For bilinear mode, uses ``L_eff = L + sum_i u_i N_i`` (global) or a
-    per-node ``L_eff`` when ``control`` is per-node. For
-    ``auxiliary_spectral``, freezes ``L(z)`` at the step start (locally
-    linear) via :func:`~koopman_graph.operators.auxiliary_spectral.advance_controlled`.
+    Bilinear control uses the generator ``L + sum_i u_i N_i``, one per node when the
+    control is per node. With ``"auxiliary_spectral"``, ``L(z)`` is held constant during
+    the step.
 
     Parameters
     ----------
     z : Tensor
-        Latent states.
+        Latent states with shape ``(..., latent_dim)``.
     delta_t : Tensor
-        Integration interval.
+        Length of the interval.
     control : Tensor
-        Piecewise-constant control over ``[0, Δt]``.
+        Control, constant over the interval.
     generator : Tensor
-        Fixed ``L`` or frozen ``L(z)`` for auxiliary spectral.
+        ``L``, or ``L(z)`` for ``"auxiliary_spectral"``.
     control_matrix : Tensor
         Control matrix ``B``.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the dynamics.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
     coupling : Tensor or None
-        Bilinear coupling stack when ``control_mode="bilinear"``.
+        Bilinear matrices ``N``, required when ``control_mode="bilinear"``.
     parameterization : Parameterization
-        String-mode generator parameterization.
+        Parameterization of the generator.
 
     Returns
     -------
     Tensor
-        Controlled advanced latent states.
+        Latent states after ``delta_t``.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is not one- or two-dimensional, if inputs per node do not match
+        the nodes of ``z``, or if ``coupling`` is missing for bilinear control.
     """
 
     def _van_loan_step(
@@ -157,25 +204,24 @@ def advance_controlled(
         *,
         generator: Tensor,
     ) -> Tensor:
-        """Advance one controlled Van Loan step for a fixed generator.
+        """Advance latent states under one generator.
 
         Parameters
         ----------
-
         state : Tensor
-            See the function signature / summary for ``state``.
+            Latent states.
         dt : Tensor
-            See the function signature / summary for ``dt``.
+            Length of the interval.
         u : Tensor
-            See the function signature / summary for ``u``.
+            Control, constant over the interval.
         generator : Tensor
-            See the function signature / summary for ``generator``.
+            Generator ``L``.
 
         Returns
         -------
-
         Tensor
-            Latent state after the controlled interval."""
+            Latent states after ``dt``.
+        """
         return advance_van_loan(
             state,
             dt,
@@ -253,47 +299,42 @@ def advance_interval(
     control_matrix: Tensor | None = None,
     coupling: Tensor | None = None,
 ) -> Tensor:
-    """Advance latent states over a continuous-time interval ``Δt``.
-
-    Owns validation and uncontrolled / controlled branching used by
-    :meth:`~koopman_graph.operators.continuous.ContinuousKoopmanOperator.advance`.
-    The orchestrator resolves ``generator`` (fixed ``L`` or frozen
-    ``L(z)``) before calling this helper.
+    """Advance latent states over an interval, with or without control.
 
     Parameters
     ----------
     z : Tensor
         Latent states with shape ``(..., latent_dim)``.
     delta_t : float, Tensor, or None
-        Integration interval. ``0`` returns ``z`` unchanged. Must not be
+        Length of the interval, required. ``0`` returns ``z``; ``control`` must then be
         ``None``.
     control : Tensor or None
-        Piecewise-constant control over ``[0, Δt]``.
+        Control, constant over the interval. Required when ``control_dim > 0``.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
     control_dim : int
-        Control input dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the dynamics.
     parameterization : Parameterization
-        Active generator parameterization.
+        Parameterization of the generator.
     generator : Tensor
-        Fixed ``L`` or state-dependent ``L(z)`` for the interval.
+        ``L``, or ``L(z)`` for ``"auxiliary_spectral"``.
     control_matrix : Tensor or None, optional
-        Control matrix ``B`` when ``control_dim > 0``.
+        Control matrix ``B``, required when ``control_dim > 0``.
     coupling : Tensor or None, optional
-        Bilinear coupling stack when ``control_mode="bilinear"``.
+        Bilinear matrices ``N``, required when ``control_mode="bilinear"``.
 
     Returns
     -------
     Tensor
-        Advanced latent states with the same shape as ``z``.
+        Latent states after ``delta_t``, with the shape of ``z``.
 
     Raises
     ------
     ValueError
-        If ``delta_t`` is ``None``, the trailing dimension of ``z`` does not
-        match ``latent_dim``, or controls are invalid.
+        If ``delta_t`` is ``None``, the last dimension of ``z`` is not ``latent_dim``,
+        or ``control`` is missing or has the wrong shape.
     """
     if delta_t is None:
         msg = "delta_t is required for ContinuousKoopmanOperator.advance"
@@ -303,7 +344,7 @@ def advance_interval(
         raise ValueError(msg)
 
     delta = torch.as_tensor(delta_t, dtype=z.dtype, device=z.device)
-    if torch.isclose(delta, torch.zeros((), device=z.device, dtype=z.dtype)).item():
+    if float(delta) == 0.0:
         if control is not None and control_dim > 0:
             msg = "control input is ignored when delta_t is zero"
             raise ValueError(msg)
@@ -346,27 +387,27 @@ def subtract_additive_control_offset(
     control_matrix: Tensor,
     latent_dim: int,
 ) -> Tensor:
-    """Remove the additive Van Loan control offset before inverse free advance.
+    """Subtract the effect of the control from a state.
 
     Parameters
     ----------
     z : Tensor
-        Latents after the forward controlled interval.
+        Latent states at the end of the interval.
     delta_t : Tensor
-        Forward integration interval.
+        Length of the interval.
     control : Tensor
-        Control applied during the forward interval.
+        Control applied during the interval.
     generator : Tensor
-        Fixed generator ``L`` used for Van Loan factors.
+        Generator ``L``.
     control_matrix : Tensor
         Control matrix ``B``.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Latents with the control offset subtracted.
+        State that the uncontrolled dynamics would have reached.
     """
     _, phi12 = van_loan_factors(generator, control_matrix, delta_t)
     if control.ndim == 1:
@@ -387,49 +428,54 @@ def inverse_advance_bilinear(
     coupling: Tensor,
     latent_dim: int,
 ) -> Tensor:
-    """Invert a bilinear continuous step under piecewise-constant ``u``.
+    """Recover the state before a step with bilinear control.
 
     Parameters
     ----------
     z : Tensor
-        Latents after the forward interval.
+        Latent states at the end of the interval.
     delta_t : Tensor
-        Forward integration interval.
+        Length of the interval.
     control : Tensor
         Control applied during the interval.
     generator : Tensor
-        Nominal generator ``L`` (before bilinear effective update).
+        Generator ``L``, without the bilinear terms.
     control_matrix : Tensor
         Control matrix ``B``.
     coupling : Tensor
-        Bilinear coupling stack ``N``.
+        Bilinear matrices ``N``.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Recovered latents before the interval.
+        Latent states at the start of the interval.
+
+    Raises
+    ------
+    ValueError
+        If ``control`` is not one- or two-dimensional, or if inputs per node do not
+        match the nodes of ``z``.
     """
 
     def _invert_one(state: Tensor, u: Tensor, effective: Tensor) -> Tensor:
-        """Invert one bilinear Van Loan step for a fixed effective generator.
+        """Recover the state before a step under one generator.
 
         Parameters
         ----------
-
         state : Tensor
-            See the function signature / summary for ``state``.
+            Latent states at the end of the interval.
         u : Tensor
-            See the function signature / summary for ``u``.
+            Control applied during the interval.
         effective : Tensor
-            See the function signature / summary for ``effective``.
+            Generator ``L + sum_i u_i N_i``.
 
         Returns
         -------
-
         Tensor
-            Latent state before the controlled interval."""
+            Latent states at the start of the interval.
+        """
         phi11, phi12 = van_loan_factors(effective, control_matrix, delta_t)
         if u.ndim == 1:
             offset = u @ phi12.T
@@ -489,44 +535,40 @@ def inverse_advance_interval(
     control_matrix: Tensor | None = None,
     coupling: Tensor | None = None,
 ) -> Tensor:
-    """Recover the previous latent state before advancing over ``Δt``.
-
-    Owns validation and uncontrolled / controlled inverse branching used by
-    :meth:`~koopman_graph.operators.continuous.ContinuousKoopmanOperator.inverse_advance`.
-    The orchestrator resolves ``generator`` before calling this helper.
+    """Recover the state at the start of an interval, with or without control.
 
     Parameters
     ----------
     z : Tensor
-        Latent states after advancing over ``Δt``.
+        Latent states at the end of the interval.
     delta_t : float, Tensor, or None
-        Integration interval. Must not be ``None``.
+        Length of the interval, required.
     control : Tensor or None
-        Control applied during the forward interval.
+        Control applied during the interval. Required when ``control_dim > 0``.
     latent_dim : int
-        Trailing latent dimension.
+        Width of the latent state.
     control_dim : int
-        Control input dimension.
+        Number of control inputs. ``0`` means no control.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the dynamics.
     parameterization : Parameterization
-        Active generator parameterization.
+        Parameterization of the generator.
     generator : Tensor
-        Fixed ``L`` or state-dependent ``L(z)`` for the inverse step.
+        ``L``, or ``L(z)`` for ``"auxiliary_spectral"``.
     control_matrix : Tensor or None, optional
-        Control matrix ``B`` when ``control_dim > 0``.
+        Control matrix ``B``, required when ``control_dim > 0``.
     coupling : Tensor or None, optional
-        Bilinear coupling stack when ``control_mode="bilinear"``.
+        Bilinear matrices ``N``, required when ``control_mode="bilinear"``.
 
     Returns
     -------
     Tensor
-        Recovered latent states.
+        Latent states at the start of the interval.
 
     Raises
     ------
     ValueError
-        If ``delta_t`` is ``None`` or controls are missing when required.
+        If ``delta_t`` is ``None``, or ``control`` is missing.
     """
     if delta_t is None:
         msg = "delta_t is required for ContinuousKoopmanOperator.inverse_advance"
