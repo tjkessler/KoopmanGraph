@@ -1,6 +1,6 @@
 {
-  "title": "KoopmanGraph: Topology-Aware Koopman Autoencoders for Networked Dynamics",
-  "description": "A PyTorch Geometric library for topology-aware Koopman autoencoders on graphs: GNN lifting and decoding with a learned linear latent operator for forecasting and analyzing networked dynamical systems.",
+  "title": "KoopmanGraph: Interpretable linear models of dynamics on networks",
+  "description": "A Python library for linear models of dynamics on networks. It fits graph Koopman operators, by least squares (dynamic mode decomposition with one operator shared by all nodes) or with graph neural network lifts, for forecasting, modal analysis, stability certificates, and transfer between graphs.",
   "upload_type": "software",
   "access_right": "open",
   "license": "Apache-2.0",
@@ -12,6 +12,8 @@
   ],
   "keywords": [
     "Koopman operator",
+    "dynamic mode decomposition",
+    "network dynamics",
     "graph neural networks",
     "PyTorch Geometric",
     "spatiotemporal dynamics",

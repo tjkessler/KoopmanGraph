@@ -71,6 +71,8 @@ instance/
 
 # Sphinx documentation
 docs/_build/
+# One page per API entry, written by autosummary during the build
+docs/source/api/generated/
 
 # PyBuilder
 .pybuilder/

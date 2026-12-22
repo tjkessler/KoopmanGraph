@@ -606,31 +606,20 @@ def test_data_adaptation_observables_secondaries_demoted_from_root() -> None:
     assert callable(ensemble_residual_radii)
 
 
-def _documented_keep_in_all_names() -> set[str]:
-    """Parse the documented root-export inventory from ``architecture.rst``."""
+def _documented_root_exports() -> set[str]:
+    """Return the names listed under "Root exports" in ``architecture.rst``."""
     architecture = REPO_ROOT / "docs" / "source" / "architecture.rst"
     text = architecture.read_text(encoding="utf-8")
-    start = text.index("**Keep in** ``koopman_graph.__all__``")
-    end = text.index("**Demote to module imports**", start)
-    section = text[start:end]
-    names = {
-        match.group(1)
-        for match in re.finditer(r":(?:class|func|data):`~[\w.]+\.(\w+)`", section)
-    }
-    names.update(re.findall(r"``(__version__)``", section))
-    return names
+    section = text.split("\nRoot exports\n------------\n")[1]
+    bullets = section[section.index("\n* ") :]
+    return set(re.findall(r"``(\w+)``", bullets))
 
 
-def test_root_all_matches_architecture_keep_inventory() -> None:
-    """Root ``__all__`` matches the documented architecture root-export inventory."""
-    keep = _documented_keep_in_all_names()
-    assert "DelayEmbeddingEncoder" in keep
-    assert "GraphKoopmanOperator" in keep
-    assert "DMDBaseline" not in keep
-    assert "LossWeights" not in keep
-    assert "evaluate_forecast" not in keep
-    assert set(koopman_graph.__all__) == keep
-    assert keep == _RETAINED_ROOT
+def test_root_all_matches_architecture_inventory() -> None:
+    """Root ``__all__`` is exactly the list on the architecture page."""
+    documented = _documented_root_exports()
+    assert set(koopman_graph.__all__) == documented
+    assert documented == _RETAINED_ROOT
 
 
 def test_removed_deep_import_shims_are_unavailable() -> None:

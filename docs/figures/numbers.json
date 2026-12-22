@@ -1,0 +1,24 @@
+{
+  "hero": {
+    "relative squared error of the frequencies over 75 steps": 0.03690552568627021,
+    "with the angles, which are not shown": 0.009022072206089296
+  },
+  "physics": {
+    "median frequency offset (%)": -2.454313901837113,
+    "largest frequency offset (%)": -3.063461908209719,
+    "median decay rate offset (%)": 11.501950467508927,
+    "growth rate range": [
+      -0.08523630055129156,
+      -0.007708941601996406
+    ]
+  },
+  "trust": {
+    "modes": 36,
+    "real modes": 6,
+    "trusted": 6,
+    "trusted and real": 6,
+    "largest noise magnitude": 1.048615973471918,
+    "smallest noise residual": 0.876428057402468,
+    "largest real residual": 0.019089852199098874
+  }
+}

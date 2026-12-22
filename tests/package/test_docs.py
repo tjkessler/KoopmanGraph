@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import inspect
 import pathlib
 import re
@@ -12,14 +13,6 @@ from tests.helpers import REPO_ROOT
 import koopman_graph
 import koopman_graph.datasets
 
-_NUMPY_SECTION = re.compile(
-    r"^\s*("
-    r"Parameters|Returns|Raises|Yields|Attributes|Notes|Examples|"
-    r"See Also|References|Warnings"
-    r")\s*$",
-    re.M,
-)
-_NUMPY_UNDERLINE = re.compile(r"^\s*-{3,}\s*$", re.M)
 _SECTION_HEADER = re.compile(
     r"^(Parameters|Returns|Raises|Yields|Attributes|Notes|Examples|"
     r"See Also|References|Warnings)\s*\n\s*-{3,}\s*$",
@@ -30,15 +23,6 @@ _DOC_ROOTS = (
     REPO_ROOT / "scripts",
 )
 _PROJECT_ROOT = REPO_ROOT
-
-
-def _has_numpy_style(doc: str) -> bool:
-    return bool(
-        doc
-        and doc.strip()
-        and _NUMPY_SECTION.search(doc)
-        and _NUMPY_UNDERLINE.search(doc)
-    )
 
 
 def _split_sections(doc: str) -> dict[str, str]:
@@ -110,7 +94,8 @@ def _returns_non_none(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def _assert_has_docstring(obj: object, qualname: str) -> None:
     doc = inspect.getdoc(obj)
     assert doc is not None and doc.strip(), f"{qualname} is missing a docstring"
-    assert _has_numpy_style(doc), f"{qualname} is missing NumPy-style sections"
+    summary = doc.strip().splitlines()[0]
+    assert summary.endswith("."), f"{qualname}: the first line is not one sentence"
 
 
 def _iter_definitions(path: pathlib.Path) -> list[tuple[int, str, str, ast.AST]]:
@@ -153,8 +138,8 @@ def _analyze_definition(kind: str, node: ast.AST, doc: str | None) -> list[str]:
     issues: list[str] = []
     if doc is None or not doc.strip():
         return ["missing docstring"]
-    if not _has_numpy_style(doc):
-        return ["not NumPy-style"]
+    # Sections are required only where there is something to document. Demanding
+    # them everywhere used to fill the package with "Function result" stubs.
     if kind == "class" or not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         return issues
     sections = _split_sections(doc)
@@ -190,6 +175,23 @@ def test_dataset_exports_have_docstrings() -> None:
             getattr(koopman_graph.datasets, name),
             f"koopman_graph.datasets.{name}",
         )
+
+
+# Filler docstring lines that say nothing.
+_PLACEHOLDER_DOC = re.compile(
+    r"^\s*(?:Function result\.|Value for ``\w+``\.|See signature\.?(?:\"{3})?"
+    r"|See summary line\.?(?:\"{3})?|See the function signature / summary for .*)$",
+    re.M,
+)
+
+
+def test_docstrings_have_no_placeholders() -> None:
+    found = [
+        str(path.relative_to(_PROJECT_ROOT))
+        for path in (_PROJECT_ROOT / "src").rglob("*.py")
+        if _PLACEHOLDER_DOC.search(path.read_text(encoding="utf-8"))
+    ]
+    assert not found, f"placeholder docstring lines in {found}"
 
 
 def test_source_definitions_have_numpy_docstrings() -> None:
@@ -256,24 +258,8 @@ _V015_BIB_KEYS = (
 _SOFTWARE_BIB_KEY = "koopmangraph2026"
 _STALE_SOFTWARE_VERSION = "0.11.0"
 _STALE_SOFTWARE_DOI_RECORD = "21763908"
-_ISOTYPIC_DOC_RELATIVE_PATHS = (
-    "docs/source/limitations.rst",
-    "CHANGELOG.md",
-    "docs/source/capabilities.rst",
-    "docs/source/architecture.rst",
-)
-_ISOTYPIC_UNSHIPPED_PRESENT_TENSE = (
-    re.compile(r"isotypic tying is\s+\*{0,2}not\*{0,2}\s+shipped", re.I),
-    re.compile(r"neighbor[- ]factor tying not shipped", re.I),
-)
 _STALE_CONTRIBUTING_VERSION = "0.6.0"
 _FROZEN_PACKAGE_VERSION_ASSIGNMENT = re.compile(r'__version__\s*=\s*"\d+\.\d+\.\d+"')
-_V015_ARCHITECTURE_HEADING = "v0.15.0 capability architecture"
-_UNSHIPPED_V015_PACKAGES: tuple[str, ...] = ()
-_UNSHIPPED_SPHINX_ROLE = re.compile(
-    r":(?:mod|class|func|data):`~?koopman_graph\.(?:%s)(?:\.[\w.]*)?`"
-    % ("|".join(_UNSHIPPED_V015_PACKAGES) or "NEVER_MATCH_UNSHIPPED")
-)
 _REQUIRED_PAPER_MD_CITES = (
     "Azencot2020",
     "Bruder2021",
@@ -294,7 +280,6 @@ def test_literature_precedent_citations_in_paper_sources() -> None:
     """Require bib entries and paper.md cites for headline literature precedents."""
     bib_text = (_PROJECT_ROOT / "paper.bib").read_text()
     paper_text = (_PROJECT_ROOT / "paper.md").read_text()
-    readme = (_PROJECT_ROOT / "README.md").read_text()
     missing_bib = [
         key
         for key in _REQUIRED_PAPER_BIB_KEYS
@@ -305,11 +290,6 @@ def test_literature_precedent_citations_in_paper_sources() -> None:
     ]
     assert not missing_bib, f"paper.bib missing keys: {missing_bib}"
     assert not missing_cites, f"paper.md missing citations: {missing_cites}"
-    assert "not claimed as a new theoretical contribution" in readme
-    assert (
-        "consistent Koopman autoencoder lineage" in readme
-        or "consistent-autoencoder" in readme
-    )
 
 
 def test_v070_bibliography_entries_are_cited() -> None:
@@ -345,9 +325,9 @@ def test_v070_bibliography_entries_are_cited() -> None:
 
 
 def test_v015_bibliography_entries_are_cited() -> None:
-    """Post-0.14 method keys must exist in paper.bib and appear in src/ or docs."""
+    """Post-0.14 keys must exist in paper.bib and be cited in src/, docs, or paper."""
     bib_text = (_PROJECT_ROOT / "paper.bib").read_text(encoding="utf-8")
-    corpus_parts: list[str] = []
+    corpus_parts = [(_PROJECT_ROOT / "paper.md").read_text(encoding="utf-8")]
     for root_name in ("src", "docs/source"):
         root = _PROJECT_ROOT / root_name
         for path in root.rglob("*"):
@@ -360,10 +340,9 @@ def test_v015_bibliography_entries_are_cited() -> None:
         for key in _V015_BIB_KEYS
         if not re.search(rf"@\w+\{{{re.escape(key)}\s*,", bib_text)
     ]
-    missing_cites = [key for key in _V015_BIB_KEYS if key not in corpus]
     assert not missing_bib, f"paper.bib missing v0.15 keys: {missing_bib}"
-    assert not missing_cites, f"uncited v0.15 bib keys: {missing_cites}"
 
+    uncited = []
     for key, locator in (
         ("Colbrook2023mpEDMD", "10.1137/22M1521407"),
         ("Klus2020gEDMD", "10.1016/j.physd.2020.132416"),
@@ -384,21 +363,50 @@ def test_v015_bibliography_entries_are_cited() -> None:
         ("TopoX2024", "2402.02441"),
     ):
         assert locator in bib_text, f"{key} missing locator {locator}"
+        if key not in corpus and locator not in corpus:
+            uncited.append(key)
+    assert not uncited, f"neither key nor link found in src/, docs, or paper: {uncited}"
 
 
-def test_readme_highlights_identification_and_benchmarks() -> None:
-    """README Highlights must name identification and identity-bound benchmarks."""
+def test_readme_links_and_version_are_current() -> None:
+    """Repository links in the README resolve and the citation names this version."""
     readme = (_PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     version = koopman_graph.__version__
-    assert "## Highlights" in readme
-    assert "Identification (opt-in)" in readme
-    assert "Identity-bound benchmarks" in readme
-    assert "does not train" in readme.lower()
-    assert "not a LibCity / BasicTS host" in readme
-    assert "not Ray Tune" in readme
-    assert f"new in {version}" in readme
-    assert f"version      = {{{version}}}" in readme
-    assert "0.2.0" not in readme
+    assert re.search(rf"version\s*=\s*\{{{re.escape(version)}\}}", readme)
+    root = "github.com/tjkessler/KoopmanGraph"
+    paths = re.findall(rf"{root}/(?:blob|tree)/main/([\w./-]+)", readme)
+    paths += re.findall(
+        r"raw\.githubusercontent\.com/tjkessler/KoopmanGraph/main/([\w./-]+)", readme
+    )
+    assert len(paths) > 5
+    missing = [path for path in paths if not (_PROJECT_ROOT / path).exists()]
+    assert not missing, missing
+    pages = re.findall(r"koopmangraph\.readthedocs\.io/en/latest/(\w+)\.html", readme)
+    for page in pages:
+        assert (_PROJECT_ROOT / "docs" / "source" / f"{page}.rst").is_file(), page
+
+
+def test_install_command_gives_the_documented_version() -> None:
+    """Before a release, the pages install from the repository; after it, from PyPI."""
+    changelog = (_PROJECT_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    pending = changelog.split("## [Unreleased]")[1].split("\n## [")[0].strip()
+    released, repository = (
+        "pip install koopman-graph",
+        "pip install git+https://github.com/tjkessler/KoopmanGraph.git",
+    )
+    pages = {
+        "README.md": r"```bash\n(pip install .*)\n```",
+        "docs/source/index.rst": r"code-block:: bash\n\n   (pip install .*)\n",
+        "docs/source/installation.rst": r"code-block:: bash\n\n   (pip install .*)\n",
+    }
+    for page, pattern in pages.items():
+        text = (_PROJECT_ROOT / page).read_text(encoding="utf-8")
+        command = re.search(pattern, text)
+        assert command is not None, page
+        assert command[1] == (repository if pending else released), page
+        assert (
+            "describe the next release" in text.replace("describes", "describe")
+        ) == (bool(pending)), page
 
 
 def test_release_metadata_versions_agree() -> None:
@@ -408,15 +416,11 @@ def test_release_metadata_versions_agree() -> None:
     readme = (_PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
     bib_text = (_PROJECT_ROOT / "paper.bib").read_text(encoding="utf-8")
     cff_text = (_PROJECT_ROOT / "CITATION.cff").read_text(encoding="utf-8")
-    index = (_PROJECT_ROOT / "docs" / "source" / "index.rst").read_text(
-        encoding="utf-8"
-    )
     assert "## [Unreleased]" in changelog
     assert f"## [{version}]" in changelog
     assert _cff_top_level_field(cff_text, "version") == version
     assert _cff_top_level_field(cff_text, "doi") == "10.5281/zenodo.23405877"
     assert f"version      = {{{version}}}" in readme
-    assert f"Version **{version}**" in index
     bib_version = _bib_field(_bib_entry(bib_text, _SOFTWARE_BIB_KEY), "version")
     assert bib_version == version
 
@@ -481,84 +485,101 @@ def test_software_citation_matches_citation_cff() -> None:
     assert _STALE_SOFTWARE_DOI_RECORD not in entry
 
 
-def test_isotypic_neighbor_tying_not_described_as_unshipped() -> None:
-    """Present-tense docs must not claim neighbor-factor isotypic tying is unshipped."""
-    hits: list[str] = []
-    texts: dict[str, str] = {}
-    for relative in _ISOTYPIC_DOC_RELATIVE_PATHS:
-        path = _PROJECT_ROOT / relative
-        text = path.read_text(encoding="utf-8")
-        texts[relative] = text
-        for pattern in _ISOTYPIC_UNSHIPPED_PRESENT_TENSE:
-            if pattern.search(text):
-                hits.append(f"{relative}: {pattern.pattern}")
-    assert not hits, (
-        "present-tense unshipped isotypic-tying wording remains in:\n" + "\n".join(hits)
-    )
-    assert "neighbor-factor ties" in texts["docs/source/capabilities.rst"]
-    assert (
-        "Neighbor-factor isotypic tying is shipped"
-        in texts["docs/source/limitations.rst"]
-    )
-    assert "was not included in 0.11.0" in texts["CHANGELOG.md"]
-    assert (
-        "neighbor-factor tying added in 0.14" in texts["docs/source/architecture.rst"]
-    )
-
-
-_V015_GUIDE_PAGES = (
-    "benchmarks",
-    "identification",
-    "spectral_diagnostics",
-    "graph_dynamics",
-    "matrix_free",
+_GUIDE_PAGES = (
     "criticality",
-    "time_conditioning",
+    "graph_dynamics",
+    "graphon",
+    "identification",
+    "matrix_free",
     "reaction",
+    "spectral_diagnostics",
+    "time_conditioning",
+)
+# Words from planning documents that mean nothing to a reader of the docs.
+_INTERNAL_VOCABULARY = re.compile(
+    r"\b(?:TASK-\d+|DESIGN|blueprint|MVP|power-user|honesty)\b"
 )
 
 
-def test_v015_guide_pages_exist_and_are_in_toctree() -> None:
-    """Guide pages (v0.15 and later) must be tracked RST files in the toctree."""
-    index = (_PROJECT_ROOT / "docs" / "source" / "index.rst").read_text(
+def _docs_page(name: str) -> str:
+    """Return the source of one documentation page."""
+    return (_PROJECT_ROOT / "docs" / "source" / f"{name}.rst").read_text(
         encoding="utf-8"
     )
-    for name in _V015_GUIDE_PAGES:
-        path = _PROJECT_ROOT / "docs" / "source" / f"{name}.rst"
-        assert path.is_file(), f"missing docs/source/{name}.rst"
-        assert f"\n   {name}\n" in index or f"\n   {name}\r\n" in index, (
-            f"{name} missing from docs/source/index.rst toctree"
-        )
-        text = path.read_text(encoding="utf-8")
-        assert "blueprint" not in text.lower()
-        assert "DESIGN-v" not in text
-        assert ":doc:`limitations`" in text or "limitations" in text
 
 
-def test_limitations_rehomes_v015_ceilings() -> None:
-    """Public limitations page must carry the post-0.14 honesty ceilings."""
-    text = (_PROJECT_ROOT / "docs" / "source" / "limitations.rst").read_text(
-        encoding="utf-8"
+def test_guide_pages_have_example_limits_and_a_toctree_entry() -> None:
+    """Every topic guide asks its question first, shows code, and states limits."""
+    index = _docs_page("index")
+    for name in _GUIDE_PAGES:
+        text = _docs_page(name)
+        assert f"\n   {name}\n" in index, f"{name} missing from the toctree"
+        question = text.split("\n\n")[1]
+        assert question.startswith("*") and "?" in question, name
+        assert ".. code-block:: python" in text, name
+        assert re.search(r"^Limits\n-+$", text, re.M), name
+
+
+def test_reference_pages_avoid_internal_vocabulary() -> None:
+    """Guides, capabilities, limitations, and architecture use plain words."""
+    for name in (*_GUIDE_PAGES, "capabilities", "limitations", "architecture"):
+        found = _INTERNAL_VOCABULARY.findall(_docs_page(name))
+        assert not found, f"{name}: {found}"
+
+
+def test_capabilities_lists_every_operator_kind_and_parameterization() -> None:
+    """The two option tables name everything the factory accepts, and nothing else."""
+    from typing import get_args
+
+    from koopman_graph.operators import KoopmanKind, Parameterization
+
+    text = _docs_page("capabilities")
+    kinds = text.split("Operator kinds:")[1].split("Keep forecasts stable")[0]
+    named = {
+        name
+        for row in re.findall(r"^   \* - (.+)$", kinds, re.M)
+        for name in re.findall(r'``"(\w+)"``', row)
+    }
+    # "continuous_graph" is what koopman="graph" becomes in continuous time.
+    assert named == set(get_args(KoopmanKind)) - {"continuous_graph"}
+    modes = text.split("Parameterizations and their guarantees")[1]
+    modes = modes.split("Find modes and check them")[0]
+    assert set(re.findall(r'``"(\w+)"``', modes)) - {"pernode"} == set(
+        get_args(Parameterization)
     )
-    folded = _folded_rst(text)
-    assert "identification=None" in folded
-    assert "Adam" in folded
-    assert "MpEDMDBaseline" in folded
-    assert "SpectralDiagnostics" in folded
-    assert "fixed-union" in folded
-    assert "koopman_filter_degree=1" in folded
-    assert "Nyquist" in folded
-    assert "CochainKoopmanOperator" in folded
-    assert "validate_uniform_discrete_increments" in folded
-    assert "monitor_critical_transition" in folded
-    assert "0.6551" in folded
-    assert "hop order" in folded
-    assert "Neighbor-factor isotypic tying is shipped" in text
-    assert "Negative transfer" in folded
-    assert "MassConservingDecoder" in folded
-    assert "MAX_DENSE_LINEAR_OPERATOR_SIZE" in folded
-    assert "blueprint" not in text.lower()
-    assert "DESIGN-v" not in text
+
+
+def test_size_limits_match_the_code() -> None:
+    """Numbers in the size table of the limitations page are the ones in the code."""
+    from koopman_graph.graph_utils.representation import MAX_ISOTYPIC_NODES
+    from koopman_graph.losses.regularization import (
+        MAX_ASSEMBLED_EIGREG_SIZE,
+        MAX_EXACT_FILTER_NODES,
+    )
+    from koopman_graph.nn import DENSE_TOPOLOGY_MAX_NODES
+    from koopman_graph.operators import MAX_GRAPHON_NODES
+    from koopman_graph.operators.joint_stability import (
+        MAX_JOINT_LYAPUNOV_SIZE,
+        MAX_JOINT_SCHUR_SIZE,
+    )
+
+    text = _docs_page("limitations").split("Size limits\n")[1]
+    rows = {
+        row.split("\n     - ")[0]: " ".join(row.split("\n     - ")[1].split())
+        for row in text.split("\n   * - ")[2:]
+    }
+    penalty = rows["Eigenvalue penalty"]
+    assert f"Exact to {MAX_EXACT_FILTER_NODES} nodes" in penalty
+    assert f"above :math:`Nd = {MAX_ASSEMBLED_EIGREG_SIZE}`" in penalty
+    certificate = rows["``stability_certificate``"]
+    assert rf":math:`Nd \le {MAX_JOINT_SCHUR_SIZE}`" in certificate
+    assert rf":math:`Nd \le {MAX_JOINT_LYAPUNOV_SIZE}`" in certificate
+    for row, limit in (
+        ('``topology_head="dense_mlp"``', DENSE_TOPOLOGY_MAX_NODES),
+        ("``estimate_graphon``", MAX_GRAPHON_NODES),
+        ('``koopman_symmetry="isotypic"``', MAX_ISOTYPIC_NODES),
+    ):
+        assert rows[row].startswith(f"{limit} nodes"), row
 
 
 def test_contributing_does_not_freeze_package_version() -> None:
@@ -572,78 +593,76 @@ def test_contributing_does_not_freeze_package_version() -> None:
     )
 
 
-def _architecture_section(heading: str) -> str:
-    """Return architecture.rst from ``heading`` through the next top-level section."""
-    text = (_PROJECT_ROOT / "docs/source/architecture.rst").read_text(encoding="utf-8")
-    start = text.index(heading)
-    related = text.index("Related documentation", start)
-    return text[start:related]
+def _named_objects(text: str) -> set[str]:
+    """Return dotted names that Sphinx roles on a page refer to."""
+    roles = re.findall(r":(?:mod|class|func|meth|data):`~?([^`<]+?)(?:\(\))?`", text)
+    roles += re.findall(r":(?:mod|class|func|meth|data):`[^`<]+<~?([^`>]+)>`", text)
+    return {name for name in roles if name.startswith("koopman_graph")}
 
 
-def _folded_rst(text: str) -> str:
-    """Collapse RST wrapping so contract phrases can be matched."""
-    return re.sub(r"\s+", " ", text)
+def _exists(name: str) -> bool:
+    """Return whether a dotted name can be imported or reached by attributes."""
+    parts = name.split(".")
+    for split in range(len(parts), 0, -1):
+        try:
+            target: object = importlib.import_module(".".join(parts[:split]))
+        except ModuleNotFoundError:
+            continue
+        for attribute in parts[split:]:
+            # Dataclass fields without defaults exist only as annotations.
+            fields = getattr(target, "__dataclass_fields__", {})
+            if not hasattr(target, attribute) and attribute not in fields:
+                return False
+            target = getattr(target, attribute, None)
+        return True
+    return False
 
 
-def test_architecture_v015_scaffold_preserves_defaults_and_import_rules() -> None:
-    """v0.15 architecture scaffold must keep LTI defaults and planned import rules."""
-    section = _architecture_section(_V015_ARCHITECTURE_HEADING)
-    folded = _folded_rst(section)
-    assert "koopman=None" in folded
-    assert '"pernode"' in folded
-    assert "linear time-invariant per-node" in folded
-    assert "koopman_filter_degree" in folded
-    assert "default ``1``" in folded
-    assert "FORMAT_VERSION" in folded
-    assert "No other ``koopman_graph`` package imports ``benchmark``" in folded
-    assert "``training`` must not import ``identification`` at module load" in folded
-    assert "``identification`` must not import ``adaptation``" in folded
-    assert "EntityRemap" in folded
-    assert "estimate_graphon" in folded
-    assert "ConditioningContext" in folded
-    assert "diurnal_control_features" in folded
-    assert "ParametricKoopmanOperator" in folded
-    assert "DriftDiffusionKoopman" in folded
-    assert "JointCoverageSpec" in folded
-    assert "markov_closure_report" in folded
-    assert "FiniteMemoryKoopman" in folded
-    assert "CochainKoopmanOperator" in folded
-    assert "CochainState" in folded
-    assert "hodge_decompose_modes" in folded
-    assert "HodgeModeComponents" in folded
-    assert "order2_cochain_teaching" in folded
-    assert "MAX_CELL_COMPLEX_DEGREE" in folded
-    assert "EquivariantKoopmanOperator" in folded
-    assert "n_tensors" in folded
-    assert "MassConservingDecoder" in folded
-    assert "LinearConservingDecoder" in folded
-    assert "constraint_decoders" in folded
-    assert "LinearOperatorProtocol" in folded
-    assert "PolynomialGraphLinearOperator" in folded
-    assert "MAX_DENSE_LINEAR_OPERATOR_SIZE" in folded
-    assert "TubeKoopmanMPC" in folded
-    assert "TubeMPCReport" in folded
-    assert "SyntheticSCM" in folded
-    assert "SyntheticInterventionReport" in folded
-    assert "recover_synthetic_interventional_edges" in folded
-    assert "koopman_graph.identification" in folded
-    for name in _UNSHIPPED_V015_PACKAGES:
-        assert f"koopman_graph.{name}" in folded
-    assert "Planned" in folded
-    assert "koopman_graph.benchmark" in folded
-    role = _UNSHIPPED_SPHINX_ROLE.search(section)
-    assert role is None, (
-        f"unshipped package Sphinx role in v0.15 scaffold: {role.group(0)!r}"
-    )
+def test_every_name_in_the_documentation_exists() -> None:
+    """Modules, classes, functions, and methods named on any page are real."""
+    missing = [
+        f"{path.name}: {name}"
+        for path in sorted((_PROJECT_ROOT / "docs" / "source").rglob("*.rst"))
+        for name in sorted(_named_objects(path.read_text(encoding="utf-8")))
+        if not _exists(name)
+    ]
+    assert not missing, missing
 
 
-def test_joss_paper_narrative_word_count_at_most_1000() -> None:
-    """JOSS narrative body must stay within the ≤1000-word gate."""
+def test_architecture_page_names_real_files_and_tests() -> None:
+    """Paths and private helpers that contributors are sent to are where it says."""
+    text = _docs_page("architecture")
+    package = _PROJECT_ROOT / "src" / "koopman_graph"
+    paths = re.findall(r"``([\w/]+/[\w/]*\.py|[\w/]+\.py)``", text)
+    assert len(paths) > 5
+    for path in paths:
+        root = _PROJECT_ROOT if path.startswith("tests/") else package
+        assert (root / path).is_file(), path
+    source = "\n".join(path.read_text() for path in package.rglob("*.py"))
+    for name in (
+        "BaseGNNModule",
+        "BoundedCache",
+        "MatrixCache",
+        "StaticTopologyBatch",
+        "_SERIALIZABLE_KOOPMAN_TYPES",
+        "_migrate_config",
+        "build_koopman",
+        "parse_koopman_arg",
+        "verify_sha256",
+    ):
+        assert name in text, f"{name} is no longer on the page; update this test"
+        assert re.search(rf"^(?:class |def )?{name}\b", source, re.M), (
+            f"{name} is not defined in src/"
+        )
+
+
+def test_joss_paper_narrative_word_count() -> None:
+    """The body has 750 to 1750 words, as the JOSS paper format asks."""
     paper_text = (_PROJECT_ROOT / "paper.md").read_text()
     body = re.sub(r"^---\n.*?\n---\n", "", paper_text, count=1, flags=re.S)
     body = re.split(r"^# References\s*$", body, maxsplit=1, flags=re.M)[0]
     n = len(re.findall(r"\b[\w'-]+\b", body))
-    assert n <= 1000, f"paper.md narrative word count {n} exceeds 1000"
+    assert 750 <= n <= 1750, f"paper.md has {n} words"
     assert not re.search(r"\\url\{\[", paper_text), (
         "malformed hybrid \\url{[...]} markup must not reappear in paper.md"
     )

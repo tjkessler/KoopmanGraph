@@ -1,597 +1,509 @@
 Quickstart
 ==========
 
-This example trains a :class:`~koopman_graph.model.GraphKoopmanModel` on a
-synthetic spatiotemporal graph and predicts future snapshots. It follows the
-core KoopmanGraph workflow: encode → linear Koopman advance → decode.
-
-Generate data
--------------
-
-Use the built-in synthetic benchmark (Laplacian diffusion on a path graph):
-
-.. code-block:: python
-
-   from koopman_graph.datasets import SyntheticDynamicGraphBenchmark
-
-   data_sequence = SyntheticDynamicGraphBenchmark.generate(
-       num_nodes=20,
-       num_timesteps=30,
-       in_channels=3,
-       seed=42,
-       noise_std=0.01,
-   )
-   print(f"Training sequence: {data_sequence.num_timesteps} snapshots")
-
-Build the model
----------------
-
-.. code-block:: python
-
-   import torch
-   from koopman_graph import GNNDecoder, GNNEncoder, GraphKoopmanModel
-
-   in_channels = 3
-   hidden_channels = 64
-   latent_dim = 64
-   out_channels = 3
-
-   encoder = GNNEncoder(in_channels, hidden_channels, latent_dim)
-   decoder = GNNDecoder(latent_dim, hidden_channels, out_channels)
-   model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=latent_dim,
-       time_step=0.1,
-   )
-
-The constructor factory-builds a discrete :class:`~koopman_graph.operators.KoopmanOperator`
-from string-mode settings (``dynamics_mode``, ``koopman_parameterization``, …).
-The default ``koopman=None`` still selects ``"pernode"``. Pass
-``koopman="graph"`` for a networked
-:class:`~koopman_graph.operators.GraphKoopmanOperator` (discrete only) so
-``edge_index`` enters the linear step:
-
-.. code-block:: python
-
-   graph_model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=latent_dim,
-       time_step=0.1,
-       koopman="graph",
-   )
-
-For multiplex / typed graphs, use
-``koopman="hetero_graph"`` with
-:class:`~koopman_graph.nn.RelGraphEncoder` /
-:class:`~koopman_graph.nn.RelGraphDecoder` on
-:class:`~koopman_graph.data.HeteroGraphSnapshotSequence` (see
-``examples/39_heterogeneous_relational_koopman.ipynb`` and
-:doc:`capabilities`). To inject a pre-built or custom operator instead, pass
-``koopman=...`` (module) and leave those factory kwargs at their defaults.
-Custom operators are not checkpoint round-trippable; see the architecture
-page.
-
-Train
------
-
-.. code-block:: python
-
-   torch.manual_seed(0)
-   history = model.fit(data_sequence, epochs=20, lr=1e-3)
-   print(f"Final training loss: {history.loss[-1]:.6f}")
-
-Predict
--------
-
-Roll out from the first snapshot in the sequence:
-
-.. code-block:: python
-
-   initial_graph = data_sequence[0]
-   future_graphs = model.predict(initial_graph, steps=5)
-   print(f"Predicted {len(future_graphs)} future snapshots")
-   print(f"First prediction shape: {future_graphs[0].x.shape}")
-
-CLI path (same workflow)
-------------------------
-
-The console script runs the same library ``fit`` / ``predict`` / checkpoint
-path from a JSON config. After installing the package (see
-:doc:`installation`), a tiny CPU smoke looks like:
-
-.. code-block:: bash
-
-   koopman-graph train \
-     --config examples/cli/synthetic_train.json \
-     --out /tmp/kg-cli
-
-   koopman-graph predict \
-     --checkpoint /tmp/kg-cli/model.kgckpt \
-     --data examples/cli/synthetic_train.json \
-     --steps 5 \
-     --out /tmp/kg-cli/forecast.pt
-
-YAML configs require the optional ``[cli]`` extra. Subcommands, exit codes,
-and the MVP config schema are documented in :doc:`cli`. Identity-bound
-``benchmark run`` / ``verify`` (no training) is documented there as well.
-
-Inspect the spectrum
---------------------
-
-After training, inspect the learned discrete Koopman operator with
-:meth:`~koopman_graph.model.GraphKoopmanModel.spectrum` (returns a
-:class:`~koopman_graph.spectrum_types.KoopmanSpectrum`). Eigenvalues are
-sorted by descending magnitude:
-
-.. code-block:: python
-
-   spectrum = model.spectrum()
-   print(f"K eigenvalues: {tuple(spectrum.eigenvalues.shape)}")
-   print(f"Top |λ|: {spectrum.magnitudes[:3].tolist()}")
-
-For continuous operators, generator vs discrete-time spectra, mode shapes,
-and plotting, see the :doc:`api` spectrum helpers and the tutorial notebooks.
-
-Save and reload
----------------
-
-Persist a trained model (weights and architecture) to a ``.pt`` checkpoint and
-reload it without reconstructing encoder/decoder classes manually:
-
-.. code-block:: python
-
-   model.save("checkpoints/synthetic_model.pt")
-   loaded_model = GraphKoopmanModel.load("checkpoints/synthetic_model.pt")
-   future_graphs = loaded_model.predict(initial_graph, steps=5)
-
-During training you can optionally restore or persist the lowest-loss epoch:
-
-.. code-block:: python
-
-   history = model.fit(
-       data_sequence,
-       epochs=20,
-       restore_best_weights=True,
-       checkpoint_path="checkpoints/best_model.pt",
-   )
-   print(f"Best epoch: {history.best_epoch}, loss: {history.best_loss:.6f}")
-
-Advanced training options
--------------------------
-
-:meth:`~koopman_graph.model.GraphKoopmanModel.fit` also supports learning-rate
-schedulers, per-term loss history, multi-origin rollout loss, and multiple
-training trajectories. Multi-trajectory input must use
-:class:`~koopman_graph.data.MultiTrajectory` (or
-:func:`~koopman_graph.data.as_multi_trajectory`):
-
-.. code-block:: python
-
-   from torch.optim.lr_scheduler import StepLR
-   from koopman_graph import MultiTrajectory
-   from koopman_graph.training import constant_loss_weights
-
-   history = model.fit(
-       MultiTrajectory((trajectory_a, trajectory_b)),
-       epochs=50,
-       lr_scheduler=lambda optim: StepLR(optim, step_size=10, gamma=0.5),
-       rollout_start_indices="all",
-       loss_weights=constant_loss_weights(reconstruction=1.0, rollout=0.5),
-   )
-   print(history.reconstruction_loss[-1], history.rollout_loss[-1])
-
-A plain ``list`` of ``Data`` snapshots is always one trajectory. A bare list of
-:class:`~koopman_graph.data.GraphSnapshotSequence` is rejected (wrap it in
-``MultiTrajectory``). Empty lists and mixed ``GraphSnapshotSequence`` /
-``Data`` lists raise ``ValueError``. See :doc:`architecture` for the full
-discrimination rules.
-
-For longer trajectories, opt into fixed-length window mini-batches. By default,
-every valid window is shuffled and used once per epoch; set
-``windows_per_epoch`` to cap the work:
-
-.. code-block:: python
-
-   history = model.fit(
-       data_sequence,
-       epochs=50,
-       window_length=12,
-       batch_size=8,
-       windows_per_epoch=64,
-       window_seed=42,
-   )
-
-This performs one optimizer update per window batch. Leaving
-``window_length=None`` preserves the full-sequence, one-update-per-epoch
-behavior.
-
-Operator stability modes
-------------------------
-
-``GraphKoopmanModel`` accepts ``koopman_parameterization`` to control how the
-Koopman matrix **K** (or continuous generator **L**) is stored. Modes fall
-into two categories:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 20 35 45
-
-   * - Mode
-     - Category
-     - When to use
-   * - ``"dense"``
-     - Soft
-     - Default. Maximum flexibility; add ``LossWeights(..., eigenvalue=...)`` for empirical stability.
-   * - ``"odo"``
-     - Soft
-     - Cayley ODO factorization; orthogonal factors imply ``ρ(K) ≤ max|dᵢ| ≤ max_spectral_radius`` via the operator 2-norm, but without a strict ε-interior certificate. Prefer structural modes for long-horizon guarantees; continuous ODO still needs eigenvalue loss on the true spectrum.
-   * - ``"schur"``, ``"dissipative"``, ``"lyapunov"``
-     - Structural
-     - Eigenvalues forced inside the unit disk by construction; use for 200+ step rollouts without retuning.
-
-Soft regularization example (loss-based stability):
-
-.. code-block:: python
-
-   from koopman_graph.training import LossWeights
-
-   model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=latent_dim,
-       time_step=0.1,
-       koopman_parameterization="odo",
-       koopman_max_spectral_radius=1.0,
-   )
-   history = model.fit(
-       data_sequence,
-       epochs=50,
-       loss_weights=LossWeights(reconstruction=1.0, eigenvalue=0.1),
-   )
-
-Structural guarantee example (certified stable **K**):
-
-.. code-block:: python
-
-   model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=latent_dim,
-       time_step=0.1,
-       koopman_parameterization="lyapunov",
-   )
-   cert = model.koopman.stability_certificate()
-   print(cert.margin, model.koopman.bound_metric(), model.koopman.spectral_radius())
-
-For ``"odo"``, :meth:`~koopman_graph.operators.KoopmanOperator.bound_metric`
-(and continuous :meth:`~koopman_graph.operators.ContinuousKoopmanOperator.bound_metric`)
-reports the **diagonal-factor** bound, not the true spectrum of assembled
-``K`` / ``L``. Use :meth:`~koopman_graph.operators.KoopmanOperator.spectral_radius`
-or :meth:`~koopman_graph.operators.ContinuousKoopmanOperator.max_real_part`
-for :math:`\max |\lambda_i|` / :math:`\max \operatorname{Re}(\lambda_i)` via
-``eigvals``. See ``examples/08_loss_stability.ipynb`` (soft modes) and
-``examples/11_long_horizon_stability.ipynb`` (structural modes).
-
-Continuous-time dynamics
-------------------------
-
-For irregularly sampled telemetry, set ``dynamics_mode="continuous"`` so the
-model learns a generator :math:`L` with :math:`K(\Delta t) = \exp(L \Delta t)`.
-Attach monotone ``timestamps`` to the sequence and forecast at arbitrary query
-times with :meth:`~koopman_graph.model.GraphKoopmanModel.predict_at`:
-
-.. code-block:: python
-
-   import torch
-   from koopman_graph import GNNDecoder, GNNEncoder, GraphKoopmanModel
-   from koopman_graph.data import GraphSnapshotSequence
-
-   # sequence must carry strictly increasing timestamps (one per snapshot)
-   model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=latent_dim,
-       time_step=0.1,
-       dynamics_mode="continuous",
-   )
-   history = model.fit(sequence_with_timestamps, epochs=30, lr=1e-3)
-
-   query_times = [0.15, 0.37, 0.82]
-   future_graphs = model.predict_at(sequence_with_timestamps[0], query_times=query_times)
-
-Discrete mode (the default) requires uniform :attr:`~koopman_graph.model.GraphKoopmanModel.time_step`
-increments; use continuous mode when sampling intervals vary. See
-``examples/12_irregular_sampling_continuous_time.ipynb``.
-
-When ``delta_t`` is omitted on continuous model paths (``forward``, training
-pair losses without timestamps, and the Gymnasium env), the interval resolves
-to :attr:`~koopman_graph.model.GraphKoopmanModel.time_step` via
-:meth:`~koopman_graph.model.GraphKoopmanModel.resolve_delta_t`. Standalone
-:class:`~koopman_graph.operators.ContinuousKoopmanOperator` calls soft-default
-to ``1.0``; pass an explicit interval outside a model.
-
-Partial node observations
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-When sensors report only a subset of nodes at each timestamp, attach boolean
-``observation_masks`` with shape ``(num_timesteps, num_nodes)`` (``True`` =
-observed). Training averages reconstruction loss over ``mask[t+1]`` and
-consistency losses over ``mask[t] & mask[t+1]``. :meth:`~koopman_graph.model.GraphKoopmanModel.predict_at`
-still returns full-graph predictions; use sequence masks with
-:meth:`~koopman_graph.model.GraphKoopmanModel.evaluate` for masked scoring.
-This path is validated for static topology only.
-
-For **imputation** of masked sensors (not just masked loss), use
-:class:`~koopman_graph.adaptation.KoopmanObserver` — a latent-space Kalman
-filter / smoother. Default ``observation_model="latent_encode"`` uses a
-selection of identity blocks on observed nodes (heuristic, fast);
-``"decoder_jacobian"`` is an EKF-style local linearization with documented
-cost and validity limits. See
-``examples/25_kalman_koopman_state_estimation.ipynb``.
-
-.. code-block:: python
-
-   masks = torch.ones(num_timesteps, num_nodes, dtype=torch.bool)
-   masks[:, ::4] = False  # example dropout pattern
-   sequence = GraphSnapshotSequence(
-       snapshots,
-       timestamps=timestamps,
-       observation_masks=masks,
-   )
-
-Delay embeddings
-~~~~~~~~~~~~~~~~
-
-For partially observed systems, stack the last ``n_delays`` snapshots into the
-encoder channels (delay-coordinate / Takens-style lifting). This is
-:class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder`, not
-:class:`~koopman_graph.baselines.HankelDMDBaseline` or
-:class:`~koopman_graph.baselines.HAVOKBaseline`. Size the base encoder yourself as
-``in_channels = n_delays * feature_dim`` (composition; layers are not rebuilt),
-then pass ``n_delays`` to the model. Training uses teacher-forced history;
-``predict`` encodes the provided observation window once and advances in latent
-space (decoded forecasts are not recycled into the delay buffer by default).
-See ``examples/17_delay_embedding_partial_observability.ipynb``.
-
-.. code-block:: python
-
-   n_delays = 5
-   feature_dim = 4
-   encoder = GNNEncoder(n_delays * feature_dim, 64, 32)
-   decoder = GNNDecoder(32, 64, feature_dim)
-   model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=32,
-       time_step=1.0,
-       n_delays=n_delays,
-   )
-   history = model.fit(sequence, epochs=50)
-   # Optional prior observations (oldest → newest), excluding initial_graph:
-   future = model.predict(
-       sequence[10],
-       steps=5,
-       history=list(sequence[6:10]),
-   )
-
-Physics-informed observables
-----------------------------
-
-Prepend domain features to the GNN latent with ``physics_preset`` or a custom
-``physics_lifting_fn``. Built-ins include ``"graph_laplacian"``,
-``"graph_gradient"``, ``"graph_curvature"``, and dynamic
-``"polynomial(degree)"`` names such as ``"polynomial(3)"``; see
-:mod:`koopman_graph.observables`. Graph derivative presets use the shared
-pseudoinverse-normalized :math:`L_{\mathrm{sym}} = P - \widehat{A}` contract
-(biharmonic curvature uses :math:`L_{\mathrm{sym}}^2 x`), where isolates map
-to zero.
-Custom callables are not serialized — re-supply them on
-:meth:`~koopman_graph.model.GraphKoopmanModel.load`.
-
-Optional physics residuals are fit-time configuration:
-
-.. code-block:: python
-
-   from koopman_graph.training import ExtraLosses, LossWeights
-
-   history = model.fit(
-       sequence,
-       loss_weights=LossWeights(lie=0.1, pde=0.05),
-       extra_losses=ExtraLosses(
-           lie_dynamics_fn=lambda snapshot: known_dx_dt(snapshot),
-           pde_residual_fn=lambda decoded, snapshot: diffusion_residual(
-               decoded, snapshot
-           ),
-       ),
-   )
-
-``LieConsistencyLoss`` requires an uncontrolled continuous-time model and
-enforces the PIKN Lie-operator relation for a known autonomous vector field (`Liu et al., 2022
-<https://doi.org/10.48550/arXiv.2211.09419>`_). ``PDEResidualLoss`` evaluates
-an equation-specific residual on one-step decoded fields, following the soft
-residual pattern popularized by `Raissi et al., 2019
-<https://doi.org/10.1016/j.jcp.2018.10.045>`_. The callables remain on the
-training call (not the model/checkpoint). This is not a
-symplectic/Hamiltonian guarantee and is not an implementation of the
-`PIKE/SPIKE <https://proceedings.mlr.press/v328/minoza26a.html>`_
-PINN-regularization architecture. See
-``examples/14_physics_informed_advection.ipynb``.
-
-Optional sparsity / worst-case reconstruction (power-user
-``koopman_graph.losses`` imports; ``LossWeights.sparsity`` /
-``LossWeights.worst_case``) encourage sparse latent operators and
-max-over-nodes robust training. Graph sparsity targets ``K_self`` /
-``K_nbr`` parameters only — not the topology-bound effective operator —
-and the worst-case term is **not** a generalization certificate. See
-``examples/26_sparse_interpretable_operator.ipynb``.
-
-Online adaptation
+This page takes arrays of measurements on a network to a fitted, checked, and
+saved model. You will fit a linear model in milliseconds, train a nonlinear one
+in about ten seconds, score both against the simplest possible forecast, read the
+oscillations they found, and apply them to a larger network they have never seen.
+
+Allow 15 minutes. Run the blocks in order. The output shown comes from a laptop
+CPU; numbers from the trained network differ slightly between machines.
+
+A *Koopman model* describes nonlinear dynamics with a linear map. Instead of
+forcing the state itself to advance linearly, it uses functions of the state,
+called *observables*, that do: ``z[t+1] = K z[t]``. On a network, KoopmanGraph
+splits ``K`` into one block for a node's own observables and one for a weighted
+average over its neighbors. The same two blocks serve every node, so they also
+apply to graphs of a different size. :doc:`concepts` explains the idea at leisure.
+
+Start from arrays
 -----------------
 
-After offline training, freeze the GNN encoder and adapt only the dense Koopman
-operator with recursive least squares (RLS) as new snapshots arrive:
+You need two arrays:
+
+* ``features`` with shape ``(T, N, C)``: ``C`` measurements at ``N`` nodes, at
+  ``T`` equally spaced times.
+* ``edge_index`` with shape ``(2, E)``: one column per edge, source node on top,
+  target node below. An undirected edge takes two columns, one per direction.
+
+Here the system is a network of pendulums, each pulled toward the average angle of
+its neighbors. Every node has an angle (rad) and an angular velocity (rad/s).
+Swings start as large as 1.5 rad, so a linear model of these two variables can
+only be approximate. With your own data, load your arrays instead of running this
+block.
 
 .. code-block:: python
 
-   model.fit(data_sequence, epochs=50)
-   model.enable_online_adaptation(forgetting_factor=0.99)
-
-   for snapshot_t, snapshot_tp1 in zip(data_sequence[:-1], data_sequence[1:]):
-       result = model.adapt_step(snapshot_t, snapshot_tp1)
-       print(result.operator_change_norm.item())
-
-``adapt_step`` encodes each pair with the frozen encoder and updates ``K`` (or
-the continuous generator) in place. Requires ``koopman_parameterization="dense"``.
-See ``examples/13_online_adaptation_topology_shock.ipynb``.
-
-**Discrete vs. continuous RLS fidelity.** Discrete models (the default) adapt
-``K`` directly and are exact for the fitted row convention. Continuous models
-fit a discrete propagator ``K(Δt)`` per interval and write back a generator
-aligned with
-:meth:`~koopman_graph.operators.ContinuousKoopmanOperator.advance`:
-``L = logm(K(Δt)) / Δt`` when uncontrolled, and a Van Loan block-matrix inverse
-when controlled. Prefer discrete RLS when sampling is uniform and a discrete
-operator is acceptable. Continuous write-back can still degrade for very large
-``Δt`` or when ``K(Δt)`` approaches a matrix-logarithm branch cut.
-
-Historical note: earlier releases used a first-order controlled approximation
-``B̃ ≈ B(Δt) / Δt`` that disagreed with Van Loan integration; that path was
-replaced by the current exact block-matrix treatment.
-
-Bilinear / control-affine control
----------------------------------
-
-Default Koopman-with-control is additive (``z @ K.T + u @ B``), matching DMDc-style
-linear predictors. For control-affine systems, set ``control_mode="bilinear"`` to
-add state–control couplings ``sum_i u_i N_i z`` (optional low-rank
-``bilinear_rank``). Continuous operators integrate piecewise-constant ``u`` with
-an effective generator ``L_eff = L + sum_i u_i N_i`` via Van Loan. See
-``examples/19_bilinear_control_koopman.ipynb`` (synthetic recovery plus networked
-SIR contact-reduction with ``EpidemicNetworkBenchmark.expose_intervention_control``).
-
-.. code-block:: python
-
-   model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=32,
-       time_step=1.0,
-       control_dim=1,
-       control_mode="bilinear",
-       bilinear_rank=4,
-   )
-
-Latent-space RL environment
----------------------------
-
-After training a controlled model (``control_dim > 0``), wrap it as a
-Gymnasium environment for closed-loop control in latent space. Install the
-optional RL dependencies first:
-
-.. code-block:: bash
-
-   pip install "koopman-graph[rl]"
-
-.. code-block:: python
-
-   from koopman_graph import GraphKoopmanModel
-
-   def voltage_reward(snapshot, step_index):
-       target = 1.0
-       vm = snapshot.x[:, 0]
-       return float(-((vm - target) ** 2).mean())
-
-   env = model.to_latent_env(
-       data_sequence,
-       voltage_reward,
-       max_episode_steps=20,
-       random_start=False,
-       start_index=0,
-   )
-   observation, info = env.reset(seed=0)
-   action = env.action_space.sample()
-   observation, reward, terminated, truncated, info = env.step(action)
-
-Observations are flattened latent vectors with shape
-``(num_nodes * latent_dim,)``. Reshape with
-:meth:`~koopman_graph.env.GraphKoopmanEnv.reshape_observation` when needed.
-Actions are global controls clipped to ``[-1, 1]`` by default. The encoder and
-decoder stay frozen during RL; only the Koopman control input changes the latent
-transition.
-
-**Continuous-time stepping.** For ``dynamics_mode="continuous"``, pass
-``delta_t`` to integrate the generator over a custom horizon per ``step``
-(defaults to ``model.time_step`` when omitted)::
-
-   env = model.to_latent_env(
-       data_sequence,
-       voltage_reward,
-       delta_t=0.25,  # advance by 0.25 time units each step
-       max_episode_steps=20,
-   )
-
-Discrete models reject a ``delta_t`` that differs from ``time_step``. See
-``examples/15_closed_loop_voltage_control_rl.ipynb`` for a PPO demo on IEEE
-118-bus voltage regulation.
-
-Complete script
----------------
-
-Copy and run this end-to-end script after :doc:`installation`:
-
-.. code-block:: python
-
+   import numpy as np
    import torch
-   from koopman_graph import GNNDecoder, GNNEncoder, GraphKoopmanModel
-   from koopman_graph.datasets import SyntheticDynamicGraphBenchmark
+   from torch_geometric.utils import to_undirected
 
-   data_sequence = SyntheticDynamicGraphBenchmark.generate(
-       num_nodes=20,
-       num_timesteps=30,
-       in_channels=3,
-       seed=42,
-       noise_std=0.01,
-   )
 
-   in_channels = 3
-   hidden_channels = 64
-   latent_dim = 64
-   out_channels = 3
+   def random_graph(num_nodes, seed):
+       """Return a ring with random chords, every edge in both directions."""
+       rng = np.random.default_rng(seed)
+       ring = np.stack([np.arange(num_nodes), np.roll(np.arange(num_nodes), -1)])
+       chords = rng.integers(0, num_nodes, (2, num_nodes // 2))
+       chords = chords[:, chords[0] != chords[1]]
+       edges = torch.from_numpy(np.concatenate([ring, chords], axis=1))
+       return to_undirected(edges).numpy()
 
-   encoder = GNNEncoder(in_channels, hidden_channels, latent_dim)
-   decoder = GNNDecoder(latent_dim, hidden_channels, out_channels)
-   model = GraphKoopmanModel(
-       encoder=encoder,
-       decoder=decoder,
-       latent_dim=latent_dim,
-       time_step=0.1,
-   )
 
-   torch.manual_seed(0)
-   history = model.fit(data_sequence, epochs=20, lr=1e-3)
+   def simulate(edge_index, num_steps, seed, dt=0.1, substeps=20):
+       """Return angle and velocity with shape (num_steps, num_nodes, 2)."""
+       source, target = edge_index
+       degree = np.bincount(target)
+       angle = np.random.default_rng(seed).uniform(-1.5, 1.5, len(degree))
+       velocity = np.zeros(len(degree))
+       states = []
+       for _ in range(num_steps):
+           states.append(np.stack([angle, velocity], axis=1))
+           for _ in range(substeps):
+               pull = np.bincount(target, angle[source] - angle[target]) / degree
+               torque = -9.0 * np.sin(angle) - 0.02 * velocity + 4.0 * pull
+               velocity = velocity + dt / substeps * torque
+               angle = angle + dt / substeps * velocity
+       return np.stack(states)
 
-   initial_graph = data_sequence[0]
-   future_graphs = model.predict(initial_graph, steps=5)
 
-   print(f"Snapshots: {data_sequence.num_timesteps}, loss: {history.loss[-1]:.6f}")
-   print(f"Predictions: {len(future_graphs)}, shape: {future_graphs[0].x.shape}")
-
-Expected output (values may vary slightly by platform):
+   edge_index = random_graph(20, seed=0)
+   features = simulate(edge_index, num_steps=300, seed=0)
+   print(features.shape, edge_index.shape)
 
 .. code-block:: text
 
-   Snapshots: 30, loss: <float>
-   Predictions: 5, shape: torch.Size([20, 3])
+   (300, 20, 2) (2, 58)
 
-Learn more
-----------
+Turn the arrays into a :class:`~koopman_graph.data.GraphSnapshotSequence`, the
+container every model accepts:
 
-- :doc:`api` — full API reference
-- `Synthetic graph dynamics tutorial
-  <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/01_synthetic_graph.ipynb>`_
-  — end-to-end Jupyter notebook with plots
-- `SyntheticDynamicGraphBenchmark
-  <https://github.com/tjkessler/KoopmanGraph/blob/main/src/koopman_graph/datasets/synthetic.py>`_
-  — benchmark parameters and dynamics
+.. code-block:: python
+
+   from koopman_graph.data import GraphSnapshotSequence
+
+   sequence = GraphSnapshotSequence.from_arrays(features, edge_index)
+   print(sequence.num_timesteps, sequence.num_nodes, sequence.in_channels)
+
+.. code-block:: text
+
+   300 20 2
+
+Missing readings, timestamps, inputs, and changing graphs are further arguments; the
+:doc:`data page <data>` shows each of them. For a ready-made sequence, call
+``koopman_graph.datasets.SyntheticDynamicGraphBenchmark.generate(seed=42)`` or
+pick one from :ref:`the dataset table <dataset-table>`.
+
+Split in time, then scale
+-------------------------
+
+:func:`~koopman_graph.data.scaled_temporal_split` cuts the sequence in time order
+(70% training, 10% validation, 20% test). It computes the mean and standard
+deviation on the training part only, so nothing about the later data leaks into
+the model:
+
+.. code-block:: python
+
+   from koopman_graph.data import scaled_temporal_split
+
+   split = scaled_temporal_split(sequence, per="channel")
+   print(len(split.train), len(split.val), len(split.test))
+
+.. code-block:: text
+
+   210 30 60
+
+``per="channel"`` keeps one mean and one standard deviation per measurement, so
+the scaler also fits another network. The default, ``per="node"``, gives every
+node its own. Use it when sensors have different normal levels and you will only
+forecast those same nodes.
+
+Fit by least squares first
+--------------------------
+
+:class:`~koopman_graph.baselines.GraphDMDBaseline` uses the measurements
+themselves as observables and solves for ``K`` by least squares. This is dynamic
+mode decomposition (DMD) with one operator shared by all nodes. It takes
+milliseconds and tells you what a more flexible model has to beat:
+
+.. code-block:: python
+
+   from koopman_graph.baselines import GraphDMDBaseline
+   from koopman_graph.metrics import evaluate_forecast
+
+   baseline = GraphDMDBaseline(time_step=0.1, dictionary="linear").fit(split.train)
+   result = evaluate_forecast(
+       baseline, split.test, horizons=(1, 10, 30), scaler=split.scaler
+   )
+   print(result.summary())
+
+.. code-block:: text
+
+   horizon       MAE      RMSE      MAPE hold-last MAE MAE skill
+         1    0.0269    0.0421    0.1096        0.3568     0.925
+        10    0.1583    0.2168    1.0794        1.9047     0.917
+        30    0.3968    0.5359    3.1739        1.3830     0.713
+
+The evaluator forecasts from every possible starting snapshot in the test part.
+
+* **horizon** counts snapshots. Thirty steps of 0.1 s are 3 s.
+* **MAE** is the mean absolute error in the original units, because you passed the
+  scaler.
+* **hold-last MAE** is the error of assuming that nothing changes.
+* **MAE skill** is ``1 - MAE / hold-last MAE``. One is perfect, zero is no better
+  than hold-last, and negative is worse.
+* **MAPE**, the relative error, means little for signals that cross zero.
+
+This model is two 2-by-2 matrices: eight numbers for the whole network. The first
+ten training snapshots already give a skill of 0.78 at 30 steps.
+
+Train learned observables
+-------------------------
+
+:class:`~koopman_graph.model.GraphKoopmanModel` learns the observables. An
+*encoder*, a graph neural network whose layers mix each node with its neighbors,
+turns the two measurements into 16 observables per node. ``K`` advances them, and
+a *decoder* turns them back into measurements:
+
+.. code-block:: python
+
+   from koopman_graph import GNNDecoder, GNNEncoder, GraphKoopmanModel
+
+   torch.manual_seed(0)  # fixes the initial weights
+   model = GraphKoopmanModel(
+       encoder=GNNEncoder(in_channels=2, hidden_channels=32, latent_dim=16),
+       decoder=GNNDecoder(latent_dim=16, hidden_channels=32, out_channels=2),
+       latent_dim=16,
+       time_step=0.1,
+       koopman="graph",
+       koopman_parameterization="stable",
+   )
+   history = model.fit(
+       split.train,
+       validation_sequence=split.val,
+       epochs=400,
+       lr=1e-2,
+       restore_best_weights=True,
+   )
+   result = evaluate_forecast(
+       model, split.test, horizons=(1, 10, 30), scaler=split.scaler
+   )
+   print(result.summary())
+
+.. code-block:: text
+
+   horizon       MAE      RMSE      MAPE hold-last MAE MAE skill
+         1    0.0246    0.0361    0.1954        0.3568     0.931
+        10    0.0985    0.1485    0.6895        1.9047     0.948
+        30    0.2514    0.3524    1.7684        1.3830     0.818
+
+* ``koopman="graph"`` gives ``K`` its neighbor block. The default,
+  ``"pernode"``, has only the block for a node's own observables.
+* ``koopman_parameterization="stable"`` keeps every mode from growing, on any
+  undirected graph, and still allows oscillation. Use it for long forecasts of
+  systems that do not blow up.
+* ``validation_sequence`` with ``restore_best_weights=True`` keeps the weights of
+  the epoch with the lowest validation loss.
+
+``fit`` prints a ``ReceptiveFieldMismatchWarning`` here: two encoder layers look
+two edges away, ``K`` only one. That is fine for forecasting. To match them, use
+``num_layers=1`` in the encoder and decoder, or ``koopman_filter_degree=2``.
+
+The network cuts the error by more than a third at 10 and 30 steps, without being told
+anything about pendulums. Over five seeds its errors at those horizons are 0.09 to 0.10
+and 0.25 to 0.31.
+
+Use what you know
+-----------------
+
+If you know something about the system, put it into the dictionary. A pendulum's restoring
+force is odd in the angle, so the first missing terms are cubic. ``dictionary`` accepts any
+function that returns the measurements followed by further observables:
+
+.. code-block:: python
+
+   def cubic(x):
+       angle, velocity = x[..., :1], x[..., 1:]
+       return torch.cat(
+           [x, angle**3, angle**2 * velocity, angle * velocity**2, velocity**3], dim=-1
+       )
+
+
+   informed = GraphDMDBaseline(
+       time_step=0.1, dictionary=cubic, adjacency="random_walk"
+   ).fit(split.train)
+   result = evaluate_forecast(
+       informed, split.test, horizons=(1, 10, 30), scaler=split.scaler
+   )
+   print(result.summary())
+
+.. code-block:: text
+
+   horizon       MAE      RMSE      MAPE hold-last MAE MAE skill
+         1    0.0022    0.0032    0.0152        0.3568     0.994
+        10    0.0425    0.0654    0.2429        1.9047     0.978
+        30    0.2525    0.3489    2.4251        1.3830     0.817
+
+This fit takes milliseconds and beats the network at 1 and 10 steps. That is typical: in our
+benchmarks a well-chosen dictionary matched or beat the trained models. Train a network when
+you cannot guess the terms, or when you need typed links, inputs per node, or uneven sampling,
+and always compare on held-out data.
+
+Read the spectrum
+-----------------
+
+An eigenvalue of ``K`` describes one *mode*: a pattern over the network that
+oscillates at one frequency and grows or decays at one rate. ``time_step=0.1``
+said that snapshots are 0.1 s apart, so growth rates are per second and
+frequencies are cycles per second (Hz). Had you given minutes, both would be per
+minute.
+
+.. code-block:: python
+
+   spectrum = baseline.spectrum(split.train.edge_index, num_nodes=20)
+   oscillating = spectrum.frequencies > 0  # eigenvalues come in pairs, +f and -f
+   frequency = spectrum.frequencies[oscillating]
+   growth = spectrum.growth_rates[oscillating]
+   print(f"{len(frequency)} modes")
+   print(f"frequency {frequency.min():.3f} to {frequency.max():.3f} Hz")
+   print(f"growth    {growth.min():.4f} to {growth.max():.4f} per second")
+
+.. code-block:: text
+
+   20 modes
+   frequency 0.421 to 0.616 Hz
+   growth    -0.0163 to -0.0093 per second
+
+* A frequency ``f`` means a period of ``1 / f``: here 1.6 to 2.4 s.
+* A growth rate ``g`` means that the amplitude changes as ``exp(g t)``. At
+  -0.0093 per second it halves in ``log(2) / 0.0093``, about 75 s. A positive rate
+  means growth.
+
+The simulation tells us the right answer for small swings: 0.477 to 0.646 Hz and
+-0.010 per second. The fitted frequencies are a little lower because large swings
+are slower, and a linear fit averages over all of them.
+
+The trained model has 16 observables on each of 20 nodes, hence 320 eigenvalues.
+Many of them describe nothing in the data. Check them on held-out snapshots with
+:func:`~koopman_graph.analysis.spectral_residuals`, which asks whether each mode
+advances the way its eigenvalue says:
+
+.. code-block:: python
+
+   from koopman_graph.analysis import spectral_residuals
+
+   spectrum = model.spectrum(edge_index=split.train.edge_index, num_nodes=20)
+   report = spectral_residuals(model, split.test, spectrum=spectrum, tolerance=0.05)
+   passed = report.trustworthy_mask()
+   print(f"{int(passed.sum())} of {len(passed)} eigenvalues pass")
+   for index in torch.nonzero(passed & (spectrum.frequencies > 0)).flatten()[:4]:
+       print(
+           f"{spectrum.frequencies[index]:.3f} Hz, "
+           f"growth {spectrum.growth_rates[index]:+.3f} per second"
+       )
+
+.. code-block:: text
+
+   38 of 320 eigenvalues pass
+   0.448 Hz, growth -0.011 per second
+   0.632 Hz, growth -0.021 per second
+   0.463 Hz, growth -0.021 per second
+   0.630 Hz, growth -0.021 per second
+
+The frequencies fall in the range found by least squares. The decay rates are too
+fast, which is typical: frequencies are easier to learn than small decay rates.
+See :doc:`spectral_diagnostics` for further checks.
+
+Forecast a network it has not seen
+----------------------------------
+
+The training network has 20 nodes. This one has 60, with other edges:
+
+.. code-block:: python
+
+   new_edges = random_graph(60, seed=1)
+   new_network = split.scaler.transform_sequence(
+       GraphSnapshotSequence.from_arrays(
+           simulate(new_edges, num_steps=60, seed=1), new_edges
+       )
+   )
+   for name, fitted in (("least squares", baseline), ("trained", model)):
+       result = evaluate_forecast(
+           fitted, new_network, horizons=(1, 10, 30), scaler=split.scaler
+       )
+       skill = [round(metrics.mae_skill, 2) for metrics in result.horizons]
+       print(f"{name}: skill {skill}")
+
+.. code-block:: text
+
+   least squares: skill [0.94, 0.93, 0.77]
+   trained: skill [0.93, 0.95, 0.82]
+
+Both do as well as on the training network, with no refitting. This works when the
+nodes of the new network follow the same rule as the old ones.
+
+To get the forecast itself, call ``predict`` and undo the scaling:
+
+.. code-block:: python
+
+   forecast = model.predict(new_network[0], steps=30)  # one graph per step
+   values = split.scaler.inverse_transform(torch.stack([g.x for g in forecast]))
+   print(values.shape)
+
+.. code-block:: text
+
+   torch.Size([30, 60, 2])
+
+Save and load
+-------------
+
+A checkpoint holds the weights and the settings needed to rebuild the model. The
+scaler is separate, so save it too:
+
+.. code-block:: python
+
+   from koopman_graph.data import StandardScaler
+
+   model.save("pendulums.kgckpt")
+   torch.save(split.scaler.state_dict(), "pendulums_scaler.pt")
+
+   model = GraphKoopmanModel.load("pendulums.kgckpt")
+   scaler = StandardScaler.from_state_dict(torch.load("pendulums_scaler.pt"))
+
+If your data are different
+--------------------------
+
+The blocks below continue the example. They train briefly to show the calls; the
+linked tutorials train properly.
+
+Uneven sampling
+~~~~~~~~~~~~~~~
+
+Attach ``timestamps`` and set ``dynamics_mode="continuous"``. The model then learns
+a rate matrix and can forecast at any time:
+
+.. code-block:: python
+
+   kept = np.sort(np.random.default_rng(0).choice(210, 120, replace=False))
+   train_features = torch.stack([split.train[t].x for t in kept])
+   uneven = GraphSnapshotSequence.from_arrays(
+       train_features, edge_index, timestamps=0.1 * kept
+   )
+   continuous = GraphKoopmanModel(
+       encoder=GNNEncoder(2, 32, 16),
+       decoder=GNNDecoder(16, 32, 2),
+       latent_dim=16,
+       time_step=0.1,
+       dynamics_mode="continuous",
+       koopman_parameterization="stable",
+   )
+   continuous.fit(uneven, epochs=20)
+   forecast = continuous.predict_at(uneven[0], query_times=[0.15, 0.37, 0.82])
+
+Tutorial: `12, irregular sampling
+<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/12_irregular_sampling_continuous_time.ipynb>`_.
+
+Known inputs
+~~~~~~~~~~~~
+
+Store what you applied to the system as ``control_inputs`` and tell the model how
+many there are. This epidemic has one input, the strength of contact reduction:
+
+.. code-block:: python
+
+   from koopman_graph.datasets import EpidemicNetworkBenchmark
+
+   outbreak = EpidemicNetworkBenchmark.generate(
+       expose_intervention_control=True, seed=0
+   )
+   controlled = GraphKoopmanModel(
+       encoder=GNNEncoder(3, 32, 16),
+       decoder=GNNDecoder(16, 32, 3),
+       latent_dim=16,
+       time_step=1.0,
+       control_dim=1,
+       control_mode="bilinear",  # the input changes how fast the state evolves
+   )
+   controlled.fit(outbreak, epochs=20)
+   half_contacts = [torch.tensor([0.5])] * 10
+   forecast = controlled.predict(outbreak[0], steps=10, controls=half_contacts)
+
+Tutorials: `19, inputs
+<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/19_bilinear_control_koopman.ipynb>`_
+and `31, model predictive control
+<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/31_koopman_mpc_control.ipynb>`_.
+
+Forecast intervals
+~~~~~~~~~~~~~~~~~~
+
+:class:`~koopman_graph.uq.ConformalKoopmanUQ` measures the errors of a fitted model
+on trajectories it was not trained on and turns them into bands. A 90% band needs at
+least nine such trajectories:
+
+.. code-block:: python
+
+   from koopman_graph.uq import ConformalKoopmanUQ
+
+
+   def episode(seed):
+       values = simulate(edge_index, num_steps=31, seed=seed)
+       return scaler.transform_sequence(
+           GraphSnapshotSequence.from_arrays(values, edge_index)
+       )
+
+
+   intervals = ConformalKoopmanUQ(model, score="node_wise").calibrate(
+       [episode(seed) for seed in range(100, 140)], steps=30, alpha=0.1
+   )
+   inside = []
+   for seed in range(200, 240):
+       truth = episode(seed)
+       band = intervals.predict_interval(truth[0], steps=30, level=0.9)
+       inside += [
+           ((low.x <= x.x) & (x.x <= high.x)).float().mean()
+           for low, x, high in zip(band.lower, list(truth)[1:], band.upper)
+       ]
+   print(f"{torch.stack(inside).mean():.2f} of the new values lie inside")
+
+.. code-block:: text
+
+   0.97 of the new values lie inside
+
+The band covers both measurements of a node together, so it covers each one more
+often than 90%.
+Tutorial: `30, conformal intervals
+<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/30_conformal_uncertainty.ipynb>`_.
+
+.. _quickstart-online:
+
+Updating the model as data arrive
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Online adaptation keeps the observables and updates ``K`` after each new snapshot.
+It needs the default operator, ``koopman="pernode"`` with the ``"dense"``
+parameterization:
+
+.. code-block:: python
+
+   live = GraphKoopmanModel(
+       encoder=GNNEncoder(2, 32, 16),
+       decoder=GNNDecoder(16, 32, 2),
+       latent_dim=16,
+       time_step=0.1,
+   )
+   live.fit(split.train, epochs=100, lr=1e-2)
+   live.enable_online_adaptation(forgetting_factor=0.99)
+   for t in range(len(split.val) - 1):
+       live.adapt_step(split.val[t], split.val[t + 1])
+
+Tutorial: `13, online adaptation
+<https://github.com/tjkessler/KoopmanGraph/blob/main/examples/13_online_adaptation_topology_shock.ipynb>`_.
+
+Where to go next
+----------------
+
+* :doc:`data`: bring your own data, and the datasets you can load.
+* :doc:`faq`: which operator to choose, what the warnings mean, what to do when a
+  forecast blows up.
+* :doc:`tutorials`: worked examples by topic.
+* :doc:`cli`: train and forecast from a config file.
+* :doc:`api`: every class and argument.

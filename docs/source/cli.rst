@@ -1,170 +1,218 @@
-Command-line interface
-======================
+Command line
+============
 
-The ``koopman-graph`` console script is a config-driven façade over the library
-``fit`` / ``predict`` / ``save`` / ``load`` path, plus identity-bound
-``benchmark run`` / ``verify``. It does not fork training mathematics.
-Prefer the Python API when you need custom encoders, distributed
-strategies, or experiment callbacks; use the CLI for reproducible train and
-predict smokes from JSON (or YAML) configs, and for hashing a frozen
-:class:`~koopman_graph.benchmark.ExperimentManifest`.
+``koopman-graph`` trains a model from a config file, saves it, and writes a forecast. Use
+it for repeatable runs without a script. The Python API does everything the command line
+does and more; see :doc:`quickstart`.
 
-Install the package as usual (:doc:`installation`). The console script is then
-available as ``koopman-graph``. YAML configs additionally need
-``pip install "koopman-graph[cli]"`` (PyYAML); JSON configs do not.
+The command comes with the normal install (:doc:`installation`). JSON configs work out of
+the box. For YAML, run ``pip install "koopman-graph[cli]"``.
 
-Subcommands
------------
+Train and forecast
+------------------
 
-+-------------------+----------------------------------------------------------+
-| Command           | Role                                                     |
-+===================+==========================================================+
-| ``version``       | Print ``koopman-graph {version}`` and exit 0.            |
-|                   | Equivalent to ``--version``.                             |
-+-------------------+----------------------------------------------------------+
-| ``train``         | Load a train config, build an allowlisted model and      |
-|                   | sequence, call ``fit``, write a checkpoint               |
-|                   | (default ``safetensors_v1``).                            |
-+-------------------+----------------------------------------------------------+
-| ``predict``       | Load a checkpoint, take the first snapshot from          |
-|                   | ``--data``, roll out ``--steps``, write a ``.pt``        |
-|                   | forecast payload.                                        |
-+-------------------+----------------------------------------------------------+
-| ``benchmark``     | Nested ``run`` / ``verify``: hash protocol identity.     |
-|                   | Does not train a model or invent forecast metrics.       |
-+-------------------+----------------------------------------------------------+
-
-Global flags include ``--help`` and ``--version``.
-
-Train
-~~~~~
+From a clone of the repository, train on a small simulated network (a few seconds, mostly loading PyTorch):
 
 .. code-block:: bash
 
-   koopman-graph train \
-     --config examples/cli/synthetic_train.json \
-     --out /tmp/kg-cli
+   koopman-graph train --config examples/cli/synthetic_train.json --out runs
 
-* ``--config`` (required) — JSON always; ``.yaml`` / ``.yml`` require
-  ``pip install "koopman-graph[cli]"`` (PyYAML).
-* ``--out`` (optional) — when set, relative ``checkpoint.path`` values resolve
-  under this directory.
+.. code-block:: text
 
-On success, stdout reports ``wrote checkpoint: …`` and the process exits 0.
+   wrote checkpoint: runs/model.kgckpt
 
-Predict
-~~~~~~~
+Forecast five steps:
 
 .. code-block:: bash
 
-   koopman-graph predict \
-     --checkpoint /tmp/kg-cli/model.kgckpt \
-     --data examples/cli/synthetic_train.json \
-     --steps 5 \
-     --out /tmp/kg-cli/forecast.pt
+   koopman-graph predict --checkpoint runs/model.kgckpt \
+     --data examples/cli/synthetic_train.json --steps 5 --out runs/forecast.pt
 
-* ``--checkpoint`` — ``safetensors_v1`` directory or ``.kgckpt`` zip, or a
-  legacy ``.pt`` checkpoint (auto-detected).
-* ``--data`` — trusted ``.pt`` ``GraphSnapshotSequence`` (or list of
-  ``Data``), or JSON/YAML with a ``data`` section (or a bare data mapping with
-  ``kind``).
-* ``--steps`` — autoregressive horizon (default 5).
-* ``--out`` — destination ``.pt`` file.
+.. code-block:: text
 
-The forecast payload is a ``torch.save`` dict with keys ``steps``,
-``forecasts`` (list of PyG ``Data``), and ``summary``.
+   wrote forecast: runs/forecast.pt (steps=5, nodes=8, feature_dim=3)
 
-Benchmark
-~~~~~~~~~
+The forecast starts from the *first* snapshot of ``--data``. Read it in Python:
+
+.. code-block:: python
+
+   import torch
+
+   result = torch.load("runs/forecast.pt", weights_only=False)
+   print(len(result["forecasts"]), result["forecasts"][0])
+
+.. code-block:: text
+
+   5 Data(x=[8, 3], edge_index=[2, 14])
+
+Use your own data
+-----------------
+
+Save a snapshot sequence to a file. :doc:`data` shows how to build one:
+
+.. code-block:: python
+
+   import numpy as np
+   from koopman_graph.data import GraphSnapshotSequence, scaled_temporal_split
+
+   steps, nodes = np.arange(200), np.arange(10)
+   phase = 0.3 * steps[:, None] + 0.5 * nodes
+   readings = np.stack([np.sin(phase), np.cos(phase)], axis=2)  # time, node, channel
+   edges = np.stack([nodes, np.roll(nodes, -1)])
+   edge_index = np.concatenate([edges, edges[::-1]], axis=1)  # both directions
+
+   sequence = GraphSnapshotSequence.from_arrays(readings, edge_index)
+   split = scaled_temporal_split(sequence, per="channel")
+   torch.save(split.train, "train.pt")
+   torch.save(split.test, "test.pt")
+
+Then name the file in a config:
+
+.. code-block:: json
+   :caption: my_config.json
+
+   {
+     "model": {
+       "encoder": "gcn",
+       "in_channels": 2,
+       "hidden_channels": 32,
+       "latent_dim": 16,
+       "num_layers": 1,
+       "koopman": "graph",
+       "koopman_parameterization": "stable"
+     },
+     "data": {"kind": "cached_sequence", "path": "train.pt"},
+     "fit": {"epochs": 200, "lr": 0.01},
+     "checkpoint": {"path": "mine.kgckpt"}
+   }
 
 .. code-block:: bash
 
-   koopman-graph benchmark run \
-     --manifest /tmp/kg-bench/manifest.json \
-     --data /tmp/kg-bench/payload.bin \
-     --out /tmp/kg-bench/artifacts
+   koopman-graph train --config my_config.json --out runs
+   koopman-graph predict --checkpoint runs/mine.kgckpt --data test.pt \
+     --steps 10 --out runs/mine.pt
 
-   koopman-graph benchmark verify \
-     --manifest /tmp/kg-bench/manifest.json \
-     --against /tmp/kg-bench/artifacts
+The command line does not scale data or compute errors. Scale before saving, as above, and
+load the checkpoint in Python to evaluate it:
 
-* ``run --manifest`` (required) — JSON always; ``.yaml`` / ``.yml`` require
-  ``pip install "koopman-graph[cli]"`` (PyYAML).
-* ``run --data`` (required) — dataset payload whose SHA-256 must match
-  ``dataset.sha256`` on the manifest.
-* ``run --out`` (required) — directory that receives ``summary.json``.
-* ``verify --against`` (required) — that directory, or the ``summary.json``
-  file itself.
+.. code-block:: python
 
-``run`` writes schema ``benchmark_summary_v1`` with ``executed=False``
-and a canonical SHA-256 of the identity fields (UTF-8 JSON,
-``sort_keys=True``, compact separators, ``summary_sha256`` omitted from
-the digest). It does **not** fit
-:class:`~koopman_graph.model.GraphKoopmanModel` or GNN teaching ports
-and does not invent MAE / RMSE / MAPE numbers. ``verify`` recomputes
-the digest and binds the summary to the loaded manifest; a tampered
-hash or identity field fails with exit code 1.
+   from koopman_graph import GraphKoopmanModel
 
-``koopman-graph benchmark --help`` lists ``run`` and ``verify``. Bare
-``benchmark`` (no nested command) prints that help and exits 0.
+   model = GraphKoopmanModel.load("runs/mine.kgckpt")
+   result = model.evaluate(split.test, horizons=(1, 10), scaler=split.scaler)
+   print(result.mae_skill > 0.5)
 
-Tracked smoke fixtures live under ``benchmarks/v0.15/`` (three tracks:
-telemetry-like, multiphysics, topology transfer). Payloads are tiny
-hashed UTF-8 stand-ins, not METR-LA HDF5. YAML needs
-``pip install "koopman-graph[cli]"``. Example:
+.. code-block:: text
 
-.. code-block:: bash
+   True
 
-   koopman-graph benchmark verify \
-     --manifest benchmarks/v0.15/smoke_telemetry.yaml \
-     --against benchmarks/v0.15/summaries/smoke_telemetry.json
+Initial weights are random, so results differ slightly between runs.
 
-Default CI runs that verify on all three stubs. It does not download
-full telemetry or invent forecast metrics. See :doc:`benchmarks` and
-the walkthrough ``examples/47_benchmark_manifest.ipynb``.
+A ``.pt`` data file is a Python pickle. It can run code when it is loaded, so use only
+files you trust.
 
-Exit codes
-----------
+Config reference
+----------------
 
-* ``0`` — success.
-* ``1`` — validation, I/O, or runtime error; a short ``error: …`` message is
-  written to stderr (unknown config keys use dotted paths such as
-  ``model.not_allowed``).
+A config has two required sections, ``model`` and ``data``, and two optional ones, ``fit``
+and ``checkpoint``. An unknown key is an error.
 
-Train config schema (MVP)
--------------------------
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
 
-Top-level sections: ``model``, ``data``, optional ``fit``, optional
-``checkpoint``. Unknown keys are rejected.
+   * - ``model``
+     - Value
+   * - ``encoder`` (required)
+     - ``"gcn"``, ``"gat"``, or ``"sage"``.
+   * - ``decoder``
+     - Must be the same as ``encoder``. Can be left out.
+   * - ``in_channels``, ``hidden_channels``, ``latent_dim`` (required)
+     - Measurements per node, width of the hidden layers, observables per node.
+   * - ``num_layers``
+     - Layers in the encoder and in the decoder. Default 2.
+   * - ``time_step``
+     - Time between snapshots. Default 1.0.
+   * - ``koopman``
+     - ``"pernode"`` (default) or ``"graph"``, which adds coupling between neighbors.
+   * - ``koopman_parameterization``
+     - ``"dense"`` (default), ``"stable"``, or another one from the :doc:`questions page <faq>`.
+   * - ``dynamics_mode``
+     - ``"discrete"`` (default) or ``"continuous"``.
+   * - ``control_dim``, ``control_mode``, ``n_delays``, ``koopman_init_mode``,
+       ``koopman_init_scale``
+     - As in :class:`~koopman_graph.model.GraphKoopmanModel`. ``predict`` cannot pass
+       inputs or earlier snapshots, so forecast in Python if you use the first three.
 
-**model.** Required: ``encoder``, ``in_channels``, ``hidden_channels``,
-``latent_dim``. Encoder kinds in the CLI MVP: ``gcn``, ``gat``, ``sage``
-(matched decoder peers). Optional passthrough includes ``num_layers``,
-``time_step``, ``dynamics_mode``, and other allowlisted factory kwargs.
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
 
-**data.** Required ``kind``:
+   * - ``data``
+     - Value
+   * - ``kind`` (required)
+     - ``"cached_sequence"`` for a file, ``"synthetic_path"`` for a simulated decay on a
+       path graph.
+   * - ``path``
+     - For ``"cached_sequence"``: a ``.pt`` file with a snapshot sequence or a list of
+       ``Data``.
+   * - ``num_nodes``, ``num_timesteps``, ``feature_dim``, ``seed``
+     - For ``"synthetic_path"``. Defaults 8, 40, 3, and 0. ``in_channels`` is another name for
+       ``feature_dim``.
 
-* ``synthetic_path`` — seeded path-graph decay trajectory
-  (``num_nodes``, ``num_timesteps``, ``seed``, ``feature_dim`` / ``in_channels``).
-* ``cached_sequence`` — requires ``path`` to a trusted pickle ``.pt`` sequence
-  (same trust boundary as other teaching caches; see the security notes in the
-  repository).
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
 
-**fit.** Allowlisted ``GraphKoopmanModel.fit`` kwargs (for example ``epochs``,
-``lr``, ``device``).
+   * - ``fit``
+     - Value
+   * - ``epochs``, ``lr``, ``device``
+     - Defaults 100, 0.001, and the CPU.
+   * - ``seed``
+     - Fixes the initial weights and the sampling. Default 0.
+   * - ``window_length``, ``batch_size``
+     - Train on short windows instead of the whole sequence.
+   * - ``max_grad_norm``, ``use_amp``, ``early_stopping_patience``,
+       ``early_stopping_min_delta``, ``restore_best_weights``
+     - As in :meth:`~koopman_graph.model.GraphKoopmanModel.fit`. There is no validation
+       data here, so stopping follows the training loss.
 
-**checkpoint.** ``path`` (file or directory); optional ``format``
-(``safetensors_v1`` default, or ``legacy_pt``).
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
 
-A minimal runnable example ships at ``examples/cli/synthetic_train.json``
-(see ``examples/cli/README.md``).
+   * - ``checkpoint``
+     - Value
+   * - ``path`` (required in this section)
+     - Where to save. A relative path is placed inside ``--out``. Without this section,
+       the file is ``artifacts/model.kgckpt``.
+   * - ``format``
+     - ``"safetensors_v1"`` (default) or ``"legacy_pt"``, a pickle.
 
-Limitations
------------
+Commands and exit codes
+-----------------------
 
-* Heterogeneous, sheaf, cell, and control-heavy stacks are not exposed in the
-  CLI MVP; use the Python API.
-* The CLI package is a power-user façade: other library modules must not import
-  ``koopman_graph.cli``.
-* Experiment tracking and HPO remain separate surfaces (callbacks / ``tuning``);
-  the CLI does not pin cloud SDKs.
+* ``koopman-graph train --config FILE [--out DIR]``
+* ``koopman-graph predict --checkpoint FILE --data FILE [--steps N] --out FILE``.
+  ``--data`` takes a ``.pt`` sequence or a config with a ``data`` section. ``--steps``
+  defaults to 5.
+* ``koopman-graph benchmark run`` and ``benchmark verify`` check the files of a
+  :doc:`benchmark manifest <benchmarks>`. They do not train a model.
+* ``koopman-graph --version``
+
+Add ``--help`` to any command for its options.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 15 85
+
+   * - Exit code
+     - Meaning
+   * - 0
+     - Success.
+   * - 1
+     - The config, a file, or the run failed. The reason is printed to standard error, for
+       example ``error: Unknown config key(s): model.latent_dims``.
+   * - 2
+     - The command itself was wrong, for example a missing ``--config``.

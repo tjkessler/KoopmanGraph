@@ -1,179 +1,188 @@
 <div align="center">
 
 <a href="https://koopmangraph.readthedocs.io/">
-  <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/koopmangraph_logo.png" alt="KoopmanGraph logo" width="420"/>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/logo-dark.png">
+    <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/logo-light.png" alt="KoopmanGraph" width="420">
+  </picture>
 </a>
 
-# KoopmanGraph
+**Interpretable linear models of dynamics on networks**
 
-**Topology-aware Koopman autoencoders for forecasting and analyzing networked dynamics**
-
-[![Tests](https://github.com/tjkessler/KoopmanGraph/actions/workflows/ci.yml/badge.svg)](https://github.com/tjkessler/KoopmanGraph/actions/workflows/ci.yml)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23405877.svg)](https://doi.org/10.5281/zenodo.23405877)
 [![PyPI version](https://img.shields.io/pypi/v/koopman-graph)](https://pypi.org/project/koopman-graph/)
-[![codecov](https://codecov.io/gh/tjkessler/KoopmanGraph/graph/badge.svg)](https://codecov.io/gh/tjkessler/KoopmanGraph)
+[![Tests](https://github.com/tjkessler/KoopmanGraph/actions/workflows/ci.yml/badge.svg)](https://github.com/tjkessler/KoopmanGraph/actions/workflows/ci.yml)
 [![Documentation Status](https://readthedocs.org/projects/koopmangraph/badge/?version=latest)](https://koopmangraph.readthedocs.io/en/latest/?badge=latest)
+[![codecov](https://codecov.io/gh/tjkessler/KoopmanGraph/graph/badge.svg)](https://codecov.io/gh/tjkessler/KoopmanGraph)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23405877.svg)](https://doi.org/10.5281/zenodo.23405877)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-**[Documentation](https://koopmangraph.readthedocs.io/)** |
-**[Tutorials](https://koopmangraph.readthedocs.io/en/latest/tutorials.html)** |
-**[API](https://koopmangraph.readthedocs.io/en/latest/api.html)** |
-**[Contributing](https://github.com/tjkessler/KoopmanGraph/blob/main/CONTRIBUTING.md)** |
-**[Citation](#community-and-citation)**
+[Documentation](https://koopmangraph.readthedocs.io/) ·
+[Concepts](https://koopmangraph.readthedocs.io/en/latest/concepts.html) ·
+[Tutorials](https://koopmangraph.readthedocs.io/en/latest/tutorials.html) ·
+[API](https://koopmangraph.readthedocs.io/en/latest/api.html) ·
+[Benchmarks](https://koopmangraph.readthedocs.io/en/latest/benchmarks.html)
 
 </div>
 
----
-
-**KoopmanGraph** is an open-source PyTorch Geometric library for learning **topology-aware Koopman autoencoders** on graphs. GNN encoders lift node features into a latent space, a learned linear operator advances those states, and a matching decoder reconstructs physical node features for multi-step forecasting and spectral analysis.
-
-It is aimed at researchers studying **networked dynamical systems**—smart grids, traffic networks, epidemic contact graphs, and similar domains—who want an inspectable linear latent operator instead of a flat-vector Koopman model or a purely nonlinear GNN forecaster.
-
-## Why KoopmanGraph?
-
-Koopman theory maps nonlinear dynamics into a linear latent domain where multi-step forecasting and spectral analysis are natural. Existing deep Koopman packages typically ignore graph structure, while spatiotemporal GNN forecasters usually lack an explicit linear latent operator.
-
-KoopmanGraph bridges that gap with GNN lifting/decoding, an inspectable Koopman matrix **K**, row-state latent advance $z \leftarrow z K^{\top}$, and a PyTorch Geometric-native `fit` / `predict` workflow.
-
-The library sits in the consistent Koopman autoencoder lineage and is **not claimed as a new theoretical contribution**; it packages topology-aware lifting, linear latent evolution, and analysis tooling for networked dynamical systems.
-
 <p align="center">
-  <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/architecture-overview.svg" alt="Encode → linear Koopman advance → decode architecture" width="820"/>
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/figures/hero.png">
+    <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/figures/hero.gif" alt="A frequency disturbance spreads through a simulated 300-node power grid. In the forecast beside it, the main wave follows the same path." width="880">
+  </picture>
 </p>
 
-## Highlights
+<p align="center"><em>A disturbance crosses a simulated 300-node power grid with identical machines and lines. The forecast comes from an operator fitted by least squares to eight noisy 30-node grids. It has never seen this network and starts from one noisy snapshot. The frequencies shown have a relative squared error of 3.7% over 75 steps. <a href="https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb">Notebook with a similar experiment</a> · <a href="https://github.com/tjkessler/KoopmanGraph/tree/main/docs/figures">figure code</a>.</em></p>
 
-- **Topology-aware learning** — GCN/GAT/hypergraph encoders and decoders, delay embeddings, dynamic topology, optional self-adaptive edges, sheaf / cell / simplicial lifts, and a predicted-topology head (distinct from static AdaptiveAdjacency)
-- **Flexible dynamics** — discrete, continuous-time, networked (`koopman="graph"`), hypergraph, multiplex hetero, global/local, Hodge-structured, switched, and mixture operators, with soft, structural, stochastic, or symplectic parameterizations
-- **Forecasting stack** — multi-step rollout, consistency losses, temporal evaluation metrics, checkpointing, and restricted `torch.export` / TorchScript (fixed-topology homogeneous MVP)
-- **Spectral analysis** — eigendecomposition, mode shapes, finite ResDMD on `evaluate`, optional `SpectralDiagnostics` (Nyquist $1/(2\Delta t)$ in cycles per unit time, $\kappa(V)$, aliasing flags), Kronecker dispersion, dynamical similarity, anomaly helpers, and optional 0-d TDA extras
-- **Identification (opt-in)** — closed-form ridge / TLS / constrained least squares for discrete dense per-node $K$; default `fit` remains Adam; residual-aware dictionary gating and a frozen-encoding rank grid (not Ray Tune for `latent_dim`)
-- **Identity-bound benchmarks** — frozen manifests and `koopman-graph benchmark run` / `verify` on hashed smoke fixtures; the runner does not train a model or invent MAE / RMSE, and it is not a LibCity / BasicTS host
-- **Control and adaptation** — additive/bilinear control, iterated-QP Koopman-MPC (`[mpc]`), residual-tube tightening, online RLS adaptation, Kalman observation, and a Gymnasium RL wrapper
-- **Research tooling** — classical DMD-family baselines, teaching GNN ports plus LibCity/BasicTS protocol adapters, GraphVAMP / alanine-dipeptide teaching fetch, conformal UQ, and a $K^2$ VAE MVP
-- **Optional distributed trainers** — native DDP / `torchrun`, Lightning Fabric, Ray ensemble helpers, opt-in multi-node Ray recipe (`KOOPMAN_GRAPH_MULTINODE=1`), and in-tree FedAvg (`[federated]`)
+KoopmanGraph fits linear models to dynamics on networks, such as power grids, epidemics, coupled oscillators, and reaction networks. You give it measurements at the nodes over time, and the graph. You get one small operator that forecasts, shows the network's modes with their frequencies and growth rates, and applies to a graph it has never seen.
 
-Full inventory: [Capabilities](https://koopmangraph.readthedocs.io/en/latest/capabilities.html) · [Architecture](https://koopmangraph.readthedocs.io/en/latest/architecture.html)
+You can fit that operator by least squares in a second, or let a graph neural network learn the coordinates in which the dynamics become linear. The neural version can also be constrained to be stable. Both use the same data format and evaluation, so you can check whether the training pays off.
 
-**Scope.** KoopmanGraph targets topology-aware Koopman autoencoders on graphs and hypergraphs. Leaderboard adapters follow named protocols; they are not dedicated-library SOTA. Sheaf / cell / Hodge / TopologicX-bridge paths keep a linear Koopman head. GraphVAMP and the alanine-dipeptide fetch are teaching / diagnostic — not Folding@home-scale MD. Measured limits (finite ResDMD, restricted export, federated-not-DP, conservation on $K$ not decoded $x$) are consolidated in [Scope and limitations](https://koopmangraph.readthedocs.io/en/latest/limitations.html).
+In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: all nodes share one set of small matrices, so the size of the operator does not depend on the size of the network.
 
-## Installation
+<p align="center">
+  <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/figures/concept.png" alt="Node measurements and a graph go in. One linear step, built from a self matrix and a neighbor matrix shared by all nodes, gives forecasts, modes, transfer to other graphs, and with a neural lift a stability bound." width="880">
+</p>
 
-Requires **Python 3.10+**, [PyTorch](https://pytorch.org/get-started/locally/), and [PyTorch Geometric](https://pytorch-geometric.readthedocs.io/en/latest/install/installation.html). Install those first, then:
+## Install
 
 ```bash
-pip install koopman-graph
-# or: uv pip install koopman-graph
+pip install git+https://github.com/tjkessler/KoopmanGraph.git
 ```
 
-See the [installation guide](https://koopmangraph.readthedocs.io/en/latest/installation.html) for editable installs, `uv` workflows, docs builds, and platform-specific wheels. Release notes: [CHANGELOG.md](CHANGELOG.md).
+This page describes the next release. Version 0.16.0 on PyPI (`pip install koopman-graph`) is older and does not have `GraphDMDBaseline`; it has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
+
+Python 3.10, 3.11, or 3.12. PyTorch and PyTorch Geometric are installed with it; for a specific CUDA build, [install PyTorch first](https://koopmangraph.readthedocs.io/en/latest/installation.html).
 
 ## Quickstart
+
+Learn from four outbreaks on small contact networks, then forecast an outbreak on a larger network the model has not seen:
+
+```python
+from koopman_graph.baselines import GraphDMDBaseline
+from koopman_graph.data import MultiTrajectory
+from koopman_graph.datasets import EpidemicNetworkBenchmark
+from koopman_graph.metrics import evaluate_forecast
+
+
+def outbreak(num_nodes, patient_zero, seed):
+    return EpidemicNetworkBenchmark.generate(
+        topology="small_world",
+        num_nodes=num_nodes,
+        num_timesteps=40,
+        patient_zero=patient_zero,
+        seed=seed,
+    )
+
+
+train = MultiTrajectory(
+    [outbreak(40, share, seed) for seed, share in enumerate((0.05, 0.1, 0.2, 0.3))]
+)
+test = outbreak(200, 0.15, seed=9)
+
+model = GraphDMDBaseline(dictionary="quadratic", adjacency="random_walk", delays=2)
+model.fit(train)
+
+for h in evaluate_forecast(model, test, horizons=(1, 5, 10)).horizons:
+    print(f"{h.horizon:2d} steps: RMSE {h.rmse:.4f}, last value held {h.hold_last_rmse:.4f}")
+```
+
+```text
+ 1 steps: RMSE 0.0001, last value held 0.0158
+ 5 steps: RMSE 0.0031, last value held 0.0904
+10 steps: RMSE 0.0339, last value held 0.2023
+```
+
+When you do not know which observables to use, graph neural networks can learn them around the same kind of operator:
 
 ```python
 import torch
 from koopman_graph import GNNDecoder, GNNEncoder, GraphKoopmanModel
-from koopman_graph.datasets import SyntheticDynamicGraphBenchmark
-
-data_sequence = SyntheticDynamicGraphBenchmark.generate(
-    num_nodes=20,
-    num_timesteps=30,
-    in_channels=3,
-    seed=42,
-    noise_std=0.01,
-)
-
-encoder = GNNEncoder(3, 64, 64)
-decoder = GNNDecoder(64, 64, 3)
-model = GraphKoopmanModel(
-    encoder=encoder,
-    decoder=decoder,
-    latent_dim=64,
-    time_step=0.1,
-)
 
 torch.manual_seed(0)
-history = model.fit(data_sequence, epochs=20, lr=1e-3)
-future_graphs = model.predict(data_sequence[0], steps=5)
-spectrum = model.spectrum()
-
-print(f"Final loss: {history.loss[-1]:.6f}")
-print(f"Predicted {len(future_graphs)} snapshots, shape: {future_graphs[0].x.shape}")
-print(f"K eigenvalues: {tuple(spectrum.eigenvalues.shape)}")
-print(f"Top |λ|: {spectrum.magnitudes[:3].tolist()}")
-```
-
-The constructor factory-builds a discrete per-node `KoopmanOperator`. Pass `koopman="graph"` when `edge_index` should enter the linear step (defaults are otherwise unchanged):
-
-```python
-graph_model = GraphKoopmanModel(
-    encoder=encoder,
-    decoder=decoder,
-    latent_dim=64,
-    time_step=0.1,
+neural = GraphKoopmanModel(
+    encoder=GNNEncoder(3, 32, 16, num_layers=1),
+    decoder=GNNDecoder(16, 32, 3, num_layers=1),
+    latent_dim=16,
+    time_step=1.0,
     koopman="graph",
+    koopman_adjacency="random_walk",
+    koopman_parameterization="stable",  # cannot diverge on an undirected graph
 )
-```
+neural.fit(train, epochs=200, lr=3e-3)
 
-Expected output:
+for h in evaluate_forecast(neural, test, horizons=(1, 5, 10)).horizons:
+    print(f"{h.horizon:2d} steps: RMSE {h.rmse:.4f}, last value held {h.hold_last_rmse:.4f}")
+```
 
 ```text
-Final loss: <float>
-Predicted 5 snapshots, shape: torch.Size([20, 3])
-K eigenvalues: (64,)
-Top |λ|: [<float>, <float>, <float>]
+ 1 steps: RMSE 0.0269, last value held 0.0158
+ 5 steps: RMSE 0.0567, last value held 0.0904
+10 steps: RMSE 0.1457, last value held 0.2023
 ```
 
-More detail: [Quickstart guide](https://koopmangraph.readthedocs.io/en/latest/quickstart.html) · [API reference](https://koopmangraph.readthedocs.io/en/latest/api.html)
+On this epidemic the least-squares model is far more accurate, because quadratic terms are what infection needs. The neural model does not even beat holding the last value at one step. Compare both on held-out data, as the [quickstart guide](https://koopmangraph.readthedocs.io/en/latest/quickstart.html) shows, and keep the simpler one unless the other wins.
 
-## See it in action
+Your own data goes in as arrays: `GraphSnapshotSequence.from_arrays(x, edge_index)` with `x` of shape `(time, nodes, channels)`. The guide also covers scaling, splits, missing readings, and reading the spectrum.
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/epidemic-forecast.png" alt="Epidemic truth versus KoopmanGraph forecast on a ring graph" width="820"/>
-</p>
-
-<p align="center"><em>SIR epidemic on a ring: truth vs forecast from <a href="https://github.com/tjkessler/KoopmanGraph/blob/main/examples/06_epidemic_ring.ipynb">examples/06_epidemic_ring.ipynb</a>.</em></p>
+## What the operator tells you
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/metrla-gnn-baselines.png" alt="METR-LA aggregate RMSE for GraphKoopman versus STGCN, DCRNN, and Graph WaveNet teaching baselines" width="640"/>
+  <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/figures/physics.png" alt="Top: learned oscillation frequencies and growth rates lie close to the exact curves for an unseen 300-node grid. Bottom: the shapes of three slow modes with learned and exact periods." width="820">
 </p>
 
-<p align="center"><em>METR-LA aggregate RMSE: GraphKoopman leads (0.6551 vs 0.7076 / 1.0754 / 0.9036) against in-repo STGCN / DCRNN / Graph WaveNet <strong>teaching baselines</strong> (unequal budgets; not dedicated-library SOTA) from <a href="https://github.com/tjkessler/KoopmanGraph/blob/main/examples/22_gnn_forecaster_comparison.ipynb">examples/22_gnn_forecaster_comparison.ipynb</a>.</em></p>
+<p align="center"><em>Every third mode of the 300-node grid. Periods and decay times are learned; the shapes follow from the graph. The parameters are illustrative: in a real grid these modes are faster and less damped.</em></p>
 
-Featured tutorials: [01 synthetic](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/01_synthetic_graph.ipynb) · [03 traffic](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/03_traffic_network.ipynb) · [06 epidemic](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/06_epidemic_ring.ipynb) · [22 GNN baselines](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/22_gnn_forecaster_comparison.ipynb) · [37 topology transfer](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/37_cross_topology_transfer.ipynb) · [39 hetero RelGraph](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/39_heterogeneous_relational_koopman.ipynb) · [42 teaching baselines](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/42_traffic_teaching_baselines.ipynb) · [47 benchmark manifests](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/47_benchmark_manifest.ipynb) · [48 identification](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/48_identification_invariance.ipynb) · [full gallery](https://koopmangraph.readthedocs.io/en/latest/tutorials.html)
+For the grid above, the eigenvalues of the fitted operator are the grid's electromechanical modes. Their frequencies follow the exact dispersion relation of the linearized system on a network ten times larger than any in the training set. The learned frequencies are 2.5% low because the training transients are large enough to feel the softening of `sin`. Decay is about 12% too fast because measurement noise biases least squares; delay coordinates (`delays=4`) reduce that to 1%.
+
+How neighbors act matters. Here the coupling is the graph Laplacian (`adjacency="laplacian"`), as in circuits and diffusion. Averaging over neighbors instead raises the error of this forecast from 3.7% to more than 50%. The [notebook](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb) lets a held-out grid decide.
+
+Eigenvalues can also mislead, so the library helps you check them. [Residual diagnostics](https://koopmangraph.readthedocs.io/en/latest/spectral_diagnostics.html) test each mode on data the fit has not seen, and `spectrum()` warns when the training objective did not determine the eigenvalues.
+
+## Is it for you?
+
+**Good fit** if you have recordings from a network whose nodes follow the same rule, and want a model you can inspect: which modes exist, how fast they grow or decay, whether the fitted model is stable, and what happens on another graph. Control, state estimation, uncertainty bands, irregular sampling, and changing or typed graphs are supported too; see [what you can do](https://koopmangraph.readthedocs.io/en/latest/capabilities.html).
+
+**Look elsewhere** if
+
+- there is no graph: use [PyDMD](https://pydmd.github.io/PyDMD/), [kooplearn](https://kooplearn.readthedocs.io/), or [deeptime](https://deeptime-ml.github.io/);
+- you only want to forecast the one network you recorded: try plain DMD as well, here (`DMDBaseline`) or in PyDMD. On Kuramoto oscillators its error was a third of that of the shared operator fitted to the same recording ([benchmarks](https://koopmangraph.readthedocs.io/en/latest/benchmarks.html));
+- you need the lowest error on a traffic leaderboard: use [BasicTS](https://github.com/GestaltCogTeam/BasicTS) or [LibCity](https://github.com/LibCity/Bigscity-LibCity).
+
+## How well does it work?
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/tjkessler/KoopmanGraph/main/docs/source/_static/figures/transfer.png" alt="On unseen oscillator networks, the stable neural operator and quadratic least squares have the lowest forecast error. The unconstrained neural operator diverges." width="640">
+</p>
+
+<p align="center"><em>Trained on eight networks of 15 oscillators. Every model is given the natural frequency of each oscillator. Lines are medians over five unseen networks and three seeds, bands the range over seeds. Above 1, a forecast is worse than predicting zero.</em></p>
+
+- **Unseen networks.** On nonlinear Kuramoto oscillators, trained on 15 nodes and tested on 60, the stable neural operator and least squares with quadratic features do equally well. Without the stability constraint, long forecasts blow up. Transfer to new networks has been tested on simulations only.
+- **Real traffic.** On 50 PEMS07 sensors, least squares with twelve lags is hard to beat over the next hour: 29.6 to 29.9 vehicles per five minutes, with or without the graph. Our compact STGCN reaches 31.0, the neural Koopman model 33.4, the weekly average 34.9, and holding the last value 51.4. Neighboring sensors add nothing here that a sensor's own history does not already hold.
+- **What we suggest.** Fit `GraphDMDBaseline` first, once with the graph and once without (`filter_degree=0`). In our benchmarks a well-chosen dictionary matched or beat the neural models. Train one when you cannot guess the terms, or when you need what least squares does not offer: a stability guarantee, typed links, inputs per node, or uneven sampling.
+
+Settings, seeds, and records are in the [benchmark guide](https://koopmangraph.readthedocs.io/en/latest/benchmarks.html).
 
 ## Learn more
 
-- [Quickstart](https://koopmangraph.readthedocs.io/en/latest/quickstart.html) — train / predict walkthrough
-- [Capabilities](https://koopmangraph.readthedocs.io/en/latest/capabilities.html) — feature inventory and datasets
-- [Scope and limitations](https://koopmangraph.readthedocs.io/en/latest/limitations.html) — when not to use; measured boundaries
-- [Architecture](https://koopmangraph.readthedocs.io/en/latest/architecture.html) — public vs power-user API layers
-- [Benchmarks](https://koopmangraph.readthedocs.io/en/latest/benchmarks.html) — identity-bound manifests (not trained scores)
-- [Identification](https://koopmangraph.readthedocs.io/en/latest/identification.html) — opt-in closed-form $K$ versus Adam
-- [FAQ / troubleshooting](https://koopmangraph.readthedocs.io/en/latest/faq.html) — install, imports, checkpoints
-- [Installation](https://koopmangraph.readthedocs.io/en/latest/installation.html) — dependencies, install paths, and CI platforms
-- [CLI](https://koopmangraph.readthedocs.io/en/latest/cli.html) — `koopman-graph train` / `predict` / `benchmark` config workflow
-- [SECURITY.md](SECURITY.md) — supported versions and checkpoint trust boundaries
-- What’s new in 0.16.0: mass-action reaction-network datasets
-  (`ReactionNetworkBenchmark`, `koopman_graph.datasets.reaction`) with
-  oracle equilibria, conservation laws, and kinetic timescales; optional
-  `[reaction]` (SciPy stiff solvers) and `[cantera]` extras — defaults
-  unchanged vs 0.15.0; see [CHANGELOG.md](CHANGELOG.md).
+| | |
+|---|---|
+| [Concepts](https://koopmangraph.readthedocs.io/en/latest/concepts.html) | Koopman operators on graphs in ten minutes, with pictures |
+| [Tutorials](https://koopmangraph.readthedocs.io/en/latest/tutorials.html) | 57 notebooks: grids, epidemics, traffic, reaction networks, control, uncertainty |
+| [What you can do](https://koopmangraph.readthedocs.io/en/latest/capabilities.html) | Operators, encoders, and tools by task |
+| [Scope and limitations](https://koopmangraph.readthedocs.io/en/latest/limitations.html) | Facts to know before you rely on a result |
+| [Changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) | Changes and migration notes |
 
 ## Related software
 
-- [PyKoopman](https://pykoopman.readthedocs.io/), [PyDMD](https://pydmd.github.io/PyDMD/), [kooplearn](https://kooplearn.readthedocs.io/), and [DLKoopman](https://github.com/GaloisInc/dlkoopman) target vector-valued Koopman / DMD / operator-learning workflows; they treat the state as a flat vector rather than propagating information along graph edges.
-- [PyTorch Geometric](https://pytorch-geometric.readthedocs.io/) provides mature GNN infrastructure on irregular graphs; KoopmanGraph adds an explicit linear latent operator, consistency losses, and a documented `fit` / `predict` forecasting stack on that substrate.
-- Spatiotemporal GNN forecasters such as STGCN, DCRNN, and Graph WaveNet typically learn nonlinear convolutional or recurrent maps on graphs; KoopmanGraph instead advances an inspectable linear Koopman matrix **K** (see in-repo teaching baselines in [examples/22](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/22_gnn_forecaster_comparison.ipynb)).
+[PyDMD](https://pydmd.github.io/PyDMD/), [PyKoopman](https://pykoopman.readthedocs.io/), [kooplearn](https://kooplearn.readthedocs.io/), and [DLKoopman](https://github.com/GaloisInc/dlkoopman) learn one operator for the whole state vector, which therefore belongs to one network. Sharing small matrices between nodes or objects goes back to [compositional Koopman operators](https://openreview.net/forum?id=H1ldzA4tPr) (Li et al., 2020). The R package [GNAR](https://www.jstatsoft.org/article/view/v096i05) fits network autoregressions, which are close relatives of our least-squares operator with delays. [PyTorch Geometric Temporal](https://pytorch-geometric-temporal.readthedocs.io/) and [Torch Spatiotemporal](https://torch-spatiotemporal.readthedocs.io/) offer many neural forecasters for graphs, but no linear operator or spectrum. [PyTorch Geometric](https://pytorch-geometric.readthedocs.io/) provides the graph neural networks used here.
 
-## Community and citation
+## Contributing and support
 
-- Contribute, report issues, or seek support: [CONTRIBUTING.md](https://github.com/tjkessler/KoopmanGraph/blob/main/CONTRIBUTING.md) · [Support](https://github.com/tjkessler/KoopmanGraph/blob/main/CONTRIBUTING.md#support) · [Code of Conduct](CODE_OF_CONDUCT.md)
-- Install / runtime troubleshooting: [FAQ](https://koopmangraph.readthedocs.io/en/latest/faq.html)
-- Security vulnerabilities (private): [SECURITY.md](SECURITY.md)
-- Development checks and release process: [CONTRIBUTING.md](https://github.com/tjkessler/KoopmanGraph/blob/main/CONTRIBUTING.md#running-checks-locally)
+Questions, bug reports, and contributions are welcome. See [CONTRIBUTING.md](https://github.com/tjkessler/KoopmanGraph/blob/main/CONTRIBUTING.md), the [FAQ](https://koopmangraph.readthedocs.io/en/latest/faq.html), and the [code of conduct](https://github.com/tjkessler/KoopmanGraph/blob/main/CODE_OF_CONDUCT.md). Report security problems privately, as described in [SECURITY.md](https://github.com/tjkessler/KoopmanGraph/blob/main/SECURITY.md).
 
-If you use KoopmanGraph in research, please cite:
+## Citation
+
+If KoopmanGraph helps your research, please cite it:
 
 ```bibtex
 @software{koopmangraph2026,
@@ -189,4 +198,4 @@ If you use KoopmanGraph in research, please cite:
 
 ## License
 
-KoopmanGraph is released under the [Apache License 2.0](https://github.com/tjkessler/KoopmanGraph/blob/main/LICENSE).
+[Apache License 2.0](https://github.com/tjkessler/KoopmanGraph/blob/main/LICENSE). The files in `data/` keep the [licenses of their providers](https://koopmangraph.readthedocs.io/en/latest/data.html).
