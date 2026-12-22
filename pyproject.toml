@@ -38,7 +38,8 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
-    "torch>=2.8.0",
+    # PyTorch 2.16 removed torch.jit.script, which PyTorch Geometric 2.8.1 needs to load.
+    "torch>=2.8.0,<2.16",
     "torch-geometric>=2.6.1",
     "safetensors>=0.4",
 ]

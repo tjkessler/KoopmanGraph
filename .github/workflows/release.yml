@@ -26,6 +26,15 @@ jobs:
           --extra baselines-ode --extra msm
           --extra reaction --extra cantera
 
+      # The steps below use the versions in uv.lock. Users get the newest ones.
+      - name: Check a new installation
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/new"
+          uv pip install --python "$RUNNER_TEMP/new/bin/python" .
+          cd "$RUNNER_TEMP"
+          new/bin/python -c "import koopman_graph, torch; print(koopman_graph.__version__, torch.__version__)"
+          new/bin/koopman-graph --version
+
       - name: Lint with Ruff
         run: |
           uvx ruff check src/ tests/

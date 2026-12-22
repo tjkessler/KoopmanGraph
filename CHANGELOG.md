@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-22
+
+### Fixed
+
+- `import koopman_graph` failed in new installations. They got PyTorch 2.16.0, released on
+  2026-12-17, which PyTorch Geometric 2.8.1 cannot be imported with. The package now
+  requires a PyTorch version below 2.16. Earlier releases have the same fault; with them,
+  run `pip install "torch<2.16"`.
+- The release workflow installs the package with its newest dependencies and imports it
+  before publishing.
+
 ## [0.17.0] - 2026-12-22
 
 This release corrects results. An audit against systems with known answers
@@ -1787,6 +1798,7 @@ claimed wall-time percentages.
 - Built-in benchmarks: synthetic diffusion, 2D grid, IEEE 118-bus, and METR-LA traffic loaders
 - Sphinx documentation, Jupyter tutorials, pytest suite with CI, and Apache-2.0 packaging for PyPI
 
+[0.17.1]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.0...0.17.1
 [0.17.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.16.0...0.17.0
 [0.16.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.15.0...0.16.0
 [0.15.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.14.0...0.15.0

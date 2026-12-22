@@ -7,7 +7,7 @@ You need Python 3.10, 3.11, or 3.12.
 
    pip install koopman-graph
 
-This also installs PyTorch (2.8 or newer) and PyTorch Geometric. Check that it works:
+This also installs PyTorch (2.8 to 2.15) and PyTorch Geometric. Check that it works:
 
 .. code-block:: bash
 
@@ -171,6 +171,8 @@ Every change is tested on Linux with Python 3.10, 3.11, and 3.12, and on macOS w
 If the install fails
 --------------------
 
+* **"module 'torch.jit' has no attribute 'script'".** You have PyTorch 2.16, which PyTorch
+  Geometric 2.8.1 does not support. Run ``pip install -U koopman-graph "torch<2.16"``.
 * **"No matching distribution" for torch.** There is no PyTorch 2.8 for your Python
   version or platform. Check ``python --version``, and use a fresh virtual environment
   with Python 3.10 to 3.12.

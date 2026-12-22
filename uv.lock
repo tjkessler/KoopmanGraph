@@ -2179,7 +2179,7 @@ requires-dist = [
     { name = "sphinx", marker = "extra == 'docs'", specifier = ">=8.0.0" },
     { name = "sphinx-copybutton", marker = "extra == 'docs'", specifier = ">=0.5.2" },
     { name = "stable-baselines3", marker = "extra == 'rl'", specifier = ">=2.3.0" },
-    { name = "torch", specifier = ">=2.8.0", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torch", specifier = ">=2.8.0,<2.16", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torch-geometric", specifier = ">=2.6.1" },
     { name = "torchdiffeq", marker = "extra == 'baselines-ode'", specifier = ">=0.2.3" },
 ]
