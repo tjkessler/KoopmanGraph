@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -140,92 +141,65 @@ def test_format1_checkpoint_round_trip(tmp_path: Path) -> None:
     assert loaded.koopman.local_hidden_dims == (16,)
 
 
-def test_regime_switching_beats_single_operator() -> None:
-    """Seeded latent regime-switch: global/local beats a single dense operator.
+def _rotation(angle: float) -> torch.Tensor:
+    """Return the matrix that rotates the plane by ``angle``."""
+    cos, sin = math.cos(angle), math.sin(angle)
+    return torch.tensor([[cos, -sin], [sin, cos]])
 
-    Trains operators directly on a two-regime latent series (matched latent
-    dim / seed / steps) and compares held-out autoregressive rollout RMSE.
+
+def test_recent_history_reveals_the_regime() -> None:
+    """History halves the smallest error that one fixed matrix can have.
+
+    The state turns by 0.2 or by 1.2 per step, and the angle changes every 15 steps.
+    The best fixed matrix is the average of the two rotations. It misses by
+    ``sin((1.2 - 0.2) / 2)`` times the size of the state.
     """
-    from koopman_graph.operators.global_local import stack_latent_window
+    slow, fast, period, window = 0.2, 1.2, 15, 4
 
-    torch.manual_seed(0)
-    latent_dim = 3
-    k_a = 0.95 * torch.eye(latent_dim)
-    k_b = torch.tensor(
-        [
-            [0.2, -0.7, 0.0],
-            [0.7, 0.2, 0.0],
-            [0.0, 0.0, -0.5],
-        ],
-        dtype=torch.float32,
-    )
-    z = torch.randn(latent_dim)
-    series: list[torch.Tensor] = [z.clone()]
-    for step in range(99):
-        k = k_a if step < 50 else k_b
-        z = z @ k.T
-        series.append(z.clone())
-    train_series = series[:70]
-    test_series = series[70:]
+    def windows(seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return histories within one regime, and the state after each."""
+        generator = torch.Generator().manual_seed(seed)
+        states = [torch.randn(16, 2, generator=generator)]
+        for step in range(4 * period - 1):
+            angle = fast if (step // period) % 2 else slow
+            states.append(states[-1] @ _rotation(angle).T)
+        series = torch.stack(states)
+        ends = [
+            step
+            for step in range(window - 1, len(series) - 1)
+            if step // period == (step - window + 1) // period
+        ]
+        histories = [series[end - window + 1 : end + 1] for end in ends]
+        return torch.stack(histories, dim=1), series[[end + 1 for end in ends]]
 
-    def _train(operator: torch.nn.Module, *, epochs: int = 400) -> None:
-        optim = torch.optim.Adam(operator.parameters(), lr=1e-2)
-        window = int(getattr(operator, "local_window", 1))
-        for _ in range(epochs):
-            optim.zero_grad()
-            losses = []
-            history: list[torch.Tensor] = []
-            for index in range(len(train_series) - 1):
-                current = train_series[index]
-                target = train_series[index + 1]
-                if isinstance(operator, GlobalLocalKoopmanOperator):
-                    latent_window = stack_latent_window(
-                        history, window=window, current=current
-                    )
-                    pred = operator.advance(current, latent_window=latent_window)
-                    history.append(current)
-                    if len(history) >= window:
-                        history = history[-(window - 1) :]
-                else:
-                    pred = operator.advance(current)
-                losses.append(torch.mean((pred - target) ** 2))
-            torch.stack(losses).mean().backward()
-            torch.nn.utils.clip_grad_norm_(operator.parameters(), 1.0)
-            optim.step()
+    history, target = windows(0)
+    new_history, new_target = windows(1)
 
-    def _rollout_rmse(operator: torch.nn.Module, horizon: int = 15) -> float:
-        window = int(getattr(operator, "local_window", 1))
-        warm = train_series[-window:]
-        history = list(warm[:-1])
-        latent = warm[-1].clone()
-        errs = []
-        for step in range(horizon):
+    def relative_error(
+        operator: KoopmanOperator | GlobalLocalKoopmanOperator,
+    ) -> float:
+        """Fit one-step forecasts and return the error on a new series."""
+
+        def step(past: torch.Tensor) -> torch.Tensor:
+            """Advance the last state of each history."""
             if isinstance(operator, GlobalLocalKoopmanOperator):
-                latent_window = stack_latent_window(
-                    history, window=window, current=latent
-                )
-                pred = operator.advance(latent, latent_window=latent_window)
-                history.append(latent)
-                if len(history) >= window:
-                    history = history[-(window - 1) :]
-            else:
-                pred = operator.advance(latent)
-            errs.append(torch.mean((pred - test_series[step]) ** 2))
-            latent = pred.detach()
-        return float(torch.sqrt(torch.stack(errs).mean()).item())
+                return operator.advance(past[-1], latent_window=past)
+            return operator.advance(past[-1])
+
+        optimizer = torch.optim.Adam(operator.parameters(), lr=1e-2)
+        for _ in range(300):
+            optimizer.zero_grad()
+            (step(history) - target).square().mean().backward()
+            optimizer.step()
+        with torch.no_grad():
+            error = (step(new_history) - new_target).square().mean()
+        return float((error / new_target.square().mean()).sqrt())
 
     torch.manual_seed(0)
-    global_local = GlobalLocalKoopmanOperator(
-        latent_dim, local_window=8, local_rank=3, local_hidden_dims=(64,)
-    )
-    torch.manual_seed(0)
-    single = KoopmanOperator(latent_dim)
-    _train(global_local)
-    _train(single)
-    rmse_gl = _rollout_rmse(global_local)
-    rmse_single = _rollout_rmse(single)
-    assert rmse_gl < rmse_single
-    assert rmse_gl < 0.95 * rmse_single
+    best_fixed = math.sin((fast - slow) / 2)
+    assert relative_error(KoopmanOperator(2)) == pytest.approx(best_fixed, rel=0.01)
+    with_history = GlobalLocalKoopmanOperator(2, local_window=window, local_rank=2)
+    assert relative_error(with_history) < 0.5 * best_fixed
 
 
 def test_local_correction_small_at_init() -> None:

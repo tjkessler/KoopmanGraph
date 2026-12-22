@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -701,100 +702,68 @@ def test_continuous_eigenvalue_regularization_resolves_parameters(
     assert torch.isfinite(penalty)
 
 
-def _masked_one_step_rmse(
-    model: GraphKoopmanModel,
-    sequence: GraphSnapshotSequence,
-) -> float:
-    """Average masked one-step RMSE over consecutive pairs."""
-    from koopman_graph.metrics import masked_rmse
+def test_continuous_training_uses_uneven_times_and_masks() -> None:
+    """The generator is learned from uneven samples with missing readings.
 
-    model.eval()
-    total = 0.0
-    with torch.no_grad():
-        for timestep in range(sequence.num_timesteps - 1):
-            delta_t = resolve_pair_delta_t(
-                sequence,
-                timestep,
-                default_time_step=model.time_step,
+    The state turns by ``w dt``. A model that ignores ``dt`` can only learn an average
+    turn, and misses by ``sqrt(1 - |mean(exp(i w dt))|^2)`` times the state. Missing
+    readings hold a large wrong value, which training must not use.
+    """
+    frequency, num_nodes = 2.0, 60
+    source = torch.arange(num_nodes - 1)
+    edge_index = torch.cat(
+        [torch.stack([source, source + 1]), torch.stack([source + 1, source])], dim=1
+    )
+
+    def rotating(
+        seed: int, num_steps: int, *, hidden_share: float
+    ) -> GraphSnapshotSequence:
+        """Sample rotating states at uneven times and hide some readings."""
+        generator = torch.Generator().manual_seed(seed)
+        gaps = 0.1 + 1.2 * torch.rand(num_steps - 1, generator=generator)
+        times = torch.cat([torch.zeros(1), gaps.cumsum(0)])
+        start = torch.randn(num_nodes, 2, generator=generator)
+        seen = torch.rand(num_steps, num_nodes, generator=generator) >= hidden_share
+        snapshots = []
+        for time, mask in zip(times, seen, strict=True):
+            cos, sin = torch.cos(frequency * time), torch.sin(frequency * time)
+            state = start @ torch.stack(
+                [torch.stack([cos, sin]), torch.stack([-sin, cos])]
             )
-            prediction = model(sequence[timestep], delta_t=delta_t)
-            target = sequence[timestep + 1].x
-            mask = sequence.observation_mask_at(timestep + 1)
-            total += float(masked_rmse(prediction, target, mask).cpu())
-    return total / (sequence.num_timesteps - 1)
+            state[~mask] = 100.0
+            snapshots.append(Data(x=state, edge_index=edge_index))
+        return GraphSnapshotSequence(
+            snapshots, timestamps=times, observation_masks=seen
+        )
 
-
-def test_masked_irregular_training_continuous_matches_or_beats_discrete(
-    synthetic_edge_index: torch.Tensor,
-) -> None:
-    """Masked irregular training favors continuous dynamics over fixed-step discrete."""
-    # Seed 7 lost the soft margin on the path-graph fixture; 13 keeps a clear
-    # continuous advantage under the same protocol (surveyed seeds 0–49).
-    torch.manual_seed(13)
-    latent_dim = 3
-    num_nodes = 5
-    generator = torch.tensor(
-        [
-            [-0.45, 0.0, 0.0],
-            [0.0, -0.45, 0.0],
-            [0.0, 0.0, -0.45],
-        ]
+    torch.manual_seed(0)
+    model = GraphKoopmanModel(
+        GNNEncoder(in_channels=2, hidden_channels=16, latent_dim=4),
+        GNNDecoder(latent_dim=4, hidden_channels=16, out_channels=2),
+        latent_dim=4,
+        time_step=0.7,
+        dynamics_mode="continuous",
     )
-    timestamps = torch.tensor([0.0, 0.04, 0.11, 0.15, 0.29, 0.42, 0.50, 0.68])
-    z_path = [torch.randn(num_nodes, latent_dim)]
-    for index in range(len(timestamps) - 1):
-        delta = timestamps[index + 1] - timestamps[index]
-        transition = torch.linalg.matrix_exp(generator * delta)
-        z_path.append(z_path[-1] @ transition.T)
-
-    snapshots = [Data(x=state, edge_index=synthetic_edge_index) for state in z_path]
-    masks = torch.rand(len(snapshots), num_nodes) > 0.35
-    for timestep in range(masks.shape[0]):
-        if masks[timestep].sum() < 2:
-            masks[timestep, :2] = True
-
-    sequence = GraphSnapshotSequence(
-        snapshots,
-        timestamps=timestamps,
-        observation_masks=masks,
-    )
-    loss_weights = LossWeights(
-        reconstruction=1.0,
-        forward=4.0,
+    model.fit(
+        rotating(0, 14, hidden_share=0.35),
+        epochs=120,
+        lr=1e-2,
+        loss_weights=LossWeights(reconstruction=1.0, forward=1.0),
     )
 
-    def _train(dynamics_mode: str) -> GraphKoopmanModel:
-        encoder = GNNEncoder(
-            in_channels=latent_dim,
-            hidden_channels=32,
-            latent_dim=latent_dim,
-            num_layers=1,
-        )
-        decoder = GNNDecoder(
-            latent_dim=latent_dim,
-            hidden_channels=32,
-            out_channels=latent_dim,
-            num_layers=1,
-        )
-        model = GraphKoopmanModel(
-            encoder,
-            decoder,
-            latent_dim=latent_dim,
-            time_step=0.1,
-            dynamics_mode=dynamics_mode,  # type: ignore[arg-type]
-            koopman_parameterization="dissipative",
-            koopman_init_mode="identity_noise",
-            koopman_init_scale=1e-3,
-        )
-        model.fit(sequence, epochs=500, lr=1e-2, loss_weights=loss_weights)
-        return model
-
-    continuous_model = _train("continuous")
-    discrete_model = _train("discrete")
-
-    continuous_rmse = _masked_one_step_rmse(continuous_model, sequence)
-    discrete_rmse = _masked_one_step_rmse(discrete_model, sequence)
-    assert continuous_rmse <= discrete_rmse * 1.05
+    unseen = rotating(1, 60, hidden_share=0.0)
+    assert unseen.timestamps is not None
+    gaps = unseen.timestamps.diff()
+    error = 0.0
+    for step, gap in enumerate(gaps):
+        with torch.no_grad():
+            predicted = model(unseen[step], delta_t=float(gap))
+        error += float((predicted - unseen[step + 1].x).square().mean()) / len(gaps)
+    signal = float(unseen[0].x.square().mean())  # a rotation keeps it constant
+    turns = frequency * gaps
+    average = torch.hypot(torch.cos(turns).mean(), torch.sin(turns).mean())
+    best_without_times = math.sqrt(1 - float(average) ** 2)
+    assert math.sqrt(error / signal) < 0.6 * best_without_times
 
 
 def test_unmasked_sequence_matches_prior_one_step_loss(

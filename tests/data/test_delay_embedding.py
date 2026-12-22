@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,6 @@ from koopman_graph import (
     GraphKoopmanModel,
     GraphSnapshotSequence,
 )
-from koopman_graph.datasets import Lorenz96GraphBenchmark
 from koopman_graph.nn.delay import flatten_delay_window, stack_delay_features
 
 
@@ -148,48 +148,50 @@ def test_serialization_round_trip_n_delays(tmp_path: Path) -> None:
     assert loaded.encoder.base_encoder.in_channels == 6
 
 
-def test_partial_observability_delay_improves_or_matches() -> None:
-    """Soft check: delay embedding should not worsen short-horizon RMSE."""
-    full = Lorenz96GraphBenchmark.generate(
-        num_nodes=8,
-        num_timesteps=40,
-        seed=7,
-        forcing=8.0,
-        burn_in=50,
-    )
-    num_nodes = full.num_nodes
-    # Observe half the nodes every step (fixed mask).
-    mask = torch.zeros(full.num_timesteps, num_nodes, dtype=torch.bool)
-    mask[:, : num_nodes // 2] = True
-    sequence = GraphSnapshotSequence(
-        list(full),
-        observation_masks=mask,
-    )
+def test_delays_recover_an_unobserved_velocity() -> None:
+    """Past readings show which way an oscillator moves; one reading cannot.
 
-    def _fit(n_delays: int) -> float:
-        torch.manual_seed(0)
-        feature_dim = 1
-        encoder = GNNEncoder(
-            in_channels=n_delays * feature_dim,
-            hidden_channels=16,
-            latent_dim=8,
-        )
-        decoder = GNNDecoder(latent_dim=8, hidden_channels=16, out_channels=1)
-        model = GraphKoopmanModel(
-            encoder=encoder,
-            decoder=decoder,
-            latent_dim=8,
-            time_step=0.05,
-            n_delays=n_delays,
-        )
-        model.fit(sequence, epochs=12, lr=1e-2)
-        result = model.evaluate(sequence, horizons=(1, 2))
-        return float(result.aggregate_rmse)
+    Each node reads ``a cos(w t + p)`` with its own amplitude and phase. A model that
+    sees one reading misses two steps ahead by at least ``sin(2 w)`` times the signal.
+    """
+    frequency, num_nodes, n_delays = 0.7, 32, 3
 
-    rmse_1 = _fit(1)
-    rmse_3 = _fit(3)
-    # Soft threshold: allow small noise; delay should be no worse than +25%.
-    assert rmse_3 <= rmse_1 * 1.25 + 1e-3
+    def oscillators(seed: int) -> GraphSnapshotSequence:
+        """Sample the positions of independent oscillators."""
+        generator = torch.Generator().manual_seed(seed)
+        amplitude = 0.5 + torch.rand(num_nodes, 1, generator=generator)
+        phase = 2 * math.pi * torch.rand(num_nodes, 1, generator=generator)
+        edge_index = _path_edge_index(num_nodes)
+        return GraphSnapshotSequence(
+            [
+                Data(
+                    x=amplitude * torch.cos(frequency * step + phase),
+                    edge_index=edge_index,
+                )
+                for step in range(16)
+            ]
+        )
+
+    torch.manual_seed(0)
+    model = GraphKoopmanModel(
+        GNNEncoder(in_channels=n_delays, hidden_channels=16, latent_dim=8),
+        GNNDecoder(latent_dim=8, hidden_channels=16, out_channels=1),
+        latent_dim=8,
+        time_step=1.0,
+        n_delays=n_delays,
+    )
+    model.fit(oscillators(0), epochs=120, lr=1e-2)
+
+    unseen = oscillators(1)
+    error = signal = 0.0
+    for origin in range(n_delays - 1, len(unseen) - 2):
+        history = [unseen[step] for step in range(origin - n_delays + 1, origin)]
+        predicted = model.predict(unseen[origin], steps=2, history=history)[-1].x
+        truth = unseen[origin + 2].x
+        error += float((predicted - truth).square().mean())
+        signal += float(truth.square().mean())
+    best_from_one_reading = math.sin(2 * frequency)
+    assert math.sqrt(error / signal) < 0.6 * best_from_one_reading
 
 
 def test_delay_helpers_validation_and_masking() -> None:
