@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
-"""Tiny native-DDP fit demo for KoopmanGraph.
+"""Train one GraphKoopmanModel with several processes.
 
-Launch with two CPU processes (requires PyTorch ``torchrun``)::
+Two CPU processes, started by PyTorch's ``torchrun``::
 
     torchrun --standalone --nproc_per_node=2 examples/scripts/ddp_fit_torchrun.py
 
-If process-group init stalls on a local machine, pin the rendezvous host::
+If that hangs at the start, name the address yourself::
 
-    MASTER_ADDR=127.0.0.1 torchrun --standalone --nproc_per_node=2 \\
+    torchrun --nproc_per_node=2 --master_addr=127.0.0.1 --master_port=29500 \\
         examples/scripts/ddp_fit_torchrun.py
 
-Single-process smoke (no process group; DDP wrapping is skipped)::
+Without ``torchrun`` the script trains in one process::
 
-    python examples/scripts/ddp_fit_torchrun.py --epochs 2
+    python examples/scripts/ddp_fit_torchrun.py
 
-Uses public APIs only: ``seed_everything``, ``is_main_process``, and
-``GraphKoopmanModel.fit(..., strategy="ddp")`` (which delegates to
-``koopman_graph.distributed.run_ddp_fit_loop``). Windowed training
-(``window_length=3``) shards windows across ranks so one trajectory works
-when ``world_size > 1``. Does not require Lightning or Ray. This script is
-intentionally outside ``nbmake`` CI.
+``fit(..., strategy="ddp")`` splits the training windows over the processes and averages
+their gradients, so ``window_length`` lets a single recording use all of them. On a
+machine with several GPUs, remove ``device="cpu"`` below.
 """
 
 from __future__ import annotations
@@ -69,10 +66,10 @@ def _build_model() -> GraphKoopmanModel:
 
 
 def parse_args() -> argparse.Namespace:
-    """Parse CLI flags for the DDP demo script."""
+    """Parse the command-line options."""
     parser = argparse.ArgumentParser(
         description=(
-            "Seeded KoopmanGraph DDP fit demo. Prefer launching with "
+            "Train a small model with several processes. Start with "
             "`torchrun --standalone --nproc_per_node=2 "
             "examples/scripts/ddp_fit_torchrun.py`."
         ),
@@ -87,37 +84,36 @@ def parse_args() -> argparse.Namespace:
         "--seed",
         type=int,
         default=0,
-        help="Base RNG seed passed to seed_everything (default: 0).",
+        help="Random seed (default: 0).",
     )
     parser.add_argument(
         "--lr",
         type=float,
         default=1e-2,
-        help="Adam learning rate (default: 1e-2).",
+        help="Learning rate (default: 1e-2).",
     )
     parser.add_argument(
         "--checkpoint",
         type=Path,
         default=None,
-        help=("Optional rank-0 checkpoint path. When omitted, no file is written."),
+        help="Where to save the trained model (default: do not save).",
     )
     return parser.parse_args()
 
 
 def main() -> None:
-    """Run a short ``strategy='ddp'`` fit and print the final loss on rank 0."""
+    """Train on all processes and print the final loss once."""
     args = parse_args()
     if args.epochs < 1:
         msg = f"--epochs must be >= 1; got {args.epochs}"
         raise SystemExit(msg)
 
-    # Identical effective seed on every rank so DDP starts from matching weights.
+    # The same seed everywhere, so that all processes start from the same weights.
     seed_everything(args.seed, rank=0)
     sequence = _decay_sequence()
     model = _build_model()
-    # Windowed mode shards temporal windows across ranks so a single trajectory
-    # works under torchrun (full-sequence mode requires len(trajectories) >=
-    # world_size).
+    # Processes share out the windows. Without window_length you need at least one
+    # recording per process.
     history = model.fit(
         sequence,
         epochs=args.epochs,
