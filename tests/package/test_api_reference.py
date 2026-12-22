@@ -11,7 +11,7 @@ import pkgutil
 import re
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import GenericAlias, ModuleType
 
 import pytest
 from tests.helpers import REPO_ROOT
@@ -36,13 +36,20 @@ def _public_modules() -> dict[str, ModuleType]:
     return modules
 
 
+def _is_class_or_function(obj: object) -> bool:
+    """Tell definitions from aliases, which Python 3.10 also calls classes."""
+    if isinstance(obj, GenericAlias):
+        return False
+    return inspect.isclass(obj) or inspect.isfunction(obj)
+
+
 def _identity(path: str) -> object:
     """Return a key that is equal for every import path of one object."""
     if path in _OPTIONAL:
         return path
     module, _, name = path.rpartition(".")
     obj = getattr(importlib.import_module(module), name)
-    if inspect.isclass(obj) or inspect.isfunction(obj):
+    if _is_class_or_function(obj):
         return id(obj)
     return name, repr(obj)
 
@@ -144,7 +151,7 @@ def test_every_documented_object_starts_with_a_sentence() -> None:
             continue
         module, _, name = path.rpartition(".")
         obj = getattr(importlib.import_module(module), name)
-        if inspect.isclass(obj) or inspect.isfunction(obj):
+        if _is_class_or_function(obj):
             first = (inspect.getdoc(obj) or "").split("\n")[0]
             if not first.endswith("."):
                 bad.append(path)
