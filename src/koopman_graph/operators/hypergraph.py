@@ -1,4 +1,4 @@
-"""Hyperedge-coupled discrete Koopman operator."""
+"""The Koopman operator with coupling through hyperedges, in discrete time."""
 
 from __future__ import annotations
 
@@ -13,9 +13,11 @@ from koopman_graph.operators.contract import (
     InitMode,
     Parameterization,
     StabilityCertificate,
+    coupling_noise,
 )
 from koopman_graph.operators.control import (
     ControlMode,
+    all_or_nothing,
     bilinear_state_control_term,
     broadcast_control_term,
     effective_bilinear_matrix,
@@ -41,84 +43,51 @@ HYPERGRAPH_INCIDENCE_MODES: frozenset[str] = frozenset(
 
 
 class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
-    """Discrete Koopman step with self and hyperedge-mediated coupling.
+    """One matrix for each node's own state and one for its hyperedges.
 
-    Advances stacked node latents ``Z ∈ R^{N×d}`` via a linear map whose
-    incidence factor depends on ``incidence_mode``:
+    A hyperedge joins any number of nodes, such as the species of one reaction. The step
+    is::
 
-    * ``"zhou_symmetric"`` (default)::
+        Z_next = Z @ K_self.T + (H Z) @ K_hedge.T
 
-          Z_next = Z @ K_self.T + (Ĥ Z) @ K_hedge.T
+    ``Z`` has shape ``(N, latent_dim)`` and ``H`` averages over shared hyperedges. The
+    number of parameters does not depend on the size of the hypergraph. Select it with
+    ``koopman="hypergraph"``.
 
-      with Zhou ``Ĥ = D_v^{-1/2} B W_e D_e^{-1} Bᵀ D_v^{-1/2}`` on undirected
-      bipartite ``hyperedge_index``.
+    ``incidence_mode`` sets ``H``:
 
-    * ``"forward_random_walk"``::
+    - ``"zhou_symmetric"``: ``H = D_v^{-1/2} B W D_e^{-1} B^T D_v^{-1/2}`` with the
+      undirected incidence matrix ``B`` in ``hyperedge_index``.
+    - ``"forward_random_walk"``: directed hyperedges, given by ``tail_index`` and
+      ``head_index``. Each node averages the heads of the hyperedges in which it is a
+      tail, so influence runs from heads to tails.
+    - ``"dual_random_walk"``: adds the reverse direction, from tails to heads, with its
+      own matrix ``K_bwd``.
 
-          Z_next = Z @ K_self.T + (P_fwd Z) @ K_hedge.T
+    The directed modes use the random walk of Ducournau and Bretto (2014). Encoders such
+    as :class:`~koopman_graph.HypergraphEncoder` always read the undirected
+    ``hyperedge_index``, so direction matters only in the step of the operator.
 
-      with Ducournau–Bretto ``P_fwd`` on directed ``tail_index`` /
-      ``head_index``.
-
-    * ``"dual_random_walk"``::
-
-          Z_next = Z @ K_self.T + (P_fwd Z) @ K_hedge.T + (P_bwd Z) @ K_bwd.T
-
-      (``K_hedge`` is the forward factor; ``K_bwd`` is the reverse factor).
-
-    Encode / advance orientation
-        The default encoder / decoder stacks
-        (:class:`~koopman_graph.nn.HypergraphEncoder`,
-        :class:`~torch_geometric.nn.HypergraphConv`) remain **undirected**:
-        they consume bipartite ``hyperedge_index``. Random-walk
-        ``incidence_mode`` values may still use directed ``tail_index`` /
-        ``head_index`` on advance. Encode and advance therefore need not
-        share an orientation; that asymmetry is intentional.
-
-    Directed-mode scope
-        ``forward_random_walk`` and ``dual_random_walk`` implement **one**
-        documented directed-hypergraph random-walk normalization
-        (Ducournau & Bretto, 2014), chosen and verified for this package.
-        The literature admits other normalizations; these modes are not
-        presented as the unique or canonical choice. They make **no** claim
-        of equivalence to simplicial or Hodge Laplacians.
-
-    Discrete-time only; continuous hypergraph generators are out of scope.
-    Passing graph-style ``adjacency=...`` is rejected as an unexpected
-    keyword — use ``incidence_mode`` instead.
-
-    When ``K_hedge = 0`` (and ``K_bwd = 0`` in dual mode), the step reduces
-    exactly to the per-node map ``Z @ K_self.T``. A 2-uniform undirected
-    hypergraph under Zhou mode is related to
-    :class:`~koopman_graph.operators.GraphKoopmanOperator` by
-    ``Ĥ = ½(I + Â)`` (unweighted).
-
-    Dense Zhou ``Ĥ`` for a static incidence may be reused across advances
-    via :func:`~koopman_graph.graph_utils.clear_hyperedge_cache` /
-    :meth:`clear_hyperedge_cache`. Caching does not remove the dense
-    :math:`O(N^2)` representation of ``Ĥ``.
+    Parameterizations limit each matrix, not the network, and ``"stable"`` is not
+    available. To test the network, apply
+    :func:`~koopman_graph.analysis.schur_radius_bound` to :meth:`effective_matrix`. With
+    hyperedges of two nodes each, ``"zhou_symmetric"`` gives ``H = (I + Â) / 2`` with
+    the ``Â`` of :class:`~koopman_graph.GraphKoopmanOperator`.
 
     Attributes
     ----------
     latent_dim : int
-        Latent feature dimension ``d``.
+        Width of the latent state.
     control_dim : int
-        Exogenous control dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     parameterization : Parameterization
-        Shared soft/structural parameterization for ``K_self`` and
-        hyperedge factors.
+        Parameterization of the self and hyperedge matrices.
     incidence_mode : {"zhou_symmetric", "forward_random_walk", "dual_random_walk"}
-        Incidence normalization (default ``"zhou_symmetric"``).
+        How shared hyperedges are averaged.
     sparsity : {"dense", "block_diagonal", "distributed"}
-        Realization mode. ``"dense"`` and ``"block_diagonal"`` share the same
-        forward hyperedge matvec; they differ in ``inverse_advance`` (exact
-        ``N·d`` inverse vs approximate per-node Jacobi). ``"distributed"``
-        is accepted for construction / checkpoints (not trainer DDP or
-        multi-GPU training); matrix-free inverse and spectrum helpers are
-        wired for discrete graph and hetero in 0.10 (hypergraph may still
-        assemble for spectrum / inverse).
+        How inverses are computed.
     max_spectral_radius : float
-        Stability bound forwarded to the factorized self/hyperedge matrices.
+        Limit on the spectral radius of each matrix. ``"dense"`` ignores it.
     """
 
     def __init__(
@@ -138,55 +107,60 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         auto_orbits: bool = False,
         orbit_method: OrbitMethod = "auto",
     ) -> None:
-        """Initialize self and hyperedge Koopman factors.
+        """Create the self, hyperedge, and control matrices.
 
         Parameters
         ----------
         latent_dim : int
-            Latent dimension ``d``.
+            Width of the latent state.
         init_mode : {"identity", "identity_noise", "xavier"}, optional
-            Initialization for ``K_self``. ``K_hedge`` starts at zero for
-            ``identity`` / ``identity_noise`` (plus optional noise on the
-            hyperedge term for ``identity_noise`` / ``xavier``).
-            ``K_bwd`` (dual mode) initializes at exactly zero.
+            How ``K_self`` starts. Hyperedge matrices start near zero and ``K_bwd`` at
+            zero, except with ``"dissipative"``, ``"symplectic"``, and the stochastic
+            parameterizations, whose matrices are never zero.
         init_scale : float, optional
-            Noise scale for ``identity_noise`` / hyperedge jitter.
+            Noise scale of the initialization.
         parameterization : Parameterization, optional
-            Shared parameterization for the ``d×d`` factors.
+            Parameterization of each matrix, described in
+            :class:`~koopman_graph.KoopmanOperator`. ``"stable"`` is not available.
+            Default is ``"dense"``.
         max_spectral_radius : float, optional
-            Spectral bound for soft/structural modes.
+            Limit on the spectral radius of each matrix. ``"dense"`` ignores it. Default
+            is ``1.0``.
         control_dim : int, optional
-            Additive / bilinear control dimension. Default ``0``.
+            Number of control inputs. Default is ``0``.
         control_mode : {"additive", "bilinear"}, optional
-            Control coupling forwarded to the self-term operator.
+            How controls enter the step. Default is ``"additive"``.
         bilinear_rank : int or None, optional
-            Low-rank bilinear size when ``control_mode="bilinear"``.
+            Rank of the bilinear matrices, or ``None`` for full matrices.
         sparsity : {"dense", "block_diagonal", "distributed"}, optional
-            ``"dense"`` (default) uses an exact dense ``inverse_advance``.
-            ``"block_diagonal"`` keeps the same forward advance and uses an
-            approximate per-node inverse. ``"distributed"`` is accepted for
-            construction / checkpoints (matrix-free inverse / spectrum are
-            wired for discrete graph and hetero in 0.10).
-        incidence_mode : HypergraphIncidenceMode, optional
-            Incidence normalization (``zhou_symmetric`` /
-            ``forward_random_walk`` / ``dual_random_walk``). Default
-            ``"zhou_symmetric"`` preserves historical undirected behavior.
+            Forward steps are the same for all three. ``"dense"`` (default) assembles
+            the ``N·d × N·d`` matrix for exact inverses. ``"block_diagonal"`` inverts
+            node by node, which is approximate. ``"distributed"`` inverts by iteration
+            without assembling. The last two need ``"zhou_symmetric"``.
+        incidence_mode : str, optional
+            How shared hyperedges are averaged: ``"zhou_symmetric"`` (default),
+            ``"forward_random_walk"``, or ``"dual_random_walk"``, described above.
         orbit_partition : sequence of sequence of int or None, optional
-            Explicit node-orbit partition tying ``K_self`` and ``K_hedge``
-            across orbit mates. Dual ``K_bwd`` stays globally shared.
+            Groups of nodes that share their own ``K_self`` and ``K_hedge``. ``K_bwd``
+            stays common to all nodes.
         auto_orbits : bool, optional
-            When ``True``, compute orbits from the hypergraph 2-section on
-            first advance.
+            Find such groups from the symmetries of the first hypergraph. Default is
+            ``False``.
         orbit_method : {"auto", "exact"}, optional
-            Orbit backend for ``auto_orbits``. Default ``"auto"``.
+            How ``auto_orbits`` finds the groups. Default is ``"auto"``.
 
         Raises
         ------
         ValueError
-            If ``sparsity`` / ``incidence_mode`` is unsupported or construction
-            args are invalid.
+            If an option is unknown or options cannot be combined.
         """
         super().__init__()
+        if parameterization == "stable":
+            msg = (
+                "parameterization='stable' is available for per-node and graph "
+                "operators only; HypergraphKoopmanOperator has no joint certificate"
+            )
+            raise ValueError(msg)
         if sparsity not in {"dense", "block_diagonal", "distributed"}:
             msg = (
                 "HypergraphKoopmanOperator sparsity must be 'dense', "
@@ -212,7 +186,7 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         self.sparsity = sparsity
         self.incidence_mode: HypergraphIncidenceMode = incidence_mode
 
-        # Self-term owns the optional control matrix B (and bilinear factors).
+        # The self operator also holds the control matrices.
         self._self = KoopmanOperator(
             latent_dim,
             init_mode=init_mode,
@@ -256,36 +230,34 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         *,
         allow_noise: bool,
     ) -> None:
-        """Zero a hyperedge factor, optionally adding ``init_scale`` noise.
+        """Set a hyperedge matrix to its starting value.
 
         Parameters
         ----------
-        module
-            See signature.
-        allow_noise
-            See signature."""
+        module : KoopmanOperator
+            Matrix to reset.
+        allow_noise : bool
+            Whether to add noise of size ``init_scale``.
+        """
         if self.parameterization == "dense":
             dense_k = module.K
             with torch.no_grad():
                 dense_k.zero_()
                 if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
-                    dense_k.add_(torch.randn_like(dense_k) * self.init_scale)
+                    dense_k.add_(coupling_noise(dense_k, self.init_scale))
             return
         with torch.no_grad():
             for parameter in module.parameters():
                 parameter.zero_()
             if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
                 for parameter in module.parameters():
-                    parameter.add_(torch.randn_like(parameter) * self.init_scale)
+                    parameter.add_(coupling_noise(parameter, self.init_scale))
 
     def _reset_hyperedge_parameters(self) -> None:
-        """Initialize hyperedge factors for a per-node-like starting point.
+        """Set the hyperedge matrices to their starting values.
 
-        Notes
-        -----
-        ``K_hedge`` may receive ``init_scale`` noise. ``K_bwd`` (dual mode)
-        is always exactly zero so ``dual_random_walk`` begins equivalent to
-        ``forward_random_walk``.
+        ``K_hedge`` starts near zero and ``K_bwd`` at zero, so that
+        ``"dual_random_walk"`` starts as ``"forward_random_walk"``.
         """
         orbit_nbrs = getattr(self, "_orbit_nbrs", None)
         modules = list(orbit_nbrs) if orbit_nbrs is not None else [self._hedge]
@@ -295,12 +267,9 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
             self._reset_factor_parameters(self._bwd, allow_noise=False)
 
     def reset_parameters(self) -> None:
-        """Reinitialize ``K_self`` / hyperedge factors (and control ``B``).
+        """Reinitialize all matrices.
 
-        Notes
-        -----
-        Delegates to the self/hyperedge factor modules, then re-applies the
-        near-zero hyperedge-factor initialization.
+        Hyperedge matrices return to their starting values near zero.
         """
         self.reset_orbit_selves()
         self._hedge.reset_parameters()
@@ -309,16 +278,10 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         self._reset_hyperedge_parameters()
 
     def clear_hyperedge_cache(self) -> None:
-        """Drop the shared dense Zhou ``Ĥ`` cache used by advance / eigen.
+        """Forget the stored hyperedge averages ``H``.
 
-        Thin wrapper around
-        :func:`~koopman_graph.graph_utils.clear_hyperedge_cache`. Call after
-        in-place incidence or hyperedge-weight edits that keep the same
-        storage pointers.
-
-        Notes
-        -----
-        The cache is ephemeral and never written to ``state_dict``.
+        This only frees memory. They are rebuilt on their own when the incidence or the
+        weights change. All hypergraph operators share this storage.
         """
         from koopman_graph.graph_utils import clear_hyperedge_cache
 
@@ -326,39 +289,38 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
 
     @property
     def K_self(self) -> Tensor:
-        """Self-coupling matrix with shape ``(latent_dim, latent_dim)``.
+        """Self matrix with shape ``(latent_dim, latent_dim)``.
 
-        When orbit-tied, returns the representative (orbit-0) self matrix.
+        With an orbit partition this is the matrix of the first group.
 
         Returns
         -------
         Tensor
-            Assembled ``K_self``.
+            Current ``K_self``.
         """
         return self._self.K
 
     @property
     def K_hedge(self) -> Tensor:
-        """Hyperedge-coupling matrix with shape ``(latent_dim, latent_dim)``.
+        """Hyperedge matrix with shape ``(latent_dim, latent_dim)``.
 
-        When orbit-tied, returns the representative (orbit-0) hyperedge
-        matrix; the per-orbit bank is applied after the incidence matvec.
+        With an orbit partition this is the matrix of the first group.
 
         Returns
         -------
         Tensor
-            Assembled ``K_hedge`` (forward factor under random-walk modes).
+            Current ``K_hedge``.
         """
         return self._hedge.K
 
     @property
     def K_bwd(self) -> Tensor:
-        """Backward random-walk coupling (``dual_random_walk`` only).
+        """Hyperedge matrix of the reverse direction, for ``"dual_random_walk"`` only.
 
         Returns
         -------
         Tensor
-            Assembled ``K_bwd``.
+            Current ``K_bwd``.
 
         Raises
         ------
@@ -372,30 +334,28 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
 
     @property
     def matrix(self) -> Tensor:
-        """Self-term matrix (contract surface; topology-coupled spectrum differs).
+        """Self matrix ``K_self``, not the matrix of the network.
 
         Returns
         -------
         Tensor
-            ``K_self``. This is the Protocol ``matrix`` for per-node API
-            compatibility and is **not** the networked ``N·d`` operator.
-            Use :meth:`effective_matrix` / :meth:`spectrum` (and
-            :meth:`~koopman_graph.model.GraphKoopmanModel.spectrum` with
-            topology) for the full topology-coupled spectrum.
+            Matrix with shape ``(latent_dim, latent_dim)``. For the network use
+            :meth:`effective_matrix` and :meth:`spectrum`.
         """
         return self.K_self
 
     @property
     def K(self) -> Tensor:
-        """Alias of :attr:`matrix` (``K_self``) for per-node API familiarity.
+        """Self matrix, the same as :attr:`K_self`.
 
         Returns
         -------
         Tensor
-            ``K_self``.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return self.K_self
 
+    @all_or_nothing
     def set_dense_matrices(
         self,
         k_self: Tensor,
@@ -405,21 +365,32 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         control_matrix: Tensor | None = None,
         bilinear_matrices: Tensor | None = None,
     ) -> None:
-        """Write dense ``K_self`` / ``K_hedge`` (and optional dual / control).
+        """Overwrite the self, hyperedge, and control matrices.
+
+        Needs ``parameterization="dense"``. With an orbit partition, all groups get the
+        same matrices.
 
         Parameters
         ----------
         k_self : Tensor
-            Dense self matrix ``(latent_dim, latent_dim)``.
+            New ``K_self`` with shape ``(latent_dim, latent_dim)``.
         k_hedge : Tensor
-            Dense hyperedge / forward matrix ``(latent_dim, latent_dim)``.
+            New ``K_hedge`` with shape ``(latent_dim, latent_dim)``.
         k_bwd : Tensor or None, optional
-            Dense backward matrix when ``incidence_mode="dual_random_walk"``.
-            Must be omitted otherwise.
+            New ``K_bwd``, for ``"dual_random_walk"`` only. ``None`` leaves it
+            unchanged.
         control_matrix : Tensor or None, optional
-            Control matrix ``B`` when ``control_dim > 0``.
+            New ``B`` with shape ``(control_dim, latent_dim)``. Required when
+            ``control_dim > 0``.
         bilinear_matrices : Tensor or None, optional
-            Full-rank bilinear stack when ``control_mode="bilinear"``.
+            New ``N`` with shape ``(control_dim, latent_dim, latent_dim)``. Required
+            when ``control_mode="bilinear"`` with full matrices.
+
+        Raises
+        ------
+        ValueError
+            If the operator is not dense, a shape is wrong, a control matrix is missing,
+            or ``k_bwd`` is given and ``incidence_mode`` is not ``"dual_random_walk"``.
         """
         if k_bwd is not None and self._bwd is None:
             msg = "k_bwd is only valid when incidence_mode='dual_random_walk'"
@@ -447,43 +418,39 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
             self._bwd.set_dense_matrix(k_bwd, control_matrix=None)
 
     def bound_metric(self) -> Tensor:
-        """Return ``max`` of self / hyperedge factor bounds for monitoring.
+        """Return the largest bound among the self and hyperedge matrices.
 
-        This is a **factor-level** soft/structural surrogate used by
-        structural eigenvalue regularization. It is **not** the spectral
-        radius of the topology-coupled effective operator and must not be
-        treated as a whole-network stability certificate. For dense/ODO
-        analysis and regularization of the networked map, use
-        :meth:`effective_matrix` / :meth:`spectrum` (and the topology-aware
-        eigenvalue loss path) instead.
+        The network can be unstable even when this is below one. Use :meth:`spectrum`
+        for the network.
 
         Returns
         -------
         Tensor
-            Scalar factor bound metric.
+            Scalar.
         """
         metric = torch.maximum(self._self.bound_metric(), self._hedge.bound_metric())
         if self._bwd is not None:
             metric = torch.maximum(metric, self._bwd.bound_metric())
-        return metric
+        return self._bound_over_orbits(metric)
 
     def spectral_radius(self) -> Tensor:
-        """Return ``max(|λ|)`` of ``K_self`` (not the full ``N·d`` operator).
+        """Return the spectral radius of ``K_self``, not of the network.
 
         Returns
         -------
         Tensor
-            Spectral radius of the self-coupling matrix only.
+            Scalar. For the network use :meth:`spectrum`.
         """
         return self._self.spectral_radius()
 
     def stability_certificate(self) -> StabilityCertificate | None:
-        """Return the self-term certificate when a structural mode is active.
+        """Return the stability margin of ``K_self``, if it is guaranteed.
 
         Returns
         -------
         StabilityCertificate or None
-            Certificate from the self-coupling factor, if any.
+            Certificate for ``K_self`` alone, or ``None``. For the network use
+            :meth:`spectrum`.
         """
         return self._self.stability_certificate()
 
@@ -493,18 +460,25 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         tail_index: Tensor | None,
         head_index: Tensor | None,
     ) -> tuple[Tensor, Tensor]:
-        """Validate directed incidence for random-walk modes.
+        """Return the directed incidence, or raise an error if it is missing.
 
         Parameters
         ----------
-        tail_index
-            See signature.
-        head_index
-            See signature.
+        tail_index : Tensor or None
+            Pairs of tail node and hyperedge.
+        head_index : Tensor or None
+            Pairs of head node and hyperedge.
 
         Returns
         -------
-            See signature."""
+        tuple of Tensor
+            ``(tail_index, head_index)``.
+
+        Raises
+        ------
+        ValueError
+            If ``tail_index`` or ``head_index`` is ``None``.
+        """
         if tail_index is None or head_index is None:
             msg = (
                 f"incidence_mode={self.incidence_mode!r} requires "
@@ -520,20 +494,23 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         tail_index: Tensor | None,
         head_index: Tensor | None,
     ) -> Tensor | None:
-        """Choose bipartite incidence for orbit 2-section binding.
+        """Return the incidence used to find orbits.
 
         Parameters
         ----------
-        hyperedge_index
-            See signature.
-        tail_index
-            See signature.
-        head_index
-            See signature.
+        hyperedge_index : Tensor or None
+            Undirected incidence.
+        tail_index : Tensor or None
+            Tails of directed hyperedges.
+        head_index : Tensor or None
+            Heads of directed hyperedges.
 
         Returns
         -------
-            See signature."""
+        Tensor or None
+            Pairs of node and hyperedge. In the directed modes, tails and heads
+            together.
+        """
         if self.incidence_mode == "zhou_symmetric":
             return hyperedge_index
         if tail_index is None or head_index is None:
@@ -554,26 +531,35 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         tail_index: Tensor | None,
         head_index: Tensor | None,
     ) -> tuple[Tensor, Tensor | None]:
-        """Return ``(A_fwd, A_bwd|None)`` dense incidence operators.
+        """Assemble the hyperedge averages as dense matrices.
 
         Parameters
         ----------
-        num_nodes
-            See signature.
-        dtype
-            See signature.
-        hyperedge_index
-            See signature.
-        hyperedge_weight
-            See signature.
-        tail_index
-            See signature.
-        head_index
-            See signature.
+        num_nodes : int
+            Number of nodes ``N``.
+        dtype : torch.dtype
+            Type of the result.
+        hyperedge_index : Tensor or None
+            Undirected incidence, for ``"zhou_symmetric"``.
+        hyperedge_weight : Tensor or None
+            Hyperedge weights.
+        tail_index : Tensor or None
+            Tails, for the directed modes.
+        head_index : Tensor or None
+            Heads, for the directed modes.
 
         Returns
         -------
-            See signature."""
+        tuple of (Tensor, Tensor or None)
+            Matrices with shape ``(N, N)``. The second is the reverse direction of
+            ``"dual_random_walk"``.
+
+        Raises
+        ------
+        ValueError
+            If ``incidence_mode`` is ``"zhou_symmetric"`` and ``hyperedge_index`` is
+            ``None``.
+        """
         from koopman_graph.graph_utils.topology import (
             dense_hyperedge_dual_random_walk_factors,
             dense_hyperedge_forward_random_walk_adjacency,
@@ -624,39 +610,37 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         k_self: Tensor | None = None,
         k_self_blocks: Tensor | None = None,
     ) -> Tensor:
-        """Assemble the dense effective topology-coupled operator.
+        """Assemble the matrix of the whole network.
 
-        Zhou mode builds ``I⊗K_self + Ĥ⊗K_hedge``. Random-walk modes use
-        ``P_fwd`` / ``P_bwd`` with ``K_hedge`` / ``K_bwd``.
+        It acts on the node states stacked one after the other, ``Z.reshape(-1)``.
 
         Parameters
         ----------
         hyperedge_index : Tensor or None, optional
-            Undirected bipartite incidence (Zhou mode).
+            Pairs of node and hyperedge with shape ``(2, nnz)``, for
+            ``"zhou_symmetric"``.
         num_nodes : int or None, optional
-            Number of nodes ``N``. Required.
+            Number of nodes ``N``, required.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights ``(M,)``.
+            Weights with shape ``(num_hyperedges,)``.
         tail_index, head_index : Tensor or None, optional
-            Directed incidence (random-walk modes).
+            Pairs of tail or head node and hyperedge, for the directed modes.
         k_self : Tensor or None, optional
-            Optional override for a **shared** self-coupling matrix (used when
-            folding a global bilinear term into ``K_self`` for inversion).
+            Matrix to use for every node in place of ``K_self``.
         k_self_blocks : Tensor or None, optional
-            Optional per-node self blocks with shape ``(N, d, d)`` (used when
-            folding per-node bilinear terms). Mutually exclusive with
+            One self matrix per node, with shape ``(N, d, d)``. Cannot be combined with
             ``k_self``.
 
         Returns
         -------
         Tensor
-            Dense matrix with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
 
         Raises
         ------
         ValueError
-            If both ``k_self`` and ``k_self_blocks`` are set, or if
-            ``k_self_blocks`` has the wrong shape.
+            If ``num_nodes`` or the incidence is missing, both ``k_self`` and
+            ``k_self_blocks`` are given, or ``k_self_blocks`` has the wrong shape.
         """
         if num_nodes is None:
             msg = "num_nodes is required for effective_matrix"
@@ -682,7 +666,7 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
             tail_index=tail_index,
             head_index=head_index,
         )
-        coupling = torch.kron(a_fwd, self.K_hedge)
+        coupling = self.dense_tied_neighbor(a_fwd)
         if a_bwd is not None:
             coupling = coupling + torch.kron(a_bwd, self.K_bwd)
         if k_self_blocks is None:
@@ -710,32 +694,31 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         k_self: Tensor | None = None,
         k_self_blocks: Tensor | None = None,
     ) -> Tensor:
-        """Assemble and invert the dense effective hyperedge-coupled operator.
+        """Assemble and invert the matrix of the whole network.
 
-        Intended for evaluation-scoped reuse in backward consistency (static
-        incidence, ``sparsity="dense"``). Pair-local bilinear overrides should
-        be passed explicitly; otherwise default tied self blocks are used.
+        Compute it once when many steps are inverted on the same hypergraph.
 
         Parameters
         ----------
         hyperedge_index : Tensor or None, optional
-            Undirected bipartite incidence (Zhou mode).
+            Pairs of node and hyperedge with shape ``(2, nnz)``, for
+            ``"zhou_symmetric"``.
         num_nodes : int or None, optional
-            Number of nodes ``N``.
+            Number of nodes ``N``, required.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights ``(M,)``.
+            Weights with shape ``(num_hyperedges,)``.
         tail_index, head_index : Tensor or None, optional
-            Directed incidence (random-walk modes).
+            Pairs of tail or head node and hyperedge, for the directed modes.
         k_self : Tensor or None, optional
-            Optional shared self-coupling override (see
-            :meth:`effective_matrix`).
+            Matrix to use for every node in place of ``K_self``.
         k_self_blocks : Tensor or None, optional
-            Optional per-node self blocks (see :meth:`effective_matrix`).
+            One self matrix per node, with shape ``(N, d, d)``.
 
         Returns
         -------
         Tensor
-            Dense inverse (or pseudoinverse) with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``. The pseudo-inverse if the matrix is
+            singular.
 
         Raises
         ------
@@ -766,25 +749,29 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         head_index: Tensor | None = None,
         time_step: float = 1.0,
     ) -> KoopmanSpectrum:
-        """Eigendecomposition of the effective ``N·d`` hyperedge-coupled operator.
+        """Return the eigenvalues and modes of the network on a hypergraph.
+
+        The assembled matrix is decomposed for every ``sparsity``.
 
         Parameters
         ----------
         hyperedge_index : Tensor or None, optional
-            Undirected incidence (Zhou mode).
+            Pairs of node and hyperedge with shape ``(2, nnz)``, for
+            ``"zhou_symmetric"``.
         num_nodes : int or None, optional
-            Node count ``N``.
+            Number of nodes ``N``, required.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights.
+            Weights with shape ``(num_hyperedges,)``.
         tail_index, head_index : Tensor or None, optional
-            Directed incidence (random-walk modes).
+            Pairs of tail or head node and hyperedge, for the directed modes.
         time_step : float, optional
-            Discrete sampling interval for growth rates / frequencies.
+            Time between snapshots, used for growth rates and frequencies. Default is
+            ``1.0``.
 
         Returns
         -------
         KoopmanSpectrum
-            Spectrum of :meth:`effective_matrix`.
+            Eigenvalues, modes, growth rates, and frequencies.
         """
         return compute_spectrum(
             self.effective_matrix(
@@ -807,25 +794,33 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         tail_index: Tensor | None = None,
         head_index: Tensor | None = None,
     ) -> Tensor:
-        """Advance latents with hyperedge-coupled linear message passing.
+        """Advance node states by one step.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states with shape ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         hyperedge_index : Tensor or None, optional
-            Undirected bipartite incidence (Zhou mode).
+            Pairs of node and hyperedge with shape ``(2, nnz)``, for
+            ``"zhou_symmetric"``.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights.
+            Weights with shape ``(num_hyperedges,)``.
         control : Tensor or None, optional
-            Exogenous control when ``control_dim > 0``.
+            Control for this step. Required when ``control_dim > 0``.
         tail_index, head_index : Tensor or None, optional
-            Directed incidence (random-walk modes).
+            Pairs of tail or head node and hyperedge, for the directed modes.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Next latent states with the shape of ``z``.
+
+        Raises
+        ------
+        ValueError
+            If ``z`` does not have shape ``(num_nodes, latent_dim)``, if the hyperedges
+            that ``incidence_mode`` needs are missing, or if ``control`` is missing for
+            a model with control inputs or given for one without.
         """
         if z.ndim != 2:
             msg = (
@@ -919,32 +914,30 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         tail_index: Tensor | None = None,
         head_index: Tensor | None = None,
     ) -> Tensor:
-        """Contract advance with mode-dependent incidence requirements.
-
-        Pairwise ``edge_index`` / ``edge_weight`` are accepted for call-site
-        symmetry with graph operators but are ignored.
+        """Advance node states by one step, the same as calling the operator.
 
         Parameters
         ----------
         z : Tensor
-            Latent states ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         delta_t : float, Tensor, or None, optional
-            Ignored (discrete operator).
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Optional control input.
+            Control for this step. Required when ``control_dim > 0``.
         edge_index, edge_weight : Tensor or None, optional
-            Ignored pairwise topology (API symmetry).
+            Ignored; the coupling uses hyperedges.
         hyperedge_index : Tensor or None, optional
-            Required for ``incidence_mode="zhou_symmetric"``.
+            Pairs of node and hyperedge with shape ``(2, nnz)``. Required for
+            ``"zhou_symmetric"``.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights.
+            Weights with shape ``(num_hyperedges,)``.
         tail_index, head_index : Tensor or None, optional
-            Required for random-walk incidence modes.
+            Pairs of tail or head node and hyperedge. Required for the directed modes.
 
         Returns
         -------
         Tensor
-            Advanced latent states.
+            Next latent states with the shape of ``z``.
         """
         _ = delta_t, edge_index, edge_weight
         return self.forward(
@@ -970,49 +963,47 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         tail_index: Tensor | None = None,
         head_index: Tensor | None = None,
     ) -> Tensor:
-        """Recover previous latents from a hyperedge-coupled forward step.
+        """Recover the previous node states.
 
-        ``sparsity="dense"`` inverts the effective ``N·d`` map (exact;
-        suitable for modest ``N``). ``sparsity="block_diagonal"`` uses a
-        one-step Jacobi / per-node ``d×d`` approximate inverse (Zhou mode
-        only; exact when ``K_hedge = 0`` or there are no hyperedges).
-        ``inverse_matrix`` is supported only for ``sparsity="dense"``.
-
-        For ``control_mode="bilinear"``, global controls fold into a shared
-        ``K_self`` override; per-node controls use node-specific bilinear self
-        blocks plus the same coupling as forward advance.
-        Singular dense maps fall back to a pseudoinverse.
+        ``sparsity="dense"`` inverts the matrix of the network, so the result is exact;
+        a singular matrix falls back to the pseudo-inverse. ``"block_diagonal"`` inverts
+        node by node and is approximate unless the coupling is zero. ``"distributed"``
+        iterates without assembling the matrix and needs the same self matrix for all
+        nodes. The last two need ``incidence_mode="zhou_symmetric"``.
 
         Parameters
         ----------
         z : Tensor
-            Latents at ``t+1`` with shape ``(num_nodes, latent_dim)``.
+            Latent states after the forward step, with shape
+            ``(num_nodes, latent_dim)``.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Control that drove the forward step (global ``(C,)`` or per-node
-            ``(N, C)``).
+            Control applied during the forward step, with shape ``(control_dim,)`` or
+            ``(num_nodes, control_dim)``.
         inverse_matrix : Tensor or None, optional
-            Optional precomputed effective inverse (``dense`` only).
+            Precomputed inverse of the network matrix, for ``sparsity="dense"`` only.
         edge_index, edge_weight : Tensor or None, optional
-            Ignored pairwise topology (API symmetry).
+            Ignored; the coupling uses hyperedges.
         hyperedge_index : Tensor or None, optional
-            Undirected bipartite incidence (Zhou mode).
+            Pairs of node and hyperedge with shape ``(2, nnz)``, for
+            ``"zhou_symmetric"``.
         hyperedge_weight : Tensor or None, optional
-            Optional hyperedge weights.
+            Weights with shape ``(num_hyperedges,)``.
         tail_index, head_index : Tensor or None, optional
-            Directed incidence (random-walk modes).
+            Pairs of tail or head node and hyperedge, for the directed modes.
 
         Returns
         -------
         Tensor
-            Recovered latents at ``t``.
+            Previous latent states with the shape of ``z``.
 
         Raises
         ------
         ValueError
-            If topology / shapes are invalid, or ``inverse_matrix`` is passed
-            with ``sparsity="block_diagonal"``.
+            If the incidence or ``control`` is missing, a shape is wrong, an option is
+            not supported by the chosen ``sparsity``, or the iteration of
+            ``"distributed"`` does not converge.
         """
         from koopman_graph.operators.graph_inverse import (
             block_diagonal_hypergraph_inverse_advance,
@@ -1039,17 +1030,18 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         num_nodes = z.shape[0]
 
         def _bilinear_self_factors() -> tuple[Tensor | None, Tensor | None]:
-            """Resolve shared / per-node bilinear self overrides.
+            """Return the self matrix, or matrices, with bilinear control included.
 
             Returns
             -------
-            tuple[Tensor | None, Tensor | None]
-                Shared override and optional per-node blocks.
+            tuple of (Tensor or None, Tensor or None)
+                A matrix shared by all nodes, or one matrix per node. Both are ``None``
+                without bilinear control.
 
             Raises
             ------
             ValueError
-                Raised when control shape is invalid.
+                If ``control`` is missing or has the wrong shape.
             """
             if self.control_mode != "bilinear":
                 return None, None
@@ -1112,7 +1104,7 @@ class HypergraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 k_self=(
                     k_self_override if k_self_override is not None else self.K_self
                 ),
-                k_hedge=self.K_hedge,
+                k_hedge=self.neighbor_factor(),
                 hyperedge_index=hyperedge_index,
                 hyperedge_weight=hyperedge_weight,
                 k_self_blocks=k_self_blocks,

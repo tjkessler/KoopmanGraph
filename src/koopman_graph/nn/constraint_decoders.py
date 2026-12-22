@@ -1,28 +1,37 @@
-"""Opt-in decoded-space constraint heads.
+"""Decoders whose output satisfies a constraint in every forecast.
 
-:class:`MassConservingDecoder` projects named channels onto
-:math:`\\{x:\\mathbf{1}^{\\top}x=M\\}` by softmax (simplex) or affine
-correction. :class:`PositivityDecoder` applies ``softplus`` or ``exp``
-to named channels. :class:`LinearConservingDecoder` is the min-norm
-affine projector onto :math:`\\{x:Cx=c_0\\}` for a fixed node count.
+Each class wraps another decoder and corrects its output.
+:class:`~koopman_graph.nn.MassConservingDecoder` fixes the sum over all nodes,
+:class:`~koopman_graph.nn.LinearConservingDecoder` enforces linear equations ``C x =
+c``, and :class:`~koopman_graph.nn.PositivityDecoder` keeps values positive.
+Conservation in the latent space, for example with a symplectic operator
+(``Greydanus2019HNN``), does not carry over to the decoded values, which is why the
+correction is applied here.
 
-These heads act **after** an inner decoder. Latent symplectic
-:math:`K` alone does not conserve decoded mass
-(``Greydanus2019HNN``). IEEE-118 trajectories remain Laplacian
-diffusion — constraint heads do not create AC power-flow consistency.
-
-This module must not import :mod:`koopman_graph.model`.
+The corrections are differentiable, so a model with such a decoder can be trained with
+``fit``. It cannot be saved as a checkpoint. The sum over nodes refers to one graph, so
+do not use ``fit(..., batch_graphs=True)``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
+
 DEFAULT_CONSERVATION_ATOL = 1e-6
+_DECODER_ATTRIBUTES = (
+    "latent_dim",
+    "hidden_channels",
+    "out_channels",
+    "num_layers",
+    "activation_name",
+)
+
 MassMethod = Literal["softmax", "affine"]
 PositivityMethod = Literal["softplus", "exp"]
 
@@ -38,24 +47,24 @@ __all__ = [
 
 
 def _as_channel_index(channels: Sequence[int], *, n_features: int) -> tuple[int, ...]:
-    """Validate named feature-column indices.
+    """Check the indices of the constrained features.
 
     Parameters
     ----------
     channels : sequence of int
-        Feature columns to constrain.
+        Indices of the features.
     n_features : int
-        Trailing decoded width.
+        Number of features per node.
 
     Returns
     -------
-    tuple[int, ...]
-        Coerced channel indices.
+    tuple of int
+        The indices.
 
     Raises
     ------
     ValueError
-        If a channel is repeated or out of range.
+        If an index is repeated or out of range.
     """
     if len(channels) < 1:
         raise ValueError("channels must be a non-empty sequence of ints")
@@ -78,21 +87,21 @@ def _as_channel_index(channels: Sequence[int], *, n_features: int) -> tuple[int,
 
 
 def _require_decoded_table(name: str, value: Tensor) -> None:
-    """Refuse empty, non-real, or non-finite decoded tables.
+    """Raise an error unless decoded features are a finite real matrix.
 
     Parameters
     ----------
     name : str
-        Field name for the error message.
+        Name used in the error message.
     value : Tensor
-        Candidate ``(N, d)`` table.
+        Decoded features ``(N, d)``.
 
     Raises
     ------
     TypeError
         If ``value`` is not a tensor.
     ValueError
-        If rank, dtype, or finiteness is invalid.
+        If the shape or type is wrong, or a value is not finite.
     """
     if not isinstance(value, Tensor):
         raise TypeError(f"{name} must be a Tensor, got {type(value).__name__}")
@@ -115,23 +124,23 @@ def _call_inner(
     edge_index: Tensor,
     edge_weight: Tensor | None,
 ) -> Tensor:
-    """Decode latents with the inner module.
+    """Run the wrapped decoder.
 
     Parameters
     ----------
     decoder : nn.Module
-        Inner decoder ``(z, edge_index, edge_weight=None) -> (N, d)``.
+        The wrapped decoder.
     z : Tensor
-        Latents ``(N, latent_dim)``.
+        Latent coordinates ``(N, latent_dim)``.
     edge_index : Tensor
-        COO edges ``(2, E)``.
+        Edges ``(2, E)``.
     edge_weight : Tensor or None
-        Optional scalar edge weights.
+        Edge weights.
 
     Returns
     -------
     Tensor
-        Decoded table ``(N, d)``.
+        Decoded features ``(N, d)``.
     """
     decoded = decoder(z, edge_index, edge_weight)
     _require_decoded_table("decoded", decoded)
@@ -143,27 +152,27 @@ def project_linear_conservation(
     constraint: Tensor,
     target: Tensor,
 ) -> Tensor:
-    """Min-norm affine correction onto :math:`\\{x:Cx=c_0\\}`.
+    """Return the closest vector that satisfies :math:`C x = c_0`.
 
     Parameters
     ----------
     values : Tensor
-        Unconstrained 1-D field ``(N,)``.
+        Values with shape ``(N,)``.
     constraint : Tensor
-        Constraint matrix ``C`` with shape ``(n_eq, N)``.
+        Matrix ``C`` with shape ``(n_eq, N)`` and independent rows.
     target : Tensor
-        Target ``c_0`` with shape ``(n_eq,)``.
+        Right-hand side ``c_0`` with shape ``(n_eq,)``.
 
     Returns
     -------
     Tensor
-        Projected field ``(N,)`` in the dtype of ``values``.
+        Corrected values with shape ``(N,)``.
 
     Raises
     ------
     ValueError
-        If shapes are incompatible, values are non-finite, or
-        ``constraint`` is row-rank deficient.
+        If shapes do not match, a value is not finite, or the rows of ``C`` are linearly
+        dependent.
     """
     _require_decoded_table("values", values.unsqueeze(-1))
     if constraint.ndim != 2 or int(constraint.shape[1]) != int(values.shape[0]):
@@ -184,14 +193,13 @@ def project_linear_conservation(
         torch.isfinite(target).all().item()
     ):
         raise ValueError("constraint and target must be finite")
-    working = values.detach().to(dtype=torch.float64)
+    working = _linalg.on_solver_device(values).to(dtype=torch.float64)
     matrix = constraint.to(dtype=torch.float64, device=working.device)
     rhs = target.to(dtype=torch.float64, device=working.device)
     residual = matrix @ working - rhs
-    # Min-norm correction C^+ r via the Gram system (C C^T) λ = r,
-    # x ← x − C^T λ. ``lstsq`` on the fat (n_eq < N) factor is
-    # driver-dependent: CPU GELS on Linux can leave a large residual
-    # on later rows while the first equation looks exact.
+    # Solve (C C^T) λ = C x − c_0, then x ← x − C^T λ. ``lstsq`` on the wide
+    # matrix C depends on the driver: on Linux CPUs it can leave a large
+    # residual in later rows while the first equation looks exact.
     gram = matrix @ matrix.T
     try:
         multiplier = torch.linalg.solve(gram, residual)
@@ -203,34 +211,35 @@ def project_linear_conservation(
         )
         raise ValueError(msg) from exc
     delta = matrix.T @ multiplier
-    return (working - delta).to(dtype=values.dtype)
+    # Two steps, so that no step of the backward pass asks a GPU for float64.
+    return (working - delta).to(dtype=values.dtype).to(device=values.device)
 
 
 class _ConstraintHead(nn.Module):
-    """Shared inner-decoder wrapper.
+    """Base class: a wrapped decoder and the features to constrain.
 
     Parameters
     ----------
     decoder : nn.Module
-        Inner decode map.
+        The wrapped decoder.
     channels : sequence of int
-        Feature columns to constrain. Validated on the first forward.
+        Indices of the features to constrain. Checked in the first call.
     """
 
     def __init__(self, decoder: nn.Module, channels: Sequence[int]) -> None:
-        """Store the inner decoder and channel request.
+        """Store the wrapped decoder and the feature indices.
 
         Parameters
         ----------
         decoder : nn.Module
-            Inner decoder.
+            The wrapped decoder.
         channels : sequence of int
-            Named feature columns.
+            Indices of the features to constrain.
 
         Raises
         ------
         TypeError
-            If ``decoder`` is not a module.
+            If ``decoder`` is not an ``nn.Module``.
         ValueError
             If ``channels`` is empty.
         """
@@ -243,19 +252,23 @@ class _ConstraintHead(nn.Module):
             raise ValueError("channels must be a non-empty sequence of ints")
         self.decoder = decoder
         self._requested_channels = tuple(channels)
+        # GraphKoopmanModel reads the widths of the decoder from these attributes.
+        for name in _DECODER_ATTRIBUTES:
+            if hasattr(decoder, name):
+                setattr(self, name, getattr(decoder, name))
 
     def _resolved_channels(self, decoded: Tensor) -> tuple[int, ...]:
-        """Validate channels against a decoded table.
+        """Check the feature indices against decoded features.
 
         Parameters
         ----------
         decoded : Tensor
-            Inner decoder output ``(N, d)``.
+            Output ``(N, d)`` of the wrapped decoder.
 
         Returns
         -------
-        tuple[int, ...]
-            Channel indices.
+        tuple of int
+            The indices.
         """
         return _as_channel_index(
             self._requested_channels,
@@ -264,22 +277,21 @@ class _ConstraintHead(nn.Module):
 
 
 class MassConservingDecoder(_ConstraintHead):
-    """Project named decoded channels onto a constant node-sum.
+    """Decoder that fixes the sum of a feature over all nodes.
 
-    Softmax maps each named column to the simplex scaled by ``mass``.
-    Affine subtracts the min-norm correction so
-    :math:`\\mathbf{1}^{\\top}x=M`. Other columns are copied.
+    ``"affine"`` adds the same amount to every node. ``"softmax"`` also keeps all values
+    positive, but changes them more. Other features are left alone.
 
     Parameters
     ----------
     decoder : nn.Module
-        Inner decoder ``(z, edge_index, edge_weight=None) -> (N, d)``.
+        The wrapped decoder.
     channels : sequence of int
-        Feature columns to conserve.
+        Indices of the features to constrain.
     mass : float
-        Target sum :math:`M` (same units as the named channel).
+        The sum, in the unit of the feature.
     method : {"softmax", "affine"}, optional
-        Simplex or affine projector. Default ``"affine"``.
+        How to correct. Default is ``"affine"``.
     """
 
     def __init__(
@@ -290,18 +302,18 @@ class MassConservingDecoder(_ConstraintHead):
         mass: float,
         method: MassMethod = "affine",
     ) -> None:
-        """Bind an inner decoder and a scalar mass target.
+        """Wrap a decoder.
 
         Parameters
         ----------
         decoder : nn.Module
-            Inner decoder.
+            The wrapped decoder.
         channels : sequence of int
-            Named feature columns.
+            Indices of the features to constrain.
         mass : float
-            Target node-sum.
+            The sum over all nodes.
         method : {"softmax", "affine"}, optional
-            Projection kind.
+            How to correct. Default is ``"affine"``.
 
         Raises
         ------
@@ -321,17 +333,17 @@ class MassConservingDecoder(_ConstraintHead):
         self.method: MassMethod = method
 
     def project(self, decoded: Tensor) -> Tensor:
-        """Apply the mass map to an already-decoded table.
+        """Correct decoded features.
 
         Parameters
         ----------
         decoded : Tensor
-            Unconstrained reconstruction ``(N, d)``.
+            Features ``(N, d)``.
 
         Returns
         -------
         Tensor
-            Projected table, same shape.
+            Corrected features with the same shape.
         """
         _require_decoded_table("decoded", decoded)
         channels = self._resolved_channels(decoded)
@@ -340,14 +352,19 @@ class MassConservingDecoder(_ConstraintHead):
             1,
             int(decoded.shape[0]),
             dtype=torch.float64,
-            device=decoded.device,
         )
-        target = torch.tensor([self.mass], dtype=torch.float64, device=decoded.device)
+        target = torch.tensor([self.mass], dtype=torch.float64)
         for channel in channels:
-            column = out[:, channel]
+            column = decoded[:, channel]
             if self.method == "softmax":
-                weights = torch.softmax(column.to(dtype=torch.float64), dim=0)
-                out[:, channel] = (weights * self.mass).to(dtype=decoded.dtype)
+                weights = torch.softmax(
+                    _linalg.on_solver_device(column).to(dtype=torch.float64), dim=0
+                )
+                out[:, channel] = (
+                    (weights * self.mass)
+                    .to(dtype=decoded.dtype)
+                    .to(device=decoded.device)
+                )
             else:
                 out[:, channel] = project_linear_conservation(column, ones, target)
         return out
@@ -358,39 +375,38 @@ class MassConservingDecoder(_ConstraintHead):
         edge_index: Tensor,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Decode then project named channels.
+        """Decode and correct.
 
         Parameters
         ----------
         z : Tensor
-            Latents ``(N, latent_dim)``.
+            Latent coordinates ``(N, latent_dim)``.
         edge_index : Tensor
-            COO edges.
+            Edges ``(2, E)``.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights.
 
         Returns
         -------
         Tensor
-            Constrained reconstruction ``(N, d)``.
+            Features ``(N, d)`` that satisfy the constraint.
         """
         return self.project(_call_inner(self.decoder, z, edge_index, edge_weight))
 
 
 class PositivityDecoder(_ConstraintHead):
-    """Map named decoded channels through ``softplus`` or ``exp``.
+    """Decoder that keeps chosen features positive.
 
-    Other columns are copied. This does not conserve mass.
+    Applies ``softplus`` or ``exp`` to them. Other features are left alone.
 
     Parameters
     ----------
     decoder : nn.Module
-        Inner decoder.
+        The wrapped decoder.
     channels : sequence of int
-        Feature columns forced non-negative (``softplus``) or strictly
-        positive (``exp``).
+        Indices of the features to constrain.
     method : {"softplus", "exp"}, optional
-        Pointwise map. Default ``"softplus"``.
+        Function to apply. Default is ``"softplus"``.
     """
 
     def __init__(
@@ -400,21 +416,21 @@ class PositivityDecoder(_ConstraintHead):
         channels: Sequence[int],
         method: PositivityMethod = "softplus",
     ) -> None:
-        """Bind an inner decoder and a positivity map.
+        """Wrap a decoder.
 
         Parameters
         ----------
         decoder : nn.Module
-            Inner decoder.
+            The wrapped decoder.
         channels : sequence of int
-            Named feature columns.
+            Indices of the features to constrain.
         method : {"softplus", "exp"}, optional
-            Pointwise map.
+            Function to apply. Default is ``"softplus"``.
 
         Raises
         ------
         ValueError
-            If ``method`` is invalid.
+            If ``method`` is unknown.
         """
         super().__init__(decoder, channels)
         if method not in {"softplus", "exp"}:
@@ -422,23 +438,23 @@ class PositivityDecoder(_ConstraintHead):
         self.method: PositivityMethod = method
 
     def project(self, decoded: Tensor) -> Tensor:
-        """Apply the positivity map to an already-decoded table.
+        """Apply the function to decoded features.
 
         Parameters
         ----------
         decoded : Tensor
-            Unconstrained reconstruction ``(N, d)``.
+            Features ``(N, d)``.
 
         Returns
         -------
         Tensor
-            Projected table, same shape.
+            Features with the same shape.
         """
         _require_decoded_table("decoded", decoded)
         channels = self._resolved_channels(decoded)
         out = decoded.clone()
         for channel in channels:
-            column = out[:, channel]
+            column = decoded[:, channel]
             if self.method == "exp":
                 out[:, channel] = torch.exp(column)
             else:
@@ -451,41 +467,42 @@ class PositivityDecoder(_ConstraintHead):
         edge_index: Tensor,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Decode then apply the positivity map.
+        """Decode and apply the function.
 
         Parameters
         ----------
         z : Tensor
-            Latents ``(N, latent_dim)``.
+            Latent coordinates ``(N, latent_dim)``.
         edge_index : Tensor
-            COO edges.
+            Edges ``(2, E)``.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights.
 
         Returns
         -------
         Tensor
-            Constrained reconstruction ``(N, d)``.
+            Features ``(N, d)``, positive where requested.
         """
         return self.project(_call_inner(self.decoder, z, edge_index, edge_weight))
 
 
 class LinearConservingDecoder(_ConstraintHead):
-    """Min-norm affine projector onto :math:`\\{x:Cx=c_0\\}` per named channel.
+    """Decoder whose output satisfies :math:`C x = c_0`.
 
-    ``constraint`` has shape ``(n_eq, N)`` and is fixed at construction.
-    Changing node count without rebuilding the head raises.
+    ``x`` is one feature at all nodes, and the correction is the smallest that satisfies
+    the equations. ``C`` has one column per node, so the decoder works only on graphs of
+    that size.
 
     Parameters
     ----------
     decoder : nn.Module
-        Inner decoder.
+        The wrapped decoder.
     channels : sequence of int
-        Feature columns that each receive the same ``C``.
+        Indices of the features to constrain, all with the same ``C`` and ``c_0``.
     constraint : Tensor
-        ``C`` with shape ``(n_eq, n_nodes)``.
+        Matrix ``C`` with shape ``(n_eq, n_nodes)`` and independent rows.
     target : Tensor
-        ``c_0`` with shape ``(n_eq,)``.
+        Right-hand side ``c_0`` with shape ``(n_eq,)``.
     """
 
     def __init__(
@@ -496,23 +513,26 @@ class LinearConservingDecoder(_ConstraintHead):
         constraint: Tensor,
         target: Tensor,
     ) -> None:
-        """Bind an inner decoder and a linear conservation law.
+        """Wrap a decoder.
 
         Parameters
         ----------
         decoder : nn.Module
-            Inner decoder.
+            The wrapped decoder.
         channels : sequence of int
-            Named feature columns.
+            Indices of the features to constrain.
         constraint : Tensor
-            ``C`` with shape ``(n_eq, n_nodes)``.
+            Matrix ``C`` with shape ``(n_eq, n_nodes)``.
         target : Tensor
-            ``c_0`` with shape ``(n_eq,)``.
+            Right-hand side ``c_0`` with shape ``(n_eq,)``.
 
         Raises
         ------
+        TypeError
+            If ``constraint`` or ``target`` is not a tensor.
         ValueError
-            If ``constraint`` / ``target`` shapes are invalid.
+            If the shapes of ``constraint`` and ``target`` are invalid, or if they
+            contain values that are not finite.
         """
         super().__init__(decoder, channels)
         if not isinstance(constraint, Tensor) or not isinstance(target, Tensor):
@@ -535,23 +555,47 @@ class LinearConservingDecoder(_ConstraintHead):
         self.register_buffer("constraint", constraint.detach().to(dtype=torch.float64))
         self.register_buffer("target", target.detach().to(dtype=torch.float64))
 
+    def _apply(self, fn: Callable[..., Tensor], recurse: bool = True) -> nn.Module:
+        """Convert the wrapped decoder, and keep the constraint in double precision.
+
+        Apple GPUs have no double precision, and a constraint rounded to single
+        precision would no longer be the one that was asked for.
+
+        Parameters
+        ----------
+        fn : callable
+            Conversion that PyTorch applies to every tensor.
+        recurse : bool, optional
+            Whether to convert the wrapped decoder too. Default is ``True``.
+
+        Returns
+        -------
+        nn.Module
+            This module.
+        """
+        exact = {name: self._buffers.pop(name) for name in ("constraint", "target")}
+        try:
+            return super()._apply(fn, recurse)
+        finally:
+            self._buffers.update(exact)
+
     def project(self, decoded: Tensor) -> Tensor:
-        """Apply :math:`Cx=c_0` to named columns.
+        """Correct decoded features.
 
         Parameters
         ----------
         decoded : Tensor
-            Unconstrained reconstruction ``(N, d)``.
+            Features ``(N, d)``.
 
         Returns
         -------
         Tensor
-            Projected table, same shape.
+            Corrected features with the same shape.
 
         Raises
         ------
         ValueError
-            If the node count does not match ``constraint``.
+            If the number of nodes does not match ``C``.
         """
         _require_decoded_table("decoded", decoded)
         if int(decoded.shape[0]) != self.num_nodes:
@@ -564,7 +608,7 @@ class LinearConservingDecoder(_ConstraintHead):
         out = decoded.clone()
         for channel in channels:
             out[:, channel] = project_linear_conservation(
-                out[:, channel],
+                decoded[:, channel],
                 self.constraint,
                 self.target,
             )
@@ -576,20 +620,20 @@ class LinearConservingDecoder(_ConstraintHead):
         edge_index: Tensor,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Decode then apply the linear conservation law.
+        """Decode and correct.
 
         Parameters
         ----------
         z : Tensor
-            Latents ``(N, latent_dim)``.
+            Latent coordinates ``(N, latent_dim)``.
         edge_index : Tensor
-            COO edges.
+            Edges ``(2, E)``.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights.
 
         Returns
         -------
         Tensor
-            Constrained reconstruction ``(N, d)``.
+            Features ``(N, d)`` that satisfy the constraint.
         """
         return self.project(_call_inner(self.decoder, z, edge_index, edge_weight))

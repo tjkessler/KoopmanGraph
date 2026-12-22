@@ -1,8 +1,4 @@
-"""False-data-injection / sensor-corruption helpers.
-
-Data-integrity threat model on node features. Distinct from checkpoint
-adversarial weights documented in ``SECURITY.md``.
-"""
+"""Noise on the measurements, to test how a model reacts to faulty sensors."""
 
 from __future__ import annotations
 
@@ -16,21 +12,21 @@ def corrupt_node_features(
     magnitude: float,
     generator: torch.Generator | None = None,
 ) -> Data:
-    """Add bounded uniform noise to ``data.x``.
+    """Add uniform random noise to the node features of a snapshot.
 
     Parameters
     ----------
     data : Data
-        Homogeneous snapshot.
+        The snapshot. It is not changed.
     magnitude : float
-        Half-width of the uniform perturbation.
+        Largest change of a value.
     generator : torch.Generator or None, optional
-        Optional RNG.
+        Random generator. ``None`` uses the global one.
 
     Returns
     -------
     Data
-        Cloned snapshot with perturbed ``x``.
+        A copy with noisy ``x``.
 
     Raises
     ------

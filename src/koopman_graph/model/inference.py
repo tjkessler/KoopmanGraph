@@ -1,13 +1,11 @@
-"""Inference helpers for GraphKoopmanModel (spectrum / predict / evaluate).
-
-Shallow peer of :mod:`koopman_graph.model.estimator`. Prefer calling these through
-the model façade; peer imports are for power-user / package-internal use.
-"""
+"""Forecasting, evaluation, and spectrum of a trained model."""
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING
+from contextlib import AbstractContextManager, nullcontext
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import Tensor, nn
@@ -40,11 +38,13 @@ from koopman_graph.operators import (
     HypergraphKoopmanOperator,
 )
 from koopman_graph.operators.contract import KoopmanOperatorContract
+from koopman_graph.operators.stochastic import suspend_process_noise
 from koopman_graph.spectrum_types import (
     KoopmanSpectrum,
     compute_generator_spectrum,
     compute_spectrum,
     discrete_spectrum_at_delta_t,
+    discretize_generator_spectrum,
 )
 
 from .timing import resolve_time_increments, validate_uniform_discrete_increments
@@ -52,6 +52,41 @@ from .validation import validate_controls
 
 if TYPE_CHECKING:
     from koopman_graph.identification import SubspaceInvarianceReport
+
+
+class UnidentifiedSpectrumWarning(UserWarning):
+    """Training did not determine the eigenvalues of ``K``.
+
+    :meth:`~koopman_graph.model.GraphKoopmanModel.spectrum` warns when the last ``fit``
+    had no forward, backward, rollout, or Lie term. One-step predictions stay the same
+    when the latent coordinates are changed by any invertible matrix and ``K`` is
+    changed to match, so the reported eigenvalues say nothing about the data. Refit with
+    the default loss.
+    """
+
+
+def warn_if_spectrum_unidentified(model: object, *, stacklevel: int = 3) -> None:
+    """Warn when the last ``fit`` left the eigenvalues undetermined.
+
+    Parameters
+    ----------
+    model : object
+        The model. Untrained and loaded models do not warn.
+    stacklevel : int, optional
+        Stack level for the warning. Default is ``3``.
+    """
+    if getattr(model, "operator_identified", None) is not False:
+        return
+    warnings.warn(
+        "The last fit() trained on one-step prediction without a forward, "
+        "backward, rollout, or Lie term, so the eigenvalues of K are not "
+        "determined by the data. Refit with the default objective "
+        "(loss_weights=None) or add a forward or rollout weight before "
+        "interpreting the spectrum.",
+        UnidentifiedSpectrumWarning,
+        stacklevel=stacklevel,
+    )
+
 
 EncodeRolloutOriginFn = Callable[
     ...,
@@ -79,48 +114,48 @@ def compute_model_spectrum(
     edge_weights: Sequence[Tensor | None] | None = None,
     num_nodes_dict: Mapping[str, int] | None = None,
 ) -> KoopmanSpectrum:
-    """Analyze the active Koopman operator spectrum for a model configuration.
+    """Compute the spectrum of the model's operator.
 
     Parameters
     ----------
-    koopman
-        Active operator contract module.
+    koopman : KoopmanOperatorContract
+        The operator.
     uses_graph_koopman : bool
-        Whether ``koopman`` is a networked :class:`GraphKoopmanOperator`.
+        Whether it is a :class:`~koopman_graph.operators.GraphKoopmanOperator`.
     is_continuous : bool
-        Whether the model uses continuous-time dynamics.
+        Whether the model is continuous in time.
     time_step : float
-        Discrete model time step (used for discrete spectrum scaling).
+        Time per step, for the rates of discrete models.
     delta_t : float or None, optional
-        Continuous integration horizon for generator → discrete spectrum.
+        For continuous models, the interval of the step map to analyze. ``None``
+        analyzes the generator.
     edge_index, num_nodes, edge_weight
-        Topology arguments required for networked graph operators.
+        Graph, required for graph operators.
     uses_hypergraph_koopman : bool, optional
-        Whether ``koopman`` is a :class:`HypergraphKoopmanOperator`.
+        Whether it is a :class:`~koopman_graph.operators.HypergraphKoopmanOperator`.
     uses_continuous_graph_koopman : bool, optional
-        Whether ``koopman`` is a :class:`ContinuousGraphKoopmanOperator`.
+        Whether it is a
+        :class:`~koopman_graph.operators.ContinuousGraphKoopmanOperator`.
     uses_hetero_koopman : bool, optional
-        Whether ``koopman`` is a :class:`HeteroGraphKoopmanOperator` or a
-        :class:`ContinuousHeteroGraphKoopmanOperator`.
+        Whether it is a discrete or continuous operator with several edge types.
     uses_continuous_hetero_koopman : bool, optional
-        Whether ``koopman`` is specifically a
-        :class:`ContinuousHeteroGraphKoopmanOperator` (checked before the
-        generic ``uses_hetero_koopman`` branch).
+        Whether it is the continuous one of these.
     hyperedge_index, hyperedge_weight
-        Topology arguments required for hypergraph operators.
+        Hyperedges, required for hypergraph operators.
     edge_indices, edge_weights, num_nodes_dict
-        Topology arguments required for hetero / multiplex operators.
+        Edges per relation and nodes per type, required for operators with several edge
+        types.
 
     Returns
     -------
     KoopmanSpectrum
-        Magnitude-sorted eigenvalues, eigenvectors, and time scales.
+        Eigenvalues, eigenvectors, and rates, slowest-decaying mode first.
 
     Raises
     ------
     ValueError
-        If networked-operator topology is missing or continuous
-        ``auxiliary_spectral`` spectrum is requested.
+        If the operator needs a graph and none was given, or its parameterization is
+        ``"auxiliary_spectral"``.
     """
     if uses_continuous_hetero_koopman:
         if edge_indices is None or num_nodes is None:
@@ -133,12 +168,15 @@ def compute_model_spectrum(
             )
             raise ValueError(msg)
         assert isinstance(koopman, ContinuousHeteroGraphKoopmanOperator)
-        return koopman.spectrum(
+        generator = koopman.spectrum(
             edge_indices,
             num_nodes,
             edge_weights=edge_weights,
             num_nodes_dict=num_nodes_dict,
         )
+        if delta_t is None:
+            return generator
+        return discretize_generator_spectrum(generator, delta_t)
     if uses_hetero_koopman:
         if edge_indices is None or num_nodes is None:
             msg = (
@@ -166,11 +204,14 @@ def compute_model_spectrum(
             )
             raise ValueError(msg)
         assert isinstance(koopman, ContinuousGraphKoopmanOperator)
-        return koopman.spectrum(
+        generator = koopman.spectrum(
             edge_index,
             num_nodes,
             edge_weight=edge_weight,
         )
+        if delta_t is None:
+            return generator
+        return discretize_generator_spectrum(generator, delta_t)
     if uses_hypergraph_koopman:
         if hyperedge_index is None or num_nodes is None:
             msg = (
@@ -225,29 +266,27 @@ def resolve_future_presence_at(
     steps: int,
     num_nodes: int,
 ) -> Callable[[int], Tensor | None] | None:
-    """Build a ``presence_at(step)`` callable from a forecast presence schedule.
+    """Return a function that gives the present nodes at each forecast step.
 
     Parameters
     ----------
     future_presence : Tensor, sequence of Tensor, or None
-        Per-step presence for rollout decode steps ``0 .. steps - 1``. A tensor
-        must have shape ``(steps, num_nodes)``; a sequence must have length
-        ``steps`` with each entry shape ``(num_nodes,)``. ``None`` disables the
-        inactive-entity hold policy.
+        Present nodes, as a tensor ``(steps, num_nodes)`` or one mask ``(num_nodes,)``
+        per step. ``None`` means that all nodes are present.
     steps : int
-        Expected rollout length.
+        Number of forecast steps.
     num_nodes : int
-        Fixed union size ``N_max``.
+        Number of nodes, present or not.
 
     Returns
     -------
     callable or None
-        ``presence_at`` schedule, or ``None`` when no schedule is provided.
+        Function from the step to a mask, or ``None``.
 
     Raises
     ------
     ValueError
-        If shapes or lengths are inconsistent.
+        If shapes or lengths do not match.
     """
     if future_presence is None:
         return None
@@ -283,17 +322,17 @@ def resolve_future_presence_at(
         masks.append(mask.bool())
 
     def _presence_at_seq(step: int) -> Tensor:
-        """Return the presence mask for rollout step ``step``.
+        """Return the present nodes at one step.
 
         Parameters
         ----------
         step : int
-            Zero-based rollout step index.
+            Step, counted from zero.
 
         Returns
         -------
         Tensor
-            Boolean mask of shape ``(num_nodes,)``.
+            Boolean mask with shape ``(num_nodes,)``.
         """
         return masks[step]
 
@@ -322,54 +361,49 @@ def latent_decode_rollout(
     topology_model: nn.Module | None = None,
     parameters: Sequence[Tensor] | None = None,
 ) -> list[tuple[Tensor, Tensor, Tensor | None]]:
-    """Autoregressively advance latent state and decode for multiple steps.
+    """Encode once, then repeat the linear step and decode after each one.
 
     Parameters
     ----------
-    koopman, decoder
-        Active propagator and reconstruction modules.
-    encode_rollout_origin
-        Callable matching :meth:`GraphKoopmanModel.encode_rollout_origin`.
+    koopman, decoder : nn.Module
+        Operator and decoder of the model.
+    encode_rollout_origin : callable
+        Same signature as
+        :meth:`~koopman_graph.model.GraphKoopmanModel.encode_rollout_origin`.
     x_or_data : Tensor or Data
-        Initial graph features or snapshot.
+        Snapshot or node features at the start.
     steps : int
-        Number of rollout steps (must be >= 1).
+        Number of steps, at least 1.
     control_dim : int
-        Model control dimension (for control validation).
+        Number of control inputs of the model.
     default_delta_t : float
-        Soft-default integration interval when ``step_deltas`` is omitted.
+        Interval of each step when ``step_deltas`` is omitted.
     edge_index, edge_weight, controls, future_topologies, step_deltas, history
-        Same semantics as :meth:`GraphKoopmanModel.predict` / ``_rollout``.
+        As in :meth:`~koopman_graph.model.GraphKoopmanModel.predict` and ``predict_at``.
     future_presence : Tensor, sequence of Tensor, or None, optional
-        Per-step entity presence for the inactive-node **hold** policy. See
-        :func:`resolve_future_presence_at`. When omitted, all entities are
-        treated as present (0.10 behavior). Operator matvecs still use
-        ``N_max`` capacity.
+        Which nodes are present at each step; see :func:`resolve_future_presence_at`.
+        Absent nodes keep their last state.
     hyperedge_index, hyperedge_weight
-        Static hyperedge incidence for hypergraph operators. When omitted and
-        ``x_or_data`` is a ``Data`` snapshot, incidence is read from the
-        snapshot fields.
+        Hyperedges for hypergraph operators. Read from ``x_or_data`` when omitted.
     topology_policy : {"auto", "recursive", "hold_last"}, optional
-        Rollout topology policy. ``auto`` uses predicted
-        :math:`\\hat A_{t+1}` when ``topology_model`` has a recursive
-        graph-state head; otherwise hold-last. Oracle
-        ``future_topologies`` still wins.
+        Source of future edges when ``future_topologies`` is not given. ``"auto"``
+        (default) uses predicted edges if ``topology_model`` was built for it, and
+        otherwise keeps the last known ones.
     topology_model : nn.Module or None, optional
-        Model exposing ``predicted_topology`` / ``graph_dynamics``.
-        ``None`` keeps hold-last.
+        Model that predicts edges. ``None`` keeps the last known ones.
     parameters : sequence of Tensor or None, optional
-        Per-step regime coordinates for parametric interpolants.
+        One operating condition per step, for ``koopman="parametric"``.
 
     Returns
     -------
-    list of tuple[Tensor, Tensor, Tensor | None]
-        For each step, decoded prediction, ``edge_index``, and optional
-        ``edge_weight`` used for decoding.
+    list of tuple
+        For each step: decoded features, ``edge_index``, and ``edge_weight`` or
+        ``None``.
 
     Raises
     ------
     ValueError
-        If ``steps < 1`` or controls / step deltas are invalid.
+        If ``steps < 1``, or if controls or intervals do not match.
     """
     if steps < 1:
         msg = f"steps must be >= 1, got {steps}"
@@ -453,6 +487,26 @@ def latent_decode_rollout(
     )
 
 
+def rollout_noise_context(
+    model: nn.Module, *, sample: bool
+) -> AbstractContextManager[None]:
+    """Return the context that switches process noise on or off in a forecast.
+
+    Parameters
+    ----------
+    model : nn.Module
+        The model.
+    sample : bool
+        ``True`` draws one random path. ``False`` follows the mean of the latent state.
+
+    Returns
+    -------
+    context manager
+        Context in which to run the forecast.
+    """
+    return nullcontext() if sample else suspend_process_noise(model.koopman)
+
+
 def predict_snapshots(
     model: nn.Module,
     rollout_fn: Callable[..., list[tuple[Tensor, Tensor, Tensor | None]]],
@@ -467,47 +521,49 @@ def predict_snapshots(
     history: Sequence[Data] | None = None,
     topology_policy: str = "auto",
     parameters: Sequence[Tensor] | None = None,
+    sample: bool = False,
 ) -> list[Data]:
-    """Run an eval-mode discrete-step rollout and pack ``Data`` snapshots.
+    """Forecast in evaluation mode and return the snapshots.
 
     Parameters
     ----------
-
-    model
-        Module whose ``training`` flag is toggled around the rollout.
-    rollout_fn
-        Callable matching :meth:`GraphKoopmanModel._rollout`.
-    initial_graph, steps, edge_index, edge_weight, controls, future_topologies,
-    future_presence, history
-        Forwarded to ``rollout_fn``.
-    initial_graph : Tensor | Data
-        See the function signature / summary for ``initial_graph``.
+    model : nn.Module
+        The model. Its training mode is restored afterwards.
+    rollout_fn : callable
+        The model's ``_rollout`` method.
+    initial_graph : Tensor or Data
+        Snapshot or node features ``(num_nodes, channels)`` at the start.
     steps : int
-        See the function signature / summary for ``steps``.
-    edge_index : Tensor | None
-        See the function signature / summary for ``edge_index``.
-    edge_weight : Tensor | None
-        See the function signature / summary for ``edge_weight``.
-    controls : Sequence[Tensor] | None
-        See the function signature / summary for ``controls``.
-    future_topologies : Sequence[Data] | None
-        See the function signature / summary for ``future_topologies``.
-    future_presence : Tensor | Sequence[Tensor] | None
-        Optional per-step presence schedule for the inactive-node hold policy.
+        Number of steps, at least 1.
+    edge_index : Tensor or None
+        Edges ``(2, E)``, for tensor input.
+    edge_weight : Tensor or None
+        Edge weights ``(E,)``.
+    controls : sequence of Tensor or None
+        One control input per step, for controlled models.
+    future_topologies : sequence of Data or None
+        Known future edges, one graph per step. The last one is held.
+    future_presence : Tensor, sequence of Tensor, or None
+        Which nodes are present at each step.
+    history : sequence of Data or None, optional
+        Earlier snapshots, oldest first, for models with delays.
     topology_policy : {"auto", "recursive", "hold_last"}, optional
-        Forwarded to ``rollout_fn``.
+        Source of future edges.
     parameters : sequence of Tensor or None, optional
-        Per-step regime coordinates forwarded to ``rollout_fn``.
+        One operating condition per step, for ``koopman="parametric"``.
+    sample : bool, optional
+        ``True`` draws one random path from a stochastic operator. ``False`` (default)
+        follows the mean.
 
     Returns
     -------
-
     list of Data
-        Packed forecast snapshots."""
+        The forecasts, one per step.
+    """
     was_training = model.training
     model.eval()
     try:
-        with torch.no_grad():
+        with torch.no_grad(), rollout_noise_context(model, sample=sample):
             rollout = rollout_fn(
                 initial_graph,
                 steps,
@@ -541,44 +597,50 @@ def predict_at_snapshots(
     future_presence: Tensor | Sequence[Tensor] | None = None,
     topology_policy: str = "auto",
 ) -> list[Data]:
-    """Forecast snapshots at arbitrary query times / step deltas.
+    """Forecast at chosen times.
 
     Parameters
     ----------
-
-    model
-        Module whose ``training`` flag is toggled around the rollout.
-    rollout_fn
-        Callable matching :meth:`GraphKoopmanModel._rollout`.
-    initial_graph
-        Initial graph snapshot at ``t = 0``.
+    model : nn.Module
+        The model. Its training mode is restored afterwards.
+    rollout_fn : callable
+        The model's ``_rollout`` method.
+    initial_graph : Tensor or Data
+        Snapshot at time 0.
     is_continuous : bool
-        Whether continuous irregular increments are allowed.
+        Whether the model accepts arbitrary intervals.
     time_step : float
-        Discrete model time step for uniformity checks.
-    query_times, step_deltas, edge_index, edge_weight, controls,
-    future_topologies, future_presence
-        Same semantics as :meth:`GraphKoopmanModel.predict_at`.
-    query_times : Sequence[float] | Sequence[Tensor] | None
-        See the function signature / summary for ``query_times``.
-    step_deltas : Sequence[float] | Sequence[Tensor] | None
-        See the function signature / summary for ``step_deltas``.
-    edge_index : Tensor | None
-        See the function signature / summary for ``edge_index``.
-    edge_weight : Tensor | None
-        See the function signature / summary for ``edge_weight``.
-    controls : Sequence[Tensor] | None
-        See the function signature / summary for ``controls``.
-    future_presence : Tensor | Sequence[Tensor] | None
-        Optional per-step presence schedule for the inactive-node hold policy.
+        The only interval that a discrete model accepts.
+    query_times : sequence of float or Tensor or None
+        Positive, increasing times after the start. Give either these or
+        ``step_deltas``.
+    step_deltas : sequence of float or Tensor or None
+        Positive intervals between forecasts.
+    edge_index : Tensor or None
+        Edges ``(2, E)``, for tensor input.
+    edge_weight : Tensor or None
+        Edge weights ``(E,)``.
+    controls : sequence of Tensor or None
+        One control input per interval, for controlled models.
+    future_topologies : sequence of Data or None
+        Known future edges, one graph per interval. The last one is held.
+    future_presence : Tensor, sequence of Tensor, or None
+        Which nodes are present at each step.
     topology_policy : {"auto", "recursive", "hold_last"}, optional
-        Forwarded to ``rollout_fn``.
+        Source of future edges.
 
     Returns
     -------
-
     list of Data
-        Predicted snapshots, one per query interval."""
+        The forecasts, one per requested time.
+
+    Raises
+    ------
+    ValueError
+        If both or neither of ``query_times`` and ``step_deltas`` are given, times are
+        not positive and increasing, or a discrete model gets an interval other than
+        ``time_step``.
+    """
     increments = resolve_time_increments(
         query_times=query_times,
         step_deltas=step_deltas,
@@ -592,7 +654,7 @@ def predict_at_snapshots(
     was_training = model.training
     model.eval()
     try:
-        with torch.no_grad():
+        with torch.no_grad(), rollout_noise_context(model, sample=False):
             rollout = rollout_fn(
                 initial_graph,
                 len(increments),
@@ -618,31 +680,39 @@ def evaluate_sequence(
     include_resdmd: bool = False,
     include_invariance: bool = False,
     topology_policy: str = "auto",
+    **options: Any,
 ) -> EvaluationResult:
-    """Evaluate multi-horizon forecast accuracy on a snapshot sequence.
+    """Score forecasts from many starting points against the data.
 
     Parameters
     ----------
-    model
-        Forecast model accepted by :func:`~koopman_graph.metrics.evaluate_forecast`.
+    model : object
+        Model accepted by :func:`~koopman_graph.metrics.evaluate_forecast`.
     sequence : GraphSnapshotSequence, HeteroGraphSnapshotSequence, or sequence
-        Homogeneous or hetero evaluation snapshots. Container normalization is
-        handled inside :func:`~koopman_graph.metrics.evaluate_forecast`.
+        Held-out snapshots.
     horizons : sequence of int, optional
-        Forecast horizons to report. Default is ``(3, 6, 12)``.
+        Numbers of steps ahead to score. Default is ``(3, 6, 12)``.
     start_indices : sequence of int or None, optional
-        Forecast-origin indices. When ``None``, uses every valid origin.
+        Positions of the starting snapshots. ``None`` uses all possible ones.
     include_resdmd : bool, optional
-        Forwarded to :func:`~koopman_graph.metrics.evaluate_forecast`.
+        Also report ResDMD residuals. Default is ``False``.
     include_invariance : bool, optional
-        Forwarded to :func:`~koopman_graph.metrics.evaluate_forecast`.
+        Also report how closed the latent coordinates are. Default is ``False``.
     topology_policy : {"auto", "recursive", "hold_last"}, optional
-        Forwarded to :func:`~koopman_graph.metrics.evaluate_forecast`.
+        Source of future edges.
+    **options
+        More arguments of :func:`~koopman_graph.metrics.evaluate_forecast`.
 
     Returns
     -------
     EvaluationResult
         Per-horizon and aggregate MAE, RMSE, and MAPE.
+
+    Raises
+    ------
+    ValueError
+        If the sequence has no room for the longest horizon, or an option is not
+        available for the data or the model.
     """
     return evaluate_forecast(
         model,  # type: ignore[arg-type]
@@ -652,6 +722,7 @@ def evaluate_sequence(
         include_resdmd=include_resdmd,
         include_invariance=include_invariance,
         topology_policy=topology_policy,
+        **options,
     )
 
 
@@ -661,33 +732,32 @@ def sequence_subspace_invariance(
     *,
     held_out: bool = True,
 ) -> SubspaceInvarianceReport:
-    """Encode snapshots and report finite-sample subspace leakage.
+    """Encode snapshots and measure how closed the coordinates are under the dynamics.
 
-    Lazy-imports :mod:`koopman_graph.identification` so
-    ``import koopman_graph.model`` does not load that package.
+    See :func:`~koopman_graph.identification.subspace_invariance_report`.
 
     Parameters
     ----------
-    model
-        Homogeneous discrete per-node :class:`~koopman_graph.model.GraphKoopmanModel`.
+    model : GraphKoopmanModel
+        Discrete model with ``koopman="pernode"`` and ``"dense"`` parameterization,
+        without control inputs or delays.
     sequence : GraphSnapshotSequence or sequence of Data
-        Snapshots to encode. Hetero sequences raise.
+        Snapshots to encode, not heterogeneous.
     held_out : bool, optional
-        Use the last half of the time axis for both the projector and the
-        expectation. Default is ``True``.
+        Use only the last half of the sequence. Default is ``True``.
 
     Returns
     -------
     SubspaceInvarianceReport
-        Leakage :math:`\\eta`, sample count, rank, and ``held_out``.
+        The measure :math:`\\eta`, the error of the operator, the number of samples, and
+        the rank.
 
     Raises
     ------
     ValueError
-        If the sequence is hetero or the operator is not a dense discrete
-        per-node map.
+        If the sequence is heterogeneous or too short, or the model is of another kind.
     TypeError
-        If ``held_out`` is not a ``bool``.
+        If ``held_out`` is not a bool.
     """
     if isinstance(sequence, HeteroGraphSnapshotSequence):
         msg = "subspace invariance does not support HeteroGraphSnapshotSequence"

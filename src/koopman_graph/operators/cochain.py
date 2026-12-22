@@ -1,25 +1,10 @@
-"""Degree-specific cochain Koopman maps for k<=1.
+"""Operators for latent states on nodes and on edges (cochains).
 
-:class:`CochainState` holds node (0-cochain) and edge (1-cochain) latents.
-:class:`CochainKoopmanOperator` advances each degree with a feature-axis
-map :math:`K_k` and optional incidence cross-degree terms. Incidence is
-the static signed :math:`B_1` from
-:func:`~koopman_graph.observables.boundary_incidence_b1`.
-
-This is **not** :class:`~koopman_graph.operators.HodgeKoopmanOperator`
-(node Laplacian neighbor term; ``koopman="hodge"``), **not** a factory
-kind, and **not** TopologicX / sheaf parity (``TopoX2024``,
-``Lim2020Hodge``). Face latents may be stored; :math:`k=2` is not
-evolved.
-
-Feature-axis intertwining :math:`d_0(z_0 K_0^{\\top})\\approx
-(d_0 z_0)K_1^{\\top}` with :math:`d_0=B_1^{\\top}` reduces to
-:math:`K_0\\approx K_1` on the image of :math:`d_0`. That residual is
-exposed as a loss. Boundary nilpotency :math:`B_1 B_2\\approx 0` is
-checked on caller-supplied incidences (``Lim2020Hodge``).
-
-This module must not import :mod:`koopman_graph.model`,
-:mod:`koopman_graph.data`, or :mod:`koopman_graph.nn`.
+:class:`~koopman_graph.operators.CochainState` holds the states and
+:class:`~koopman_graph.operators.CochainKoopmanOperator` advances them.
+:func:`~koopman_graph.operators.boundary_nilpotency` checks a pair of incidence
+matrices. Use these when flows on edges matter, not only values on nodes. Background:
+Lim (2020; ``Lim2020Hodge``).
 """
 
 from __future__ import annotations
@@ -44,21 +29,21 @@ __all__ = [
 
 
 def _require_feature_matrix(name: str, value: Tensor) -> None:
-    """Refuse empty, non-real, or non-finite feature tables.
+    """Check that a table of states is real, finite, and two-dimensional.
 
     Parameters
     ----------
     name : str
-        Field name for the error message.
+        Name of the argument in the error message.
     value : Tensor
-        Candidate ``(n_cells, d)`` table.
+        Table with shape ``(num_cells, d)``.
 
     Raises
     ------
     TypeError
         If ``value`` is not a tensor.
     ValueError
-        If rank, dtype, or finiteness is invalid.
+        If the shape, type, or a value is wrong.
     """
     if not isinstance(value, Tensor):
         msg = f"{name} must be a Tensor, got {type(value).__name__}"
@@ -79,18 +64,18 @@ def _require_feature_matrix(name: str, value: Tensor) -> None:
 
 @dataclass(frozen=True)
 class CochainState:
-    """Typed :math:`k`-cochain latents for :math:`k\\in\\{0,1\\}`.
+    """Latent states on the nodes and edges of a graph.
+
+    In topology these are cochains of degree 0 and 1.
 
     Attributes
     ----------
     node : Tensor
-        0-cochain latents with shape ``(N, d)``.
+        Node states with shape ``(N, d)``.
     edge : Tensor
-        1-cochain latents with shape ``(E, d)``. Same trailing width as
-        ``node``.
+        Edge states with shape ``(E, d)``.
     face : Tensor or None
-        Optional 2-cochain table ``(F, d2)``. Stored only; the operator
-        does not advance :math:`k=2`.
+        Face states with shape ``(F, d2)``. The operator passes them on unchanged.
     """
 
     node: Tensor
@@ -98,14 +83,14 @@ class CochainState:
     face: Tensor | None = None
 
     def __post_init__(self) -> None:
-        """Validate node / edge tables and an optional face table.
+        """Check the shapes and types of all states.
 
         Raises
         ------
         TypeError
             If a field is not a tensor.
         ValueError
-            If shapes, dtypes, or finiteness are invalid.
+            If a shape, type, or value is wrong.
         """
         _require_feature_matrix("node", self.node)
         _require_feature_matrix("edge", self.edge)
@@ -121,17 +106,16 @@ class CochainState:
 
 @dataclass(frozen=True)
 class BoundaryNilpotencyReport:
-    """Boundary product :math:`B_1 B_2` and a documented tolerance flag.
+    """Result of checking that two incidence matrices satisfy ``B_1 B_2 = 0``.
 
     Attributes
     ----------
     product : Tensor
-        :math:`B_1 B_2` with shape ``(N, F)``. Dimensionless.
+        Product ``B_1 B_2`` with shape ``(N, F)``.
     max_abs : float
-        :math:`\\|B_1 B_2\\|_{\\infty}` over entries.
+        Largest absolute entry of the product.
     atol : float
-        Absolute tolerance used for ``nilpotent``. Default matches the
-        float32 teaching triangle (``1e-6``).
+        Tolerance used for ``nilpotent``.
     nilpotent : bool
         ``True`` when ``max_abs <= atol``.
     """
@@ -142,12 +126,12 @@ class BoundaryNilpotencyReport:
     nilpotent: bool
 
     def __post_init__(self) -> None:
-        """Validate the product table and tolerance.
+        """Check the product and the tolerance.
 
         Raises
         ------
         ValueError
-            If the product is empty or the scalars are invalid.
+            If the product is not a matrix or a number is invalid.
         """
         if self.product.ndim != 2:
             msg = f"product must have shape (N, F), got {tuple(self.product.shape)}"
@@ -168,28 +152,25 @@ def boundary_nilpotency(
     *,
     atol: float = DEFAULT_NILPOTENCY_ATOL,
 ) -> BoundaryNilpotencyReport:
-    """Score :math:`B_1 B_2 \\approx 0` on caller-supplied incidences.
+    """Check that two incidence matrices satisfy ``B_1 B_2 = 0``.
 
-    :math:`B_1` has shape ``(N, E)`` and :math:`B_2` has shape
-    ``(E, F)``. The product is the chain-complex form of
-    :math:`\\partial\\partial=0` (``Lim2020Hodge``). This helper does
-    not build :math:`B_2`; use
-    :func:`~koopman_graph.nn.cell_complex.boundary_incidence_b2` in
-    tests or callers.
+    The boundary of a boundary is empty, so the product is zero when nodes, edges, and
+    faces are oriented consistently (``Lim2020Hodge``).
+    :func:`~koopman_graph.nn.boundary_incidence_b2` builds ``B_2``.
 
     Parameters
     ----------
     b1 : Tensor
-        Signed node–edge incidence ``(N, E)``.
+        Signed node-edge incidence ``B_1`` with shape ``(N, E)``.
     b2 : Tensor
-        Signed edge–face incidence ``(E, F)``.
+        Signed edge-face incidence ``B_2`` with shape ``(E, F)``.
     atol : float, optional
-        Absolute entrywise tolerance. Default is ``1e-6``.
+        Tolerance for each entry. Default is ``1e-6``.
 
     Returns
     -------
     BoundaryNilpotencyReport
-        Product, max absolute entry, and flag.
+        The product, its largest entry, and whether it is within tolerance.
 
     Raises
     ------
@@ -226,12 +207,10 @@ def boundary_nilpotency(
 
 
 class CochainKoopmanOperator(nn.Module):
-    """Advance 0- and 1-cochain latents on a static signed incidence.
+    """Advance node states and edge states of a fixed graph by one step.
 
-    Row-vector convention matches discrete operators
-    (:math:`z\\mapsto z K^{\\top}`). Default maps are
-    :math:`\\tfrac12 I`. Optional cross-degree terms use the bound
-    :math:`B_1`:
+    Each kind of state has its own matrix. Optional cross terms couple them through the
+    signed node-edge incidence :math:`B_1`:
 
     .. math::
 
@@ -242,19 +221,21 @@ class CochainKoopmanOperator(nn.Module):
     Parameters
     ----------
     latent_dim : int
-        Shared feature width :math:`d` for node and edge latents.
+        Width of the node and edge states.
     edge_index : Tensor
-        Oriented 1-cells ``(2, E)``. One column per undirected edge.
+        Edges with shape ``(2, E)``, one column per undirected edge. The direction sets
+        the sign of the edge states.
     num_nodes : int
-        Number of 0-cells :math:`N`.
+        Number of nodes.
     use_cross_degree : bool, optional
-        If ``True``, apply the incidence cross terms. Default ``False``.
+        Whether to include the cross terms. Default is ``False``.
 
     Notes
     -----
-    Distinct from ``koopman="hodge"``. Not a factory kind. No checkpoint
-    key. Combinatorial incidence only — not a sheaf Laplacian
-    (``Lim2020Hodge``, ``TopoX2024``).
+    Both matrices start at ``0.5 I`` and the cross terms at zero.
+    :class:`~koopman_graph.GraphKoopmanModel` does not build this operator; train it as
+    a module of your own. To couple node states through the graph Laplacian in a model,
+    use ``koopman="hodge"``.
 
     References
     ----------
@@ -273,18 +254,18 @@ class CochainKoopmanOperator(nn.Module):
         num_nodes: int,
         use_cross_degree: bool = False,
     ) -> None:
-        """Allocate per-degree maps and bind a static :math:`B_1`.
+        """Create the matrices and the incidence matrix ``B_1``.
 
         Parameters
         ----------
         latent_dim : int
-            Shared feature width.
+            Width of the node and edge states.
         edge_index : Tensor
-            Oriented edges ``(2, E)``.
+            Edges with shape ``(2, E)``, one column per undirected edge.
         num_nodes : int
-            Node count.
+            Number of nodes.
         use_cross_degree : bool, optional
-            Enable incidence cross terms. Default ``False``.
+            Whether to include the cross terms. Default is ``False``.
 
         Raises
         ------
@@ -317,22 +298,22 @@ class CochainKoopmanOperator(nn.Module):
         self.c_edge_from_node = nn.Parameter(torch.zeros(width, width))
 
     def _incidence_for(self, state: CochainState) -> Tensor:
-        """Return :math:`B_1` on the state's device and dtype.
+        """Return ``B_1`` with the device and type of the state.
 
         Parameters
         ----------
         state : CochainState
-            Current cochains.
+            Current state.
 
         Returns
         -------
         Tensor
-            Incidence ``(N, E)``.
+            Incidence matrix with shape ``(N, E)``.
 
         Raises
         ------
         ValueError
-            If cell counts do not match the bound incidence.
+            If the state does not fit the graph.
         """
         if int(state.node.shape[0]) != self.num_nodes:
             msg = (
@@ -355,20 +336,22 @@ class CochainKoopmanOperator(nn.Module):
         return self.incidence.to(dtype=state.node.dtype, device=state.node.device)
 
     def commuting_residual(self, state: CochainState) -> Tensor:
-        """Return :math:`d_0(z_0 K_0^{\\top})-(d_0 z_0)K_1^{\\top}`.
+        """Return how far node and edge dynamics are from commuting with the gradient.
 
-        :math:`d_0=B_1^{\\top}` acts on cells; :math:`K_k` acts on
-        features. The residual vanishes when :math:`K_0=K_1`.
+        With the discrete gradient ``d_0 = B_1^T``, the residual is
+        ``d_0 (z_0 K_0^T) - (d_0 z_0) K_1^T``. It is zero when both matrices are equal.
+        Without cross terms, edge states that start as differences of node states then
+        stay so.
 
         Parameters
         ----------
         state : CochainState
-            Current 0-cochain used to form :math:`d_0 z_0`.
+            Current state. Only the node states are used.
 
         Returns
         -------
         Tensor
-            Residual with shape ``(E, d)`` in latent units.
+            Residual with shape ``(E, d)``.
         """
         incidence = self._incidence_for(state)
         coboundary = incidence.transpose(0, 1) @ state.node
@@ -377,33 +360,33 @@ class CochainKoopmanOperator(nn.Module):
         return left - right
 
     def commuting_loss(self, state: CochainState) -> Tensor:
-        """Mean squared intertwining residual.
+        """Return the mean square of :meth:`commuting_residual`, for use as a loss.
 
         Parameters
         ----------
         state : CochainState
-            Current 0-cochain.
+            Current state. Only the node states are used.
 
         Returns
         -------
         Tensor
-            Scalar mean square of :meth:`commuting_residual`.
+            Scalar.
         """
         residual = self.commuting_residual(state)
         return residual.square().mean()
 
     def advance(self, state: CochainState) -> CochainState:
-        """Apply one per-degree step on the bound incidence.
+        """Advance node and edge states by one step.
 
         Parameters
         ----------
         state : CochainState
-            Current node / edge latents. ``face`` is copied through.
+            Current state.
 
         Returns
         -------
         CochainState
-            Next 0- and 1-cochains. Face latents are unchanged.
+            Next state. Face states are unchanged.
         """
         incidence = self._incidence_for(state)
         node_next = state.node @ self.k_node.transpose(-1, -2)
@@ -418,16 +401,16 @@ class CochainKoopmanOperator(nn.Module):
         return CochainState(node=node_next, edge=edge_next, face=state.face)
 
     def forward(self, state: CochainState) -> CochainState:
-        """Alias of :meth:`advance`.
+        """Advance node and edge states by one step, the same as :meth:`advance`.
 
         Parameters
         ----------
         state : CochainState
-            Current cochains.
+            Current state.
 
         Returns
         -------
         CochainState
-            Next cochains.
+            Next state.
         """
         return self.advance(state)

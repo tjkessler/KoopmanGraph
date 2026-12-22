@@ -1,22 +1,17 @@
-"""AGCRN-style adaptive graph convolutional recurrent forecaster baseline.
+"""AGCRN: recurrent forecaster with a learned graph and node-specific weights.
 
-Teaching-scale port of Bai et al., NeurIPS 2020 (Adaptive Graph Convolutional
-Recurrent Network): data-adaptive graph generation (DAGG) via node embeddings
-and node-adaptive parameter learning (NAPL) inside a GRU cell. Not a drop-in
-replacement for LibCity / the authors' PEMS training scripts.
+Compact version of Bai et al., NeurIPS 2020 (Adaptive Graph Convolutional Recurrent
+Network): the graph comes from node embeddings, and each node has its own convolution
+weights, inside a GRU cell.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 import torch
 from torch import Tensor, nn
-from torch_geometric.data import Data
 
 from koopman_graph.baselines.gnn.base import GNNForecasterBaseline
 from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
-from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
 
 
 def _adaptive_adjacency(node_embeddings: Tensor) -> Tensor:
@@ -85,6 +80,11 @@ class _NAPLGCN(nn.Module):
         -------
         Tensor
             Transformed features with the same leading layout as ``x``.
+
+        Raises
+        ------
+        ValueError
+            If ``x`` is not three-dimensional.
         """
         weights = torch.einsum("nd,dio->nio", node_embeddings, self.weights_pool)
         bias = node_embeddings @ self.bias_pool
@@ -94,22 +94,17 @@ class _NAPLGCN(nn.Module):
         if x.dim() != 3:
             msg = f"x must have shape (N, C) or (batch, N, C), got {tuple(x.shape)}"
             raise ValueError(msg)
-            """GRU cell whose gates use NAPL-GCN (teaching AGCRN core).
-
-Notes
------
-See class definition.
-            """
         aggregated = torch.einsum("ij,bjc->bic", adjacency, x)
         return torch.einsum("bni,nio->bno", aggregated, weights) + bias
 
 
 class _AGCRNCell(nn.Module):
-    """GRU cell whose gates use NAPL-GCN (teaching AGCRN core).
+    """GRU cell whose gates use node-adaptive graph convolution.
 
     Notes
     -----
-    See class definition."""
+    See class definition.
+    """
 
     def __init__(
         self,
@@ -181,16 +176,13 @@ class _AGCRNCell(nn.Module):
 
 
 class AGCRNBaseline(GNNForecasterBaseline):
-    """Lightweight AGCRN-style forecaster (Bai et al., NeurIPS 2020).
+    """AGCRN forecaster: GRU with a learned graph (Bai et al., NeurIPS 2020).
 
-    Combines data-adaptive graph generation (node embeddings → soft adjacency)
-    with node-adaptive parameter learning inside a single GRU cell. Sized for
-    in-repo teaching comparisons with
-    :class:`~koopman_graph.model.GraphKoopmanModel` — not a substitute for the
-    authors' PEMS / LibCity training stacks.
+    A compact version with one GRU cell. The adjacency is computed from learned node
+    embeddings, and each node has its own convolution weights. The model is therefore
+    tied to the nodes it was trained on.
 
-    Fitted ``edge_index`` is accepted for contract parity with other GNN
-    baselines but spatial mixing uses the learned adaptive adjacency.
+    ``edge_index`` is accepted but not used.
 
     :meth:`spectrum` raises :class:`RuntimeError` (no linear Koopman operator).
 
@@ -210,7 +202,7 @@ class AGCRNBaseline(GNNForecasterBaseline):
         time_step: float = 1.0,
         num_nodes: int | None = None,
     ) -> None:
-        """Initialize the AGCRN teaching baseline.
+        """Create the network.
 
         Parameters
         ----------
@@ -229,6 +221,11 @@ class AGCRNBaseline(GNNForecasterBaseline):
         num_nodes : int or None, optional
             Optional node count to preallocate embeddings; otherwise allocated
             on the first :meth:`fit` / :meth:`predict_next` call.
+
+        Raises
+        ------
+        ValueError
+            If ``embed_dim`` is below 1.
         """
         super().__init__(
             in_channels,
@@ -278,63 +275,33 @@ class AGCRNBaseline(GNNForecasterBaseline):
         )
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the AGCRN teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Lookback, claimed evaluation horizon, split ratios, and deviations
-            versus Bai et al. / LibCity-style AGCRN scripts.
+            Lookback, horizon, split, metric, and differences from Bai et al.
         """
         return self._teaching_protocol(
             name="agcrn",
             deviations=(
-                "architecture: single AGCRN cell with teaching-scale embed_dim / "
-                "hidden width; not Bai et al. PEMS-D4 / PEMS-D8 capacity",
+                "architecture: single AGCRN cell with smaller embed_dim and "
+                "hidden width than Bai et al. use on PEMS-D4 / PEMS-D8",
                 "architecture: spatial mixing uses simplified DAGG "
                 "softmax(ReLU(EE^T)); fitted edge_index is ignored for message "
                 "passing",
             ),
         )
 
-    def fit(
-        self,
-        sequence: GraphSnapshotSequence | Sequence[Data],
-        *,
-        epochs: int = 40,
-        lr: float = 1e-3,
-        batch_size: int | None = None,
-        device: torch.device | str | None = None,
-    ) -> AGCRNBaseline:
-        """Fit after allocating DAGG embeddings for the graph size.
+    def _allocate_nodes(self, num_nodes: int) -> None:
+        """Allocate node embeddings for the training graph.
 
         Parameters
         ----------
-        sequence : GraphSnapshotSequence or sequence of Data
-            Training snapshots with fixed topology.
-        epochs : int, optional
-            Number of Adam epochs. Default is ``40``.
-        lr : float, optional
-            Adam learning rate. Default is ``1e-3``.
-        batch_size : int or None, optional
-            Mini-batch size over sliding windows.
-        device : torch.device, str, or None, optional
-            Training device.
-
-        Returns
-        -------
-        AGCRNBaseline
-            ``self`` for sklearn-style chaining.
+        num_nodes : int
+            Node count of the training graph.
         """
-        resolved = resolve_sequence(sequence)
-        self.set_num_nodes(resolved.num_nodes)
-        return super().fit(
-            resolved,
-            epochs=epochs,
-            lr=lr,
-            batch_size=batch_size,
-            device=device,
-        )
+        self.set_num_nodes(num_nodes)
 
     def predict_next(
         self,
@@ -350,17 +317,22 @@ class AGCRNBaseline(GNNForecasterBaseline):
             History with shape ``(history_len, num_nodes, in_channels)`` or
             ``(batch, history_len, num_nodes, in_channels)``.
         edge_index : Tensor
-            Accepted for API parity; unused (adaptive adjacency from embeddings).
+            Not used; the adjacency is learned.
         edge_weight : Tensor or None, optional
-            Accepted for API parity; unused.
+            Not used.
 
         Returns
         -------
         Tensor
             Next-step features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)`` when ``history`` is batched.
+
+        Raises
+        ------
+        ValueError
+            If ``history`` is not three- or four-dimensional.
         """
-        del edge_index, edge_weight  # adaptive graph; contract parity only
+        del edge_index, edge_weight  # the graph is learned
         squeeze = history.dim() == 3
         if squeeze:
             history = history.unsqueeze(0)

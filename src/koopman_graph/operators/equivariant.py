@@ -1,17 +1,4 @@
-r"""Block-equivariant latent Koopman operator (scalar / vector / tensor).
-
-Vector blocks are learnable multiples of :math:`I_3` (the unique linear
-equivariant maps on \(\mathbb{R}^3\) under SO(3)). One additional irrep
-is shipped: :math:`l=2` tensor blocks are multiples of :math:`I_5`
-(:math:`2l+1=5`). Mixing across irreps is refused (Schur). Default
-encoders may still project to invariant scalars. Optional
-``[equivariance]`` extra is required only for the rotation test and
-:class:`~koopman_graph.nn.E3EquivariantEncoder` — this module does not
-import ``e3nn``.
-
-Not a factory kind. Not a molecular MD production stack
-(``Thomas2018TFN``, ``Geiger2022e3nn``).
-"""
+r"""A Koopman operator that commutes with rotations in three dimensions."""
 
 from __future__ import annotations
 
@@ -35,16 +22,26 @@ __all__ = [
 
 
 class EquivariantKoopmanOperator(nn.Module):
-    """Block-diagonal scalar / vector / :math:`l=2` tensor operator.
+    """Operator for latent states made of scalars, vectors, and tensors.
+
+    Rotating the input rotates the output. Scalars mix through a full matrix. Each
+    three-dimensional vector, and each :math:`l=2` tensor with five components, is only
+    multiplied by one learned number, because no other linear map keeps the symmetry
+    without mixing channels.
+
+    :class:`~koopman_graph.GraphKoopmanModel` does not build this operator.
+    :class:`~koopman_graph.E3EquivariantEncoder` encodes molecules and point clouds
+    (Thomas et al., 2018, ``Thomas2018TFN``; Geiger and Smidt, 2022,
+    ``Geiger2022e3nn``).
 
     Parameters
     ----------
     n_scalars : int
-        Number of invariant scalar latent channels.
+        Number of scalars, which do not change under rotation.
     n_vectors : int, optional
-        Number of 3-vector channels. Default is 0.
+        Number of vectors. Default is ``0``.
     n_tensors : int, optional
-        Number of :math:`l=2` channels (width 5 each). Default is 0.
+        Number of :math:`l=2` tensors. Default is ``0``.
     """
 
     def __init__(
@@ -58,29 +55,31 @@ class EquivariantKoopmanOperator(nn.Module):
         parameterization: Parameterization = "dense",
         max_spectral_radius: float = 0.99,
     ) -> None:
-        """Initialize scalar, vector, and optional tensor Koopman blocks.
+        """Create the scalar matrix and the factors of the other channels.
 
         Parameters
         ----------
         n_scalars : int
-            Number of invariant scalar latent channels.
+            Number of scalars.
         n_vectors : int, optional
-            Number of 3-vector channels.
+            Number of vectors. Default is ``0``.
         n_tensors : int, optional
-            Number of :math:`l=2` tensor channels.
+            Number of :math:`l=2` tensors. Default is ``0``.
         init_mode : InitMode, optional
-            Initialization for the scalar block.
+            How the scalar matrix starts.
         init_scale : float, optional
-            Initialization scale for the scalar block.
+            Noise scale of the scalar matrix.
         parameterization : Parameterization, optional
-            Parameterization of the scalar block.
+            Parameterization of the scalar matrix.
         max_spectral_radius : float, optional
-            Spectral-radius bound for the scalar block.
+            Limit on the spectral radius of the scalar matrix, for a parameterization
+            that enforces one; the default ``"dense"`` does not. The factors of vectors
+            and tensors are not limited; they start at ``1``.
 
         Raises
         ------
         ValueError
-            If a count is negative or every count is zero.
+            If a number of channels is negative or all are zero.
         """
         super().__init__()
         if isinstance(n_scalars, bool) or isinstance(n_vectors, bool):
@@ -121,12 +120,12 @@ class EquivariantKoopmanOperator(nn.Module):
         self.tensor_scales = nn.Parameter(torch.ones(self.n_tensors))
 
     def _block_device_dtype(self) -> tuple[torch.device, torch.dtype]:
-        """Device and dtype for assembled identity blocks.
+        """Return the device and type of the parameters.
 
         Returns
         -------
-        tuple[torch.device, torch.dtype]
-            Device and floating dtype of a live parameter.
+        tuple of (torch.device, torch.dtype)
+            Device and floating-point type.
         """
         if self.n_vectors > 0:
             return self.vector_scales.device, self.vector_scales.dtype
@@ -138,13 +137,13 @@ class EquivariantKoopmanOperator(nn.Module):
 
     @property
     def matrix(self) -> Tensor:
-        """Assembled block-diagonal operator.
+        """Block-diagonal matrix of the whole operator.
 
         Returns
         -------
         Tensor
-            Scalar block plus ``scale * I_3`` vector blocks and
-            ``scale * I_5`` :math:`l=2` tensor blocks.
+            Matrix with shape ``(latent_dim, latent_dim)``: scalars first, then vectors,
+            then tensors.
         """
         blocks: list[Tensor] = []
         device, dtype = self._block_device_dtype()
@@ -159,12 +158,12 @@ class EquivariantKoopmanOperator(nn.Module):
         return torch.block_diag(*blocks) if blocks else torch.empty(0, 0)
 
     def bound_metric(self) -> Tensor:
-        """Max of scalar bound and absolute vector / tensor scales.
+        """Return an upper bound on the spectral radius.
 
         Returns
         -------
         Tensor
-            Scalar bound.
+            Largest of the scalar bound and the magnitudes of all factors.
         """
         parts: list[Tensor] = []
         if self.n_vectors > 0:
@@ -184,25 +183,26 @@ class EquivariantKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Advance scalar, vector, and tensor blocks independently.
+        """Advance latent states by one step.
 
         Parameters
         ----------
         z : Tensor
-            Latents ``(..., latent_dim)``.
+            Latent states with shape ``(..., latent_dim)``: scalars first, then vectors,
+            then tensors.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Ignored (uncontrolled).
+            Ignored; this operator takes no control.
         edge_index : Tensor or None, optional
-            Ignored.
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
             Ignored.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            Next latent states with the shape of ``z``.
         """
         del delta_t, control, edge_index, edge_weight
         return advance_step(
@@ -225,44 +225,44 @@ class EquivariantKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Dense inverse of the assembled block operator.
+        """Recover the previous latent state with the pseudo-inverse of the matrix.
 
         Parameters
         ----------
         z : Tensor
-            Latents.
+            Latent states after the forward step.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Ignored.
+            Ignored; this operator takes no control.
         inverse_matrix : Tensor or None, optional
-            Optional replacement for :attr:`matrix`.
+            Precomputed inverse of :attr:`matrix`.
         edge_index : Tensor or None, optional
-            Ignored.
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
             Ignored.
 
         Returns
         -------
         Tensor
-            Inverse-advanced latents.
+            Previous latent states.
         """
         del delta_t, control, edge_index, edge_weight
-        matrix = self.matrix if inverse_matrix is None else inverse_matrix
-        inverse = torch.linalg.pinv(matrix)
-        return z @ inverse.T
+        if inverse_matrix is None:
+            inverse_matrix = torch.linalg.pinv(self.matrix)
+        return z @ inverse_matrix.T
 
     def forward(self, z: Tensor) -> Tensor:
-        """Module forward.
+        """Advance latent states by one step, the same as :meth:`advance`.
 
         Parameters
         ----------
         z : Tensor
-            Latents.
+            Latent states with shape ``(..., latent_dim)``.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            Next latent states with the shape of ``z``.
         """
         return self.advance(z)

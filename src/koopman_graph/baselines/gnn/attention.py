@@ -1,12 +1,10 @@
-"""STAEformer-class teaching spatiotemporal attention baseline.
+"""Temporal attention with graph convolution, after STAEformer.
 
-A single temporal self-attention block plus GCN mixing. Documented
-deviations versus Guo / Liu STAEformer-class scripts.
+One temporal self-attention block followed by a GCN layer.
 """
 
 from __future__ import annotations
 
-import torch
 from torch import Tensor, nn
 from torch_geometric.nn import GCNConv
 
@@ -15,7 +13,9 @@ from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
 
 
 class STAEformerBaseline(GNNForecasterBaseline):
-    """Teaching temporal-attention + GCN forecaster.
+    """Forecaster with temporal self-attention and one graph convolution.
+
+    There is no positional encoding, so the order of the earlier frames has no effect.
 
     Parameters
     ----------
@@ -39,7 +39,7 @@ class STAEformerBaseline(GNNForecasterBaseline):
         n_heads: int = 2,
         time_step: float = 1.0,
     ) -> None:
-        """Initialize the teaching attention baseline.
+        """Create the network.
 
         Parameters
         ----------
@@ -51,6 +51,11 @@ class STAEformerBaseline(GNNForecasterBaseline):
             Attention heads.
         time_step : float, optional
             Snapshot interval.
+
+        Raises
+        ------
+        ValueError
+            If ``n_heads`` is below 1.
         """
         super().__init__(
             in_channels,
@@ -72,19 +77,19 @@ class STAEformerBaseline(GNNForecasterBaseline):
         self.readout = nn.Linear(hidden_channels, out_channels)
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Named teaching protocol.
+            Lookback, horizon, split, metric, and differences from the paper.
         """
         return self._teaching_protocol(
             name="staeformer",
             deviations=(
                 "architecture: one temporal MultiheadAttention + GCN; not "
                 "STAEformer encoder stacks or adaptive embeddings",
-                "training: next-frame windowed fit, not paper 12-step MAE "
+                "training: next-frame map (optionally unrolled), not paper 12-step MAE "
                 "schedules on METR-LA / PEMS",
             ),
         )
@@ -120,11 +125,7 @@ class STAEformerBaseline(GNNForecasterBaseline):
         )
         attended, _ = self.attn(tokens, tokens, tokens)
         last = attended[:, -1].view(batch, num_nodes, self.hidden_channels)
-        mixed = []
-        for index in range(batch):
-            mixed.append(self.spatial(last[index], edge_index, edge_weight))
-        stacked = torch.stack(mixed, dim=0)
-        out = self.readout(stacked)
+        out = self.readout(self.spatial(last, edge_index, edge_weight))
         if not batched:
             return out.squeeze(0)
         return out

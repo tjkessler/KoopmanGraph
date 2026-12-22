@@ -17,22 +17,29 @@ SnapshotSequence = GraphSnapshotSequence | HeteroGraphSnapshotSequence
 
 @dataclass(frozen=True)
 class MultiTrajectory:
-    """Explicit multi-trajectory container for training and validation input.
+    """Several recordings of the same kind of system, for training or validation.
 
-    Required for multi-trajectory
-    :meth:`~koopman_graph.model.GraphKoopmanModel.fit` so multi-trajectory
-    intent cannot be confused with a single trajectory of ``Data`` /
-    ``HeteroData`` snapshots.
-
-    All elements must be homogeneous
-    :class:`~koopman_graph.data.GraphSnapshotSequence` **or** all
-    :class:`~koopman_graph.data.HeteroGraphSnapshotSequence` (Q10). Mixing
-    the two families in one container raises.
+    Pass it to ``fit`` when you have more than one trajectory. Each may have its own
+    graph and length. All must be :class:`~koopman_graph.GraphSnapshotSequence` or all
+    :class:`~koopman_graph.data.HeteroGraphSnapshotSequence`; mixing them raises an
+    error.
 
     Attributes
     ----------
     sequences : tuple of GraphSnapshotSequence or HeteroGraphSnapshotSequence
         Non-empty trajectories of the same system family.
+
+    Examples
+    --------
+    >>> from koopman_graph import MultiTrajectory
+    >>> from koopman_graph.datasets import SyntheticDynamicGraphBenchmark
+    >>> recordings = [
+    ...     SyntheticDynamicGraphBenchmark.generate(num_nodes=n, seed=n)
+    ...     for n in (10, 12)
+    ... ]
+    >>> data = MultiTrajectory(tuple(recordings))
+    >>> len(data.sequences)
+    2
     """
 
     sequences: tuple[SnapshotSequence, ...]
@@ -125,7 +132,7 @@ class MultiTrajectory:
 def as_multi_trajectory(
     *trajectories: SnapshotSequence | Sequence[SnapshotSequence],
 ) -> MultiTrajectory:
-    """Build a :class:`MultiTrajectory` from sequences or a sequence of sequences.
+    """Collect several sequences in a :class:`MultiTrajectory`.
 
     Parameters
     ----------
@@ -159,7 +166,7 @@ def as_multi_trajectory(
 def resolve_sequence(
     sequence: GraphSnapshotSequence | Sequence[Data],
 ) -> GraphSnapshotSequence:
-    """Normalize input into a validated homogeneous snapshot sequence.
+    """Convert snapshots to a checked :class:`GraphSnapshotSequence`.
 
     Wraps a plain sequence of ``Data`` snapshots in
     :class:`GraphSnapshotSequence`; existing sequences are returned unchanged.
@@ -173,7 +180,18 @@ def resolve_sequence(
     -------
     GraphSnapshotSequence
         Validated sequence container.
+
+    Raises
+    ------
+    TypeError
+        If ``sequence`` is a :class:`MultiTrajectory`.
     """
+    if isinstance(sequence, MultiTrajectory):
+        msg = (
+            "This method takes one GraphSnapshotSequence, not a MultiTrajectory. "
+            "GraphDMDBaseline and GraphKoopmanModel fit several trajectories."
+        )
+        raise TypeError(msg)
     if isinstance(sequence, GraphSnapshotSequence):
         return sequence
     return GraphSnapshotSequence(sequence)
@@ -182,7 +200,7 @@ def resolve_sequence(
 def resolve_hetero_sequence(
     sequence: HeteroGraphSnapshotSequence | Sequence[HeteroData],
 ) -> HeteroGraphSnapshotSequence:
-    """Normalize input into a validated heterogeneous snapshot sequence.
+    """Convert snapshots with several node types to a checked sequence.
 
     Wraps a plain sequence of ``HeteroData`` snapshots in
     :class:`HeteroGraphSnapshotSequence`; existing sequences are returned
@@ -209,7 +227,7 @@ def resolve_pair_delta_t(
     *,
     default_time_step: float,
 ) -> float:
-    """Return the integration interval for transition ``timestep -> timestep + 1``.
+    """Return the time between two consecutive snapshots.
 
     Parameters
     ----------

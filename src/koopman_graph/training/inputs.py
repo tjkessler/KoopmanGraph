@@ -1,4 +1,4 @@
-"""Multi-trajectory training / validation input resolution."""
+"""Conversion of training and validation data to a list of trajectories."""
 
 from __future__ import annotations
 
@@ -22,32 +22,29 @@ def _classify_trajectory_items(
     *,
     empty_message: str,
 ) -> list[SnapshotSequence]:
-    """Normalize a bare list/tuple into a single-trajectory snapshot sequence.
+    """Convert a list of snapshots to one trajectory.
 
-    Multi-trajectory input must use :class:`~koopman_graph.data.MultiTrajectory`.
-    A bare list of snapshot sequences is rejected. A bare list of ``Data`` or
-    ``HeteroData`` snapshots is treated as one trajectory.
+    A list of sequences is refused, because it could mean one trajectory or several. Use
+    :class:`~koopman_graph.data.MultiTrajectory` for several.
 
     Parameters
     ----------
     items : sequence
-        Elements from a bare list/tuple passed to ``fit``.
+        Elements of the list.
     empty_message : str
-        Error message when ``items`` is empty.
+        Error message for an empty list.
 
     Returns
     -------
     list of GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        A single-element list wrapping the snapshot family.
+        List with one trajectory.
 
     Raises
     ------
     ValueError
-        If ``items`` is empty, mixes sequence and graph elements, mixes
-        homogeneous and hetero families, or mixes ``Data`` with ``HeteroData``.
+        If the list is empty or mixes types.
     TypeError
-        If any element is unsupported, or if the input is a bare list of
-        snapshot sequences.
+        If an element has an unsupported type, or if the elements are sequences.
     """
     if not items:
         raise ValueError(empty_message)
@@ -127,31 +124,25 @@ def _classify_trajectory_items(
 def resolve_training_sequences(
     data_sequence: TrainingInput,
 ) -> list[SnapshotSequence]:
-    """Normalize training input into one or more snapshot sequences.
-
-    Multi-trajectory input must be a
-    :class:`~koopman_graph.data.MultiTrajectory`. A bare list of ``Data`` or
-    ``HeteroData`` snapshots is always a single trajectory.
+    """Convert training data to a list of trajectories.
 
     Parameters
     ----------
     data_sequence : TrainingInput
-        Single sequence, list of ``Data`` / ``HeteroData`` snapshots, or
-        ``MultiTrajectory``.
+        A sequence, a list of snapshots (one trajectory), or a
+        :class:`~koopman_graph.data.MultiTrajectory`.
 
     Returns
     -------
     list of GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        One or more validated training trajectories.
+        One or more trajectories.
 
     Raises
     ------
     ValueError
-        If multi-trajectory input is empty or mixes sequence and graph
-        elements / families.
+        If a list is empty or mixes types.
     TypeError
-        If a bare sequence contains unsupported element types, including a
-        bare list of snapshot sequences.
+        If an element has an unsupported type, or if a list contains sequences.
     """
     if isinstance(data_sequence, MultiTrajectory):
         return list(data_sequence.sequences)
@@ -160,6 +151,12 @@ def resolve_training_sequences(
     if not isinstance(data_sequence, Sequence) or isinstance(
         data_sequence, (Data, HeteroData, str, bytes)
     ):
+        if isinstance(data_sequence, Data):
+            msg = (
+                "a single Data is not a trajectory; pass a GraphSnapshotSequence or a "
+                "non-empty list of Data"
+            )
+            raise TypeError(msg)
         if isinstance(data_sequence, HeteroData):
             msg = (
                 "a single HeteroData is not a trajectory; pass a "
@@ -182,33 +179,31 @@ def resolve_validation_sequences(
     *,
     num_training_sequences: int,
 ) -> list[SnapshotSequence] | None:
-    """Normalize validation input for :meth:`fit`.
+    """Convert validation data to a list of trajectories.
 
-    A single validation sequence (or list of ``Data`` / ``HeteroData``) is
-    reused for all training trajectories. A
-    :class:`~koopman_graph.data.MultiTrajectory` must match the training
-    trajectory count.
+    A single trajectory serves all training trajectories. A
+    :class:`~koopman_graph.data.MultiTrajectory` must have as many trajectories as the
+    training data.
 
     Parameters
     ----------
     validation_sequence : ValidationInput
-        Optional validation data.
+        Validation data.
     num_training_sequences : int
-        Number of training trajectories supplied to :meth:`fit`.
+        Number of training trajectories.
 
     Returns
     -------
     list of GraphSnapshotSequence or HeteroGraphSnapshotSequence or None
-        Validation trajectories aligned with training input.
+        Validation trajectories, or ``None``.
 
     Raises
     ------
     ValueError
-        If a multi-trajectory validation length does not match
-        ``num_training_sequences``, or if input is empty or mixed.
+        If the number of trajectories does not match, or if a list is empty or mixes
+        types.
     TypeError
-        If a bare sequence contains unsupported element types, including a
-        bare list of snapshot sequences.
+        If an element has an unsupported type, or if a list contains sequences.
     """
     if validation_sequence is None:
         return None

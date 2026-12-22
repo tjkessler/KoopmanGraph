@@ -1,7 +1,8 @@
-"""Spectrum computation, mode-shape decoding, and mode-energy attribution."""
+"""Read Koopman modes: timescales, node patterns, and energy per node type."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -20,12 +21,10 @@ from koopman_graph.spectrum_types import (
     compute_generator_spectrum,
     compute_spectrum,
     discrete_spectrum_at_delta_t,
+    discretize_generator_spectrum,
 )
 
-# Discrete / generator / Δt spectrum assembly lives on the neutral
-# ``spectrum_types`` leaf so operators and the model façade can call it
-# without importing this analysis package. Re-export for the public
-# ``koopman_graph.analysis`` surface.
+# The spectrum helpers live in spectrum_types because the operators use them too.
 __all__ = [
     "ImpliedTimescales",
     "ModeEnergyAttribution",
@@ -34,66 +33,56 @@ __all__ = [
     "compute_spectrum",
     "decode_mode_shapes",
     "discrete_spectrum_at_delta_t",
+    "discretize_generator_spectrum",
     "implied_timescales",
 ]
 
 
 @dataclass(frozen=True)
 class ImpliedTimescales:
-    """Discrete-time implied timescales from Koopman eigenvalues.
+    """Decay times of discrete-time Koopman modes.
 
-    For each eigenvalue ``λ`` of a discrete-time lag-``τ`` operator,
+    For an eigenvalue ``λ`` of a map that advances the state by a lag ``τ``, the implied
+    timescale
 
     .. math::
 
         t = -\\tau / \\ln|\\lambda|
 
-    when ``ε < |λ| < 1 - ε``. Entries with ``|λ| ≥ 1 - ε`` (including the
-    stationary eigenvalue near 1) or ``|λ| ≤ ε`` are **invalid**: the
-    corresponding timescale is ``+∞`` and :attr:`valid` is ``False``. This
-    is never a silent ``NaN``. :attr:`aliasing_warning` flags modes with
-    argument near :math:`\\pi` (Nyquist phase) but does **not** change
-    :attr:`valid`; :math:`t=-\\tau/\\ln|\\lambda|` still ignores sign.
+    is the time in which the mode decays by a factor of :math:`e`. It is defined for ``ε
+    < |λ| < 1 - ε``. Other modes, including the stationary one with eigenvalue near 1,
+    get ``+∞`` and ``valid=False``.
 
-    Timescales inherit the unit of ``τ``. With ``lag_steps`` alone,
-    ``τ = lag_steps`` and :attr:`unit` is ``\"steps\"``. With an optional
-    positive ``timestep``, ``τ = lag_steps × timestep`` and :attr:`unit` is
-    the caller-supplied ``timestep_unit`` (for example ``\"ps\"``).
+    Timescales have the unit of ``τ``. Without a ``timestep`` that unit is ``"steps"``.
 
-    Honesty contract
-    ----------------
-    Implied timescales depend on the chosen lag and assume a discrete-time
-    Markov / Koopman spectrum at that lag. They are a diagnostic, not a
-    guarantee of continuous-time rates or MSM convergence.
+    A timescale is a property of the system only if it does not change with the lag.
+    Compute the spectrum at several lags and use the range where the timescales are
+    flat.
 
     Attributes
     ----------
     timescales : Tensor
-        Real timescales with the same leading shape as the input
-        eigenvalues; invalid entries are ``+∞``.
+        Timescales with the shape of the input eigenvalues. Invalid entries are ``+∞``.
     valid : Tensor
-        Boolean mask aligned with ``timescales`` (``True`` when the
-        timescale is finite and meaningful). Independent of
-        :attr:`aliasing_warning`.
+        ``True`` where the timescale is finite and meaningful.
     aliasing_warning : Tensor
-        Boolean mask aligned with ``timescales``. ``True`` when
-        :math:`\\pi-|\\arg\\lambda|\\le` ``ALIASING_ARG_ATOL`` (radians).
-        Negative-real eigenvalues flag. Does not invalidate
-        :math:`\\lambda=-0.7` or other magnitudes inside the ``ε``
-        window.
+        ``True`` where the angle of ``λ`` is within ``ALIASING_ARG_ATOL`` radians of
+        :math:`\\pi`, as for negative real eigenvalues. Such a mode oscillates at or
+        above the fastest frequency that the sampling can resolve, so its frequency is
+        unreliable. The timescale uses only :math:`|\\lambda|`, so ``valid`` is
+        unaffected.
     magnitudes : Tensor
-        ``|λ|`` used in the formula (real, non-negative).
+        Magnitudes ``|λ|``.
     lag_steps : int
-        Integer lag in snapshot / frame steps.
+        Lag in snapshots.
     tau : float
-        Lag ``τ`` used in the formula (in :attr:`unit`).
+        Lag ``τ`` in the unit of the timescales.
     unit : str
-        Unit of ``tau`` and ``timescales`` (``\"steps\"`` or a physical
-        unit name).
+        Unit of ``tau`` and ``timescales``: ``"steps"`` or the given unit name.
     timestep : float or None
-        Optional physical duration of one snapshot step.
+        Time between snapshots, if given.
     magnitude_atol : float
-        Absolute tolerance ``ε`` used for the validity window.
+        Tolerance ``ε`` of the validity window.
     """
 
     timescales: Tensor
@@ -115,45 +104,37 @@ def implied_timescales(
     timestep_unit: str | None = None,
     magnitude_atol: float = 1e-8,
 ) -> ImpliedTimescales:
-    """Compute discrete-time implied timescales from eigenvalues.
+    """Compute the decay time of each discrete-time eigenvalue.
 
-    Uses :math:`t_i = -\\tau / \\ln|\\lambda_i|` with
-    :math:`\\tau =` ``lag_steps`` (unit ``\"steps\"``) or
-    ``lag_steps * timestep`` when ``timestep`` is provided.
-    Nyquist-adjacent arguments set ``aliasing_warning`` using the same
-    criterion as discrete
-    :class:`~koopman_graph.spectrum_types.SpectralDiagnostics` (Nyquist
-    frequency there is in cycles per unit time). The flag does not
-    change the :math:`|\\lambda|` validity window.
+    The timescale is :math:`t_i = -\\tau / \\ln|\\lambda_i|` with :math:`\\tau` equal to
+    ``lag_steps``, or to ``lag_steps * timestep`` when ``timestep`` is given. Repeat the
+    calculation at several lags and trust timescales that do not change.
 
     Parameters
     ----------
     eigenvalues : Tensor
-        Discrete-time Koopman / transfer eigenvalues (real or complex).
+        Eigenvalues of a discrete-time operator, real or complex.
     lag_steps : int
-        Positive lag in **snapshot steps** (frames).
+        Number of snapshots that the operator advances, at least 1.
     timestep : float or None, optional
-        Positive physical duration of one snapshot step. When set,
-        timescales are reported in ``timestep_unit``. Default is ``None``
-        (timescales in snapshot steps).
+        Time between snapshots. ``None`` (default) reports timescales in steps.
     timestep_unit : str or None, optional
-        Unit name for ``timestep`` (required when ``timestep`` is set),
-        for example ``\"ps\"`` or ``\"ns\"``.
+        Name of the unit of ``timestep``, for example ``"ps"``. Required when
+        ``timestep`` is given.
     magnitude_atol : float, optional
-        Absolute tolerance ``ε`` for the validity window
-        ``ε < |λ| < 1 - ε``. Default is ``1e-8``.
+        Tolerance ``ε`` of the validity window ``ε < |λ| < 1 - ε``. Must lie in ``(0,
+        0.5)``. Default is ``1e-8``.
 
     Returns
     -------
     ImpliedTimescales
-        Timescales, validity mask, Nyquist-adjacent aliasing flags,
-        magnitudes, and unit metadata. Aliasing is a flag only; it does
-        not change the :math:`|\\lambda|` validity window.
+        Timescales, validity mask, aliasing mask, magnitudes, and units.
 
     Raises
     ------
     ValueError
-        If lag / timestep / unit arguments are inconsistent or invalid.
+        If ``lag_steps``, ``timestep``, ``timestep_unit``, or ``magnitude_atol`` is
+        invalid.
     """
     if lag_steps < 1:
         msg = f"lag_steps must be >= 1, got {lag_steps}"
@@ -175,7 +156,7 @@ def implied_timescales(
         tau = float(lag_steps)
         unit = "steps"
     else:
-        if not (timestep > 0.0) or timestep != timestep:
+        if not (math.isfinite(timestep) and timestep > 0.0):
             msg = f"timestep must be a finite value > 0, got {timestep}"
             raise ValueError(msg)
         if timestep_unit is None or not str(timestep_unit).strip():
@@ -213,32 +194,23 @@ def implied_timescales(
 
 @dataclass(frozen=True)
 class ModeEnergyAttribution:
-    """Per-mode energy fractions on type self-blocks and relation couplings.
+    """Share of each mode's energy per node type and per relation.
 
-    Honesty contract
-    ----------------
-    Fractions are an **interpretive diagnostic** of eigenvector mass /
-    operator-action concentration on declared index / coupling blocks of an
-    assembled ``K_eff``. They are **not** causal attribution, interventional
-    importance, or a ResDMD residual bound on relation-attributed modes.
-    Factor-wise spectral modes / ``bound_metric`` values do **not** certify
-    joint ``ρ(K_eff)``.
-
-    Type fractions use projected mass on flat latent slices and sum to 1
-    when the supplied type slices tile the assembled dimension. Relation
-    fractions use coupling-action mass and may **not** sum to 1 when relation
-    supports overlap or leave residual mass outside the supplied blocks.
+    The fractions are an interpretive summary of where a mode lives on a heterogeneous
+    graph. Type fractions sum to 1 when the types cover all nodes. Relation fractions
+    need not sum to 1, because relations can cancel or reinforce each other.
 
     Attributes
     ----------
     mode_indices : tuple of int
-        Selected mode indices into the eigenvector columns.
+        Columns of the eigenvector matrix that were analyzed.
     type_fractions : dict of str to Tensor
-        Per-type projected-mass fractions with shape ``(num_modes,)``.
+        Fraction of each mode on each node type, shape ``(num_modes,)`` per type.
     relation_fractions : dict of str to Tensor
-        Per-relation action-mass fractions with shape ``(num_modes,)``.
+        Strength of each relation relative to the whole step, shape ``(num_modes,)`` per
+        relation.
     latent_dim : int
-        Shared reference width ``d`` (façade / multiplex width).
+        Latent width ``d`` shared by the node types.
     """
 
     mode_indices: tuple[int, ...]
@@ -259,77 +231,66 @@ def attribute_mode_energy(
     num_nodes_dict: Mapping[str, int] | None = None,
     flat_type_slices: Mapping[str, slice] | None = None,
 ) -> ModeEnergyAttribution:
-    """Attribute Koopman modes to type self-blocks and relation couplings.
+    """Split the energy of Koopman modes over node types and relations.
 
-    Honesty contract
-    ----------------
-    This helper reports **interpretive** energy fractions on declared blocks
-    of an assembled effective operator ``K_eff``. It does **not** claim
-    causal / interventional importance and is **not** a ResDMD-certified
-    residual on relation-attributed modes. Factor-wise modes do **not**
-    certify joint ``ρ(K_eff)``.
+    Use it to see which node types take part in a mode and which relations drive it. The
+    fractions are interpretive: they describe the fitted matrix, not what would happen
+    if a relation were removed from the system. To check whether a mode is supported by
+    data at all, use :func:`~koopman_graph.analysis.spectral_residuals` or ResDMD
+    (:func:`~koopman_graph.analysis.resdmd`).
 
-    For each selected eigenvector column ``v`` of ``eigenvectors``:
+    For an eigenvector ``v`` of the assembled operator ``K_eff``:
 
-    * **Type fraction** (projected mass)::
+    * The type fraction is the share of the mode on the nodes of type ``τ``::
 
           ‖P_τ v‖² / ‖v‖²
 
-      where ``P_τ`` keeps the flat indices of type ``τ``. Shared-d expands
-      node-row slices by ``latent_dim``; rectangular uses
-      :func:`~koopman_graph.data.latent_type_slices_from_dims` (or caller
-      ``flat_type_slices``).
-
-    * **Relation fraction** (coupling action mass)::
+    * The relation fraction compares the action of one coupling block ``C_r`` with the
+      whole step::
 
           ‖C_r v‖² / ‖K_eff v‖²
 
-      where ``C_r`` is the caller-supplied coupling block. Shared-d typically
-      uses ``Â_r ⊗ K_r``; rectangular discrete hetero uses
-      ``Â_{dst←src} ⊗ K_r.T`` for Appendix B ``K_r ∈ R^{d_src×d_dst}``.
-      Relation fractions are raw and need not sum to one under overlapping
-      supports.
+      ``C_r`` is ``Â_r ⊗ K_r`` when all types share one latent width. With different
+      widths it is ``Â_{dst←src} ⊗ K_r.T``, where ``K_r`` has shape ``(d_src, d_dst)``.
 
     Parameters
     ----------
     k_eff : Tensor
-        Assembled effective operator (square). Shared-d shape ``(N·d, N·d)``;
-        rectangular shape ``(Σ N_τ·d_τ, Σ N_τ·d_τ)``.
+        Assembled operator, square, with shape ``(N·d, N·d)``, or ``(Σ N_τ·d_τ, Σ
+        N_τ·d_τ)`` when node types have different latent widths.
     eigenvectors : Tensor
-        Eigenvector matrix with matching leading dimension (columns are
-        modes), typically from
+        Eigenvectors in columns, for example ``eigenvectors`` of a
         :class:`~koopman_graph.spectrum_types.KoopmanSpectrum`.
     latent_dim : int
-        Shared reference latent width ``d``.
+        Latent width ``d`` shared by the node types. When ``flat_type_slices`` or
+        ``latent_dims`` is given, it is only copied to the result.
     node_type_slices : mapping of str to slice or None, optional
-        Node-row slices (from :func:`~koopman_graph.data.node_type_slices`).
-        Used with shared-d expansion by ``latent_dim``. Ignored when
-        ``flat_type_slices`` or ``latent_dims`` + ``num_nodes_dict`` are set.
+        Rows of each node type, from :func:`~koopman_graph.data.node_type_slices`, for
+        types that share ``latent_dim``. Ignored when ``flat_type_slices`` or
+        ``latent_dims`` is given. Without any of the three there are no type fractions.
     relation_blocks : mapping of str to Tensor or None, optional
-        Per-relation coupling matrices ``C_r`` matching ``k_eff`` shape.
-        When ``None``, relation fractions are empty.
+        Coupling block ``C_r`` of each relation, with the shape of ``k_eff``. ``None``
+        (default) gives no relation fractions.
     mode_indices : sequence of int or None, optional
-        Columns of ``eigenvectors`` to attribute. Defaults to every column.
+        Columns of ``eigenvectors`` to analyze. ``None`` (default) uses all.
     latent_dims : mapping of str to int or None, optional
-        Opt-in unequal ``d_τ``. Requires ``num_nodes_dict``; builds flat
-        slices via :func:`~koopman_graph.data.latent_type_slices_from_dims`.
+        Latent width of each node type, when they differ. Requires ``num_nodes_dict``.
     num_nodes_dict : mapping of str to int or None, optional
-        Per-type node counts for rectangular type slices.
+        Number of nodes of each type. Used with ``latent_dims``.
     flat_type_slices : mapping of str to slice or None, optional
-        Precomputed flat latent slices. Takes precedence over
-        ``latent_dims`` / ``node_type_slices``.
+        Latent rows of each node type. Takes precedence over ``latent_dims`` and
+        ``node_type_slices``.
 
     Returns
     -------
     ModeEnergyAttribution
-        Per-mode type and relation fraction dictionaries.
+        Type and relation fractions of each mode.
 
     Raises
     ------
     ValueError
-        If shapes are inconsistent, ``latent_dim`` is invalid, a mode index
-        is out of range, rectangular args are incomplete, or a relation
-        block has the wrong shape.
+        If shapes do not match, ``latent_dim`` is not positive, a mode index is out of
+        range, or ``latent_dims`` is given without ``num_nodes_dict``.
     """
     if k_eff.ndim != 2 or k_eff.shape[0] != k_eff.shape[1]:
         msg = f"k_eff must be a square matrix; got {tuple(k_eff.shape)}"
@@ -359,8 +320,7 @@ def attribute_mode_energy(
                     "and num_nodes_dict (or precomputed flat_type_slices)"
                 )
                 raise ValueError(msg)
-            # Preserve Mapping insertion order (operator latent_dims are in
-            # node_types order from validate_latent_dims).
+            # Keep the mapping order: it is the node order of the operator.
             node_type_names = tuple(latent_dims)
             flat_slices = latent_type_slices_from_dims(
                 node_type_names,
@@ -389,7 +349,7 @@ def attribute_mode_energy(
         raise ValueError(msg)
 
     selected = eigenvectors[:, indices]
-    # Prefer real arithmetic when modes are real; otherwise use |·|² via conj.
+    # Also valid for complex modes, whose energy is |v|^2.
     mode_norms_sq = _column_energy(selected)
     type_fractions: dict[str, Tensor] = {}
     for name, flat_slice in flat_slices.items():
@@ -433,17 +393,17 @@ def attribute_mode_energy(
 
 
 def _column_energy(matrix: Tensor) -> Tensor:
-    """Return per-column squared Euclidean energy ``‖col‖²``.
+    """Return the squared Euclidean norm of each column.
 
     Parameters
     ----------
     matrix : Tensor
-        Matrix with shape ``(dim, num_modes)`` (real or complex).
+        Real or complex matrix with shape ``(dim, num_modes)``.
 
     Returns
     -------
     Tensor
-        Real non-negative energies with shape ``(num_modes,)``.
+        Energies with shape ``(num_modes,)``.
     """
     if torch.is_complex(matrix):
         return (matrix.real.square() + matrix.imag.square()).sum(dim=0)
@@ -458,44 +418,40 @@ def decode_mode_shapes(
     edge_index: Tensor | None = None,
     perturbation: float = 1e-3,
 ) -> Tensor:
-    """Decode latent Koopman directions into spatial node-feature mode shapes.
+    """Show Koopman modes as patterns over nodes and features.
 
-    The decoder is generally nonlinear, so mode shapes are estimated with a
-    centered finite-difference directional derivative around the encoded graph.
-    Real and imaginary parts of complex eigenvectors are probed separately and
-    combined into a complex-valued mode shape.
-
-    Typed against :class:`~koopman_graph.protocols.ModeShapeModel` (satisfied by
-    :class:`~koopman_graph.model.GraphKoopmanModel`) so analysis does not import
-    the estimator package. Spectrum-only comparisons use
-    :func:`~koopman_graph.analysis.dynamical_similarity` instead.
-    For ``koopman="graph"``, topology is taken from the reference graph and
-    forwarded into :meth:`~koopman_graph.model.GraphKoopmanModel.spectrum`.
+    The decoder is generally nonlinear, so the pattern of a mode is the change in the
+    decoded features when the latent state moves along the eigenvector, computed by a
+    centered finite difference at the encoded reference snapshot. Real and imaginary
+    parts are computed separately. The magnitude of the result shows where a mode is
+    strong, and its angle shows the phase of each node.
 
     Parameters
     ----------
     model : ModeShapeModel
-        Model whose operator spectrum and decoder are analyzed.
+        Model whose spectrum and decoder are used, for example
+        :class:`~koopman_graph.model.GraphKoopmanModel`.
     x_or_data : Tensor or Data
-        Reference graph used as the decoder linearization point.
+        Reference snapshot at which the decoder is linearized.
     mode_indices : sequence of int or None, optional
-        Indices into the magnitude-sorted spectrum. Defaults to every mode.
+        Modes to decode, by position in the spectrum, slowest-decaying first. ``None``
+        (default) decodes all.
     edge_index : Tensor or None, optional
-        Graph edges, required when ``x_or_data`` is a feature tensor.
+        Edges, required when ``x_or_data`` is a tensor.
     perturbation : float, optional
-        Positive centered finite-difference step. Default is ``1e-3``.
+        Size of the finite-difference step in latent units. Must be positive. Default is
+        ``1e-3``.
 
     Returns
     -------
     Tensor
-        Complex mode shapes with shape
-        ``(num_modes, num_nodes, out_channels)``.
+        Complex patterns with shape ``(num_modes, num_nodes, out_channels)``.
 
     Raises
     ------
     ValueError
-        If ``perturbation`` is not positive, a mode index is out of range, or
-        a graph model is missing resolvable topology.
+        If ``perturbation`` is not positive, a mode index is out of range, or no edges
+        are available.
     """
     if perturbation <= 0:
         msg = f"perturbation must be positive, got {perturbation}"
@@ -511,7 +467,7 @@ def decode_mode_shapes(
                 else int(x_or_data.x.size(0))
             )
         else:
-            # Feature tensor ``(N, F)`` or delay window ``(..., N, F)``.
+            # Features (N, F) or a window of delays (..., N, F).
             num_nodes = int(x_or_data.shape[-2])
         spectrum = model.spectrum(
             edge_index=edges,
@@ -531,6 +487,13 @@ def decode_mode_shapes(
     try:
         with torch.no_grad():
             latent = model.encode(x_or_data, edges, edge_weight)
+            edges = edges.to(latent.device)
+            if edge_weight is not None:
+                edge_weight = edge_weight.to(latent.device)
+            if getattr(model, "learns_pairwise_topology", False):
+                edges, edge_weight = model.resolve_pairwise_topology(  # type: ignore[attr-defined]
+                    x_or_data, edges, edge_weight
+                )
             mode_shapes = [
                 _decode_complex_direction(
                     model,
@@ -563,29 +526,28 @@ def _decode_complex_direction(
     direction: Tensor,
     perturbation: float,
 ) -> Tensor:
-    """Estimate decoder response to one complex latent direction.
+    """Compute the decoder response to one complex latent direction.
 
     Parameters
     ----------
-
     model : ModeShapeModel
         Model providing the decoder.
     latent : Tensor
-        Encoded reference state.
+        Encoded reference state with shape ``(N, d)``.
     edge_index : Tensor
-        Graph connectivity.
+        Edges with shape ``(2, E)``.
+    edge_weight : Tensor or None
+        Edge weights with shape ``(E,)``.
     direction : Tensor
-        Complex latent eigenvector.
+        Complex eigenvector with ``d`` or ``N * d`` entries.
     perturbation : float
-        Centered finite-difference step.
-    edge_weight : Tensor | None
-        See the function signature / summary for ``edge_weight``.
+        Size of the finite-difference step.
 
     Returns
     -------
-
     Tensor
-        Complex node-feature response."""
+        Complex response with shape ``(N, out_channels)``.
+    """
     direction = direction.to(device=latent.device)
     minimum_norm = torch.finfo(direction.real.dtype).eps
     direction = direction / direction.norm().clamp_min(minimum_norm)
@@ -616,31 +578,30 @@ def _decode_real_direction(
     direction: Tensor,
     perturbation: float,
 ) -> Tensor:
-    """Estimate decoder response to one real latent direction.
+    """Compute the decoder response to one real latent direction.
 
     Parameters
     ----------
-
     model : ModeShapeModel
         Model providing the decoder.
     latent : Tensor
-        Encoded reference state.
+        Encoded reference state with shape ``(N, d)``.
     edge_index : Tensor
-        Graph connectivity.
+        Edges with shape ``(2, E)``.
+    edge_weight : Tensor or None
+        Edge weights with shape ``(E,)``.
     direction : Tensor
-        Real latent direction.
+        Real vector with ``d`` or ``N * d`` entries.
     perturbation : float
-        Centered finite-difference step.
-    edge_weight : Tensor | None
-        See the function signature / summary for ``edge_weight``.
+        Size of the finite-difference step.
 
     Returns
     -------
-
     Tensor
-        Real node-feature response."""
+        Response with shape ``(N, out_channels)``.
+    """
     if direction.numel() == latent.numel() and direction.shape != latent.shape:
-        # Networked spectrum eigenvectors are ``(N·d,)``; reshape to node layout.
+        # Eigenvectors that couple nodes have N * d entries.
         direction = direction.reshape_as(latent)
     if not torch.count_nonzero(direction):
         return torch.zeros(

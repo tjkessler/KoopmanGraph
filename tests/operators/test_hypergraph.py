@@ -19,10 +19,13 @@ from koopman_graph.graph_utils import (
 )
 from koopman_graph.model import GraphKoopmanModel
 from koopman_graph.nn import (
+    DelayEmbeddingEncoder,
     GNNDecoder,
     GNNEncoder,
     HypergraphDecoder,
     HypergraphEncoder,
+    InvariantGeometryEncoder,
+    SimplicialEncoder,
 )
 from koopman_graph.nn.hypergraph import (
     _hypergraph_message_passing,
@@ -503,38 +506,21 @@ def test_hypergraph_rollout_requires_hyperedge_index(
         model.predict(origin, steps=2)
 
 
-def test_delay_hypergraph_encoder_detects_hypergraph_base(
-    synthetic_hyperedge_index: torch.Tensor,
-    synthetic_hypergraph_edge_index: torch.Tensor,
+@pytest.mark.parametrize(
+    "encoder",
+    [
+        HypergraphEncoder(6, 8, 4),
+        SimplicialEncoder(6, 8, 4),
+        InvariantGeometryEncoder(6, 8, 4),
+    ],
+    ids=lambda encoder: type(encoder).__name__,
+)
+def test_delay_wrapper_refuses_encoders_with_other_inputs(
+    encoder: torch.nn.Module,
 ) -> None:
-    """Delay-wrapped hypergraph encoders keep hyperedge encode semantics."""
-    from koopman_graph.nn import DelayEmbeddingEncoder
-
-    base = HypergraphEncoder(in_channels=6, hidden_channels=8, latent_dim=4)
-    encoder = DelayEmbeddingEncoder(base, n_delays=2)
-    model = GraphKoopmanModel(
-        encoder=encoder,
-        decoder=HypergraphDecoder(latent_dim=4, hidden_channels=8, out_channels=3),
-        latent_dim=4,
-        time_step=1.0,
-        koopman="hypergraph",
-        n_delays=2,
-        learn_topology="self_adaptive",
-    )
-    snaps = [
-        Data(
-            x=torch.randn(4, 3),
-            edge_index=synthetic_hypergraph_edge_index,
-            hyperedge_index=synthetic_hyperedge_index,
-        )
-        for _ in range(3)
-    ]
-    sequence = GraphSnapshotSequence(snaps)
-    model.eval()
-    with torch.no_grad():
-        preds = model.predict(sequence[0], steps=1)
-    assert len(preds) == 1
-    assert preds[0].x.shape == (4, 3)
+    """The wrapper passes pairwise edges, which would be read as hyperedges."""
+    with pytest.raises(TypeError, match="cannot wrap"):
+        DelayEmbeddingEncoder(encoder, n_delays=2)
 
 
 def test_hypergraph_mismatched_peers_raise(
@@ -1386,10 +1372,11 @@ def test_backward_sequence_precomputes_one_dense_hypergraph_inverse(
 def test_hyperedge_hat_cache_object_identity(
     synthetic_hyperedge_index: torch.Tensor,
 ) -> None:
-    """Identical incidence storage reuses the same dense Ĥ object (TASK-1515)."""
+    """Equal hyperedges reuse the stored matrix, and callers get copies of it."""
     from koopman_graph.graph_utils import (
         clear_hyperedge_cache,
         dense_hyperedge_normalized_adjacency,
+        topology,
     )
 
     clear_hyperedge_cache()
@@ -1398,21 +1385,25 @@ def test_hyperedge_hat_cache_object_identity(
         num_nodes=4,
         dtype=torch.float32,
     )
+    stored = topology._hat_cache
     second = dense_hyperedge_normalized_adjacency(
         synthetic_hyperedge_index,
         num_nodes=4,
         dtype=torch.float32,
     )
-    assert first is second
+    assert topology._hat_cache is stored
+    assert first is not second
+    assert torch.equal(first, second)
 
 
 def test_hyperedge_hat_cache_invalidates_on_new_incidence(
     synthetic_hyperedge_index: torch.Tensor,
 ) -> None:
-    """A new incidence tensor (new data_ptr) rebuilds Ĥ."""
+    """New incidence rebuilds Ĥ; an equal copy reuses it."""
     from koopman_graph.graph_utils import (
         clear_hyperedge_cache,
         dense_hyperedge_normalized_adjacency,
+        topology,
     )
 
     clear_hyperedge_cache()
@@ -1421,14 +1412,22 @@ def test_hyperedge_hat_cache_invalidates_on_new_incidence(
         num_nodes=4,
         dtype=torch.float32,
     )
+    stored = topology._hat_cache
     cloned = synthetic_hyperedge_index.clone()
     rebuilt = dense_hyperedge_normalized_adjacency(
         cloned,
         num_nodes=4,
         dtype=torch.float32,
     )
-    assert rebuilt is not first
-    torch.testing.assert_close(rebuilt, first, rtol=0.0, atol=0.0)
+    assert topology._hat_cache is stored
+    assert torch.equal(rebuilt, first)
+    cloned[0, 0] = (cloned[0, 0] + 1) % 4
+    changed = dense_hyperedge_normalized_adjacency(
+        cloned,
+        num_nodes=4,
+        dtype=torch.float32,
+    )
+    assert not torch.allclose(changed, first)
 
 
 def test_hyperedge_hat_clear_forces_rebuild(
@@ -1500,7 +1499,7 @@ def test_hyperedge_hat_cache_excluded_from_state_dict(
 # ``test_directed_hypergraph.py``.
 
 _ZHOU_LOSS_ABS = 1e-5
-_GOLDEN_ZHOU_ONE_STEP = 0.9496447443962097
+_GOLDEN_ZHOU_ONE_STEP = 0.5712060332298279
 
 
 def test_zhou_default_one_step_loss_bit_compatible_with_0_10(

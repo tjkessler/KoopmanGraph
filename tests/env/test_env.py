@@ -219,7 +219,8 @@ def test_encoder_weights_unchanged_across_steps() -> None:
         start_index=0,
         max_episode_steps=3,
     )
-    assert all(not p.requires_grad for p in model.encoder.parameters())
+    # The caller's model stays trainable: a later ``fit`` must update it.
+    assert all(p.requires_grad for p in model.encoder.parameters())
 
     env.reset(seed=0)
     for value in (-0.5, 0.2, 0.9):

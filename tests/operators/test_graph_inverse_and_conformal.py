@@ -243,7 +243,7 @@ def test_v06_operator_and_uq_coverage_gaps() -> None:
         ]
 
     tiny.predict = _zero_predict  # type: ignore[method-assign]
-    uq.calibrate([seq], steps=1, alpha=0.1)
+    uq.calibrate([seq] * 9, steps=1, alpha=0.1)
     with pytest.raises(ValueError, match="steps must be"):
         uq.predict_interval(seq[0], steps=0)
     with pytest.raises(ValueError, match="exceeds calibrated"):

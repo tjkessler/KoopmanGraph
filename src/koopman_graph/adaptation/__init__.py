@@ -1,33 +1,11 @@
-"""Online adaptation and latent-state estimation for Koopman models.
+"""Update a fitted model as data arrive, and estimate unobserved nodes.
 
-Capability layout
------------------
-``rls``
-    :class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter` and
-    :class:`~koopman_graph.adaptation.AdaptationStepResult` for recursive
-    least-squares operator updates.
-``kalman``
-    :class:`~koopman_graph.adaptation.FilterResult` plus reference Kalman /
-    RTS numerics (``reference_kalman_filter``, ``rts_smooth``).
-``impute``
-    Heuristic ``graph_diffuse_impute`` neighbor-average warm-start.
-``observer``
-    :class:`~koopman_graph.adaptation.KoopmanObserver` façade for Kalman
-    filtering / smoothing / imputation under ``observation_masks``.
-``joint_observer``
-    :class:`~koopman_graph.adaptation.JointStateTopologyObserver`
-    composing the Kalman observer with group-sparse graph factors or
-    dense RLS. Homomorphism claims require a separable dictionary
-    encoder; default GNN encoders are not separable. Importing this
-    peer loads :mod:`koopman_graph.identification`; RLS and
-    :class:`~koopman_graph.adaptation.KoopmanObserver` stay
-    identification-free at package import.
-
-RLS and observer types (``RecursiveKoopmanAdapter``, ``AdaptationStepResult``,
-``KoopmanObserver``, ``JointStateTopologyObserver``, ``FilterResult``, and
-related helpers) are available from
-this package and are intentionally omitted from root ``koopman_graph.__all__``
-(thin façade; capability-module imports only).
+:class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter` updates the operator from new
+transitions when the system drifts after training.
+:class:`~koopman_graph.adaptation.KoopmanObserver` estimates the latent state of all
+nodes when only some of them report, and can fill in the missing readings.
+:class:`~koopman_graph.adaptation.JointStateTopologyObserver` does both on one window of
+data. The encoder and decoder stay as trained.
 """
 
 from __future__ import annotations
@@ -58,22 +36,22 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    """Lazy-load the joint observer without importing identification.
+    """Import the joint observer on first use.
 
     Parameters
     ----------
     name : str
-        Attribute requested on :mod:`koopman_graph.adaptation`.
+        Name requested from this module.
 
     Returns
     -------
     object
-        Public joint-observer symbol.
+        The requested class.
 
     Raises
     ------
     AttributeError
-        If ``name`` is not a known lazy export.
+        If the module has no such name.
     """
     if name in {"JointObserverResult", "JointStateTopologyObserver"}:
         from koopman_graph.adaptation.joint_observer import (
@@ -89,7 +67,7 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    """Return sorted public names including lazy joint-observer exports.
+    """Return the public names.
 
     Returns
     -------

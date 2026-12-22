@@ -1,35 +1,11 @@
-"""Shared graph-input and latent-propagation helpers (power-user layer).
+"""Helpers for graph inputs, normalized adjacency matrices, and rollouts.
 
-This package is the documented internal utility surface for helpers that were
-previously duplicated or imported as leading-underscore symbols across modules.
-It is importable as ``koopman_graph.graph_utils`` but is **not** part of the
-stable public façade (not listed in ``koopman_graph.__all__``).
-
-Capability layout
------------------
-``topology``
-    Degree / adjacency / Laplacian mathematics and graph-input resolution
-    (``resolve_graph_inputs``, ``snapshot_to_device``, ``L_sym = P - Â``,
-    per-relation ``relation_degree_normalize``,
-    ``synthesize_reverse_edge_types``,
-    ``materialize_reverse_relation_edges``).
-``propagation``
-    Latent advance / inverse, decode helpers, autoregressive rollout, and
-    decoded-rollout → ``Data`` packing (``propagate_latent``,
-    ``autoregressive_latent_rollout``, ``pack_rollout_snapshots``, topology
-    schedules, ``delta_t`` policy).
-``symmetry``
-    Node-orbit partitions for symmetry-adapted operators
-    (``node_orbit_partition``, ``validate_orbit_partition``; ``[symmetry]``
-    extra).
-``representation``
-    Exact-automorphism isotypic projectors
-    (:func:`~koopman_graph.graph_utils.compute_isotypic_decomposition`;
-    requires ``pynauty``; WL methods refused).
-
-Prefer ``from koopman_graph.graph_utils import …``. Peer modules may be imported
-directly for power-user work; do not reach into leading-underscore helpers
-across module boundaries.
+Use them to write your own operator, loss, or evaluation. Three examples:
+:func:`~koopman_graph.graph_utils.resolve_graph_inputs` reads node features and edges
+from any accepted input,
+:func:`~koopman_graph.graph_utils.autoregressive_latent_rollout` steps an operator
+forward, and :func:`~koopman_graph.graph_utils.node_orbit_partition` finds equivalent
+nodes of a graph.
 """
 
 from koopman_graph.graph_utils.propagation import (
@@ -87,6 +63,7 @@ from koopman_graph.graph_utils.topology import (
     dense_relation_normalized_adjacency,
     dense_symmetric_normalized_adjacency,
     dense_symmetric_normalized_laplacian,
+    graph_laplacian_matvec,
     hyperedge_dual_random_walk_matvec,
     hyperedge_forward_random_walk_matvec,
     hyperedge_normalized_adjacency_matvec,
@@ -181,6 +158,7 @@ __all__ = [
     "snapshot_to_device",
     "snapshot_topology_at",
     "symmetric_normalized_adjacency_edge_weights",
+    "graph_laplacian_matvec",
     "symmetric_normalized_adjacency_matvec",
     "symmetric_normalized_laplacian_matvec",
     "validate_orbit_partition",

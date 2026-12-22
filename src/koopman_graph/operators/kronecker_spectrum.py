@@ -1,62 +1,17 @@
-"""Kronecker-sum exact spectrum helpers for networked graph operators.
+"""Exact spectra of graph operators from one small problem per graph eigenvalue.
 
-For the one-tap form (discrete ``K`` or continuous generator ``L``)
+Let ``v`` be an eigenvector of the normalized adjacency ``Â`` with eigenvalue ``λ``.
+Then the network matrix ``Σ_k Â^k ⊗ K_k`` maps ``v ⊗ w`` to ``v ⊗ B(λ) w`` with the
+small matrix ``B(λ) = Σ_k λ^k K_k``. The ``N·d`` eigenvalues of the network are
+therefore those of ``N`` matrices with shape ``(d, d)``, which costs far less than
+decomposing the assembled matrix. The same holds for a generator
+``I ⊗ L_self + Â ⊗ L_nbr``.
 
-.. math::
-
-    M_{\\mathrm{eff}}
-      = I_N \\otimes M_{\\mathrm{self}}
-      + \\widehat{A} \\otimes M_{\\mathrm{nbr}},
-
-if :math:`\\widehat{A} v_i = \\lambda_i v_i` and
-:math:`(M_{\\mathrm{self}} + \\lambda_i M_{\\mathrm{nbr}}) w_{ij}
-= \\mu_{ij} w_{ij}`, then
-
-.. math::
-
-    M_{\\mathrm{eff}} (v_i \\otimes w_{ij}) = \\mu_{ij}\\, (v_i \\otimes w_{ij})
-
-The discrete monomial extension
-:math:`K_{\\mathrm{eff}} = \\sum_{k=0}^{P} \\widehat{A}^{k} \\otimes K_{k}`
-uses the same adjacency eigenpairs with the pencil
-:math:`B(\\lambda_i) = \\sum_{k=0}^{P} \\lambda_i^{k} K_{k}`. That is
-**not** a sum of independent factor eigenvalues
-:math:`\\sum_k \\lambda_i^{k} \\nu_j^{(k)}`.
-
-Assembly uses the package's node-block ``vec`` stacking (C-order
-``Z.reshape(-1)`` with shape ``(N·d,)``, matching
-:meth:`~koopman_graph.operators.graph.GraphKoopmanOperator.effective_matrix`
-/
-:meth:`~koopman_graph.operators.continuous_graph.ContinuousGraphKoopmanOperator.effective_generator`
-and ``torch.kron``). Ambient eigenvector columns are unit-normalized
-``torch.kron(v_i, w_{ij})``. Discrete spectra fill growth rates via
-:func:`~koopman_graph.spectrum_types.compute_spectrum`; continuous generator
-spectra use :func:`~koopman_graph.spectrum_types.compute_generator_spectrum`
-conventions (real-part growth rates). Continuous graph remains the one-tap
-generator form (no polynomial ``L`` reduction here).
-
-Eligibility (callers must gate before use)
------------------------------------------
-* ``sparsity in {"dense", "block_diagonal"}`` (not ``"distributed"``)
-* ``adjacency in {"symmetric", "random_walk"}`` (not dual)
-* Shared self factor only (no orbit / isotypic per-orbit self banks)
-* Discrete polynomial degree :math:`P \\ge 0` is eligible when the
-  gates above hold (single shift)
-
-Honesty
--------
-* Exact when eligible; not a ``sparsity=`` mode and not Arnoldi
-  (``matrix_free`` / ``sparsity="distributed"``). Continuous graph has no
-  Arnoldi spectrum path — ineligible / failed reduction falls back to dense
-  ``effective_generator`` eigendecomposition.
-* Returns ``None`` when the reduction is numerically unreliable so callers
-  can fall back to dense assembly — never a silent wrong spectrum.
-  Structurally ineligible adjacency (dual / unknown) raises ``ValueError``.
-* Random-walk :math:`\\widehat{A}` is checked with a residual on
-  ``eig``; symmetric :math:`\\widehat{A}` uses ``eigh`` (Hermitian) with
-  non-finite checks only.
-* Eigenvector columns are defined up to complex phase; consumers should not
-  assume alignment with dense ``torch.linalg.eig`` phases.
+This needs one ``Â``, so ``adjacency`` must be ``"symmetric"`` or ``"random_walk"``, and
+the same matrices for all nodes. ``GraphKoopmanOperator.spectrum`` and
+``ContinuousGraphKoopmanOperator.spectrum`` use it on their own when it applies. The
+functions return ``None`` when the decomposition of ``Â`` is not accurate enough; then
+decompose the assembled matrix.
 """
 
 from __future__ import annotations
@@ -66,19 +21,22 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.graph_utils.topology import (
+    dense_graph_laplacian,
     dense_random_walk_normalized_adjacency,
     dense_symmetric_normalized_adjacency,
 )
 from koopman_graph.operators.graph_types import (
-    GRAPH_ADJACENCY_MODES,
+    DISCRETE_GRAPH_ADJACENCY_MODES,
     GraphAdjacency,
     GraphSparsity,
 )
-from koopman_graph.spectrum_types import KoopmanSpectrum
+from koopman_graph.spectrum_types import KoopmanSpectrum, generator_mode_order
 
 __all__ = [
     "DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL",
+    "adjacency_factor_eigenvalues",
     "eigenvalues_k_eff_kronecker_polynomial",
     "eigenvalues_k_eff_kronecker_sum",
     "kronecker_sum_spectrum_eligible",
@@ -87,12 +45,13 @@ __all__ = [
     "spectrum_l_eff_kronecker_sum",
 ]
 
-# Frobenius residual ||Â V - V Λ||_F / ||Â V||_F for random-walk eig.
-# Justified as a loose float32 diagonalization sanity check (not a certificate).
+# Largest accepted ||Â V - V Λ||_F / ||Â V||_F. Loose enough for single precision.
 DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL = 1e-4
 
 _ELIGIBLE_SPARSITY: frozenset[str] = frozenset({"dense", "block_diagonal"})
-_ELIGIBLE_ADJACENCY: frozenset[str] = frozenset({"symmetric", "random_walk"})
+_ELIGIBLE_ADJACENCY: frozenset[str] = frozenset(
+    {"symmetric", "random_walk", "laplacian"}
+)
 
 
 def kronecker_sum_spectrum_eligible(
@@ -101,26 +60,24 @@ def kronecker_sum_spectrum_eligible(
     sparsity: GraphSparsity | str,
     shared_self: bool,
 ) -> bool:
-    """Return whether the Kronecker-sum exact spectrum path may be used.
+    """Return whether the spectrum of a graph operator splits into small problems.
 
     Parameters
     ----------
-    adjacency : {"symmetric", "random_walk", "dual_random_walk"}
-        Neighbor-coupling normalization. Dual mode has two non-commuting
-        adjacency factors and is never eligible.
+    adjacency : {"symmetric", "random_walk", "dual_random_walk", "laplacian"}
+        How the adjacency is normalized. ``"dual_random_walk"`` uses two matrices that
+        do not commute, so it never qualifies.
     sparsity : {"dense", "block_diagonal", "distributed"}
-        Operator realization. ``"distributed"`` keeps the Arnoldi surrogate.
+        How the operator is applied. ``"distributed"`` uses an iterative method instead.
     shared_self : bool
-        ``True`` when the self term is a single shared ``K_self``
-        (``I ⊗ K_self``). ``False`` when orbit / isotypic per-orbit self
-        banks replace that structure.
+        Whether all nodes share ``K_self``. With an orbit partition they do not.
 
     Returns
     -------
     bool
-        ``True`` only when shared-self single-adjacency eligibility holds.
+        ``True`` when the functions of this module apply.
     """
-    if adjacency not in GRAPH_ADJACENCY_MODES:
+    if adjacency not in DISCRETE_GRAPH_ADJACENCY_MODES:
         return False
     if sparsity not in {"dense", "block_diagonal", "distributed"}:
         return False
@@ -137,28 +94,28 @@ def _factors_finite(*tensors: Tensor) -> bool:
     Parameters
     ----------
     *tensors : Tensor
-        Tensors to check elementwise for finiteness.
+        Tensors to check.
 
     Returns
     -------
     bool
-        ``True`` when every element of every tensor is finite.
+        ``True`` when all entries are finite.
     """
     return all(bool(torch.isfinite(tensor).all().item()) for tensor in tensors)
 
 
 def _complex_dtype(dtype: torch.dtype) -> torch.dtype:
-    """Map a real floating dtype to its complex counterpart.
+    """Return the complex type that matches a real one.
 
     Parameters
     ----------
     dtype : torch.dtype
-        Real floating dtype (``float32`` or ``float64``).
+        ``float32`` or ``float64``.
 
     Returns
     -------
     torch.dtype
-        Matching complex dtype (``complex64`` or ``complex128``).
+        ``complex64`` or ``complex128``.
     """
     return torch.complex64 if dtype == torch.float32 else torch.complex128
 
@@ -168,22 +125,22 @@ def _random_walk_eigendecomposition(
     *,
     residual_tol: float,
 ) -> tuple[Tensor, Tensor] | None:
-    """Eigendecompose a (possibly non-symmetric) adjacency with residual check.
+    """Decompose a matrix that need not be symmetric, and check the result.
 
     Parameters
     ----------
     adj : Tensor
-        Dense :math:`N \\times N` random-walk normalized adjacency.
+        Normalized adjacency with shape ``(N, N)``.
     residual_tol : float
-        Maximum allowed relative Frobenius residual.
+        Largest accepted relative residual.
 
     Returns
     -------
-    tuple[Tensor, Tensor] or None
-        ``(eigenvalues, eigenvectors)`` with columns of ``eigenvectors`` the
-        right eigenvectors, or ``None`` if the factorization is unusable.
+    tuple of Tensor or None
+        Eigenvalues, and eigenvectors in columns. ``None`` when they are not accurate
+        enough.
     """
-    eigenvalues, eigenvectors = torch.linalg.eig(adj)
+    eigenvalues, eigenvectors = _linalg.eig(adj)
     if not _factors_finite(eigenvalues, eigenvectors):
         return None
     reconstructed = eigenvectors @ torch.diag(eigenvalues)
@@ -206,33 +163,37 @@ def _adjacency_eigenpairs(
     dtype: torch.dtype,
     residual_tol: float,
 ) -> tuple[Tensor, Tensor] | None:
-    """Return eigenpairs of :math:`\\widehat{A}`, or ``None`` on failure.
+    """Return eigenvalues and eigenvectors of the normalized adjacency.
 
     Parameters
     ----------
     edge_index : Tensor
-        COO edge index of shape ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes ``N``.
-    adjacency : {"symmetric", "random_walk"} or str
-        Normalized adjacency mode (eligible Kronecker modes only).
+        Number of nodes ``N``.
+    adjacency : {"symmetric", "random_walk"}
+        How the adjacency is normalized.
     edge_weight : Tensor or None
-        Optional edge weights of length ``E``.
+        Edge weights with shape ``(num_edges,)``.
     dtype : torch.dtype
-        Real floating dtype for dense adjacency assembly.
+        Real type of the adjacency matrix.
     residual_tol : float
-        Relative Frobenius residual threshold for non-symmetric
-        eigendecomposition.
+        Largest accepted relative residual.
 
     Returns
     -------
-    tuple[Tensor, Tensor] or None
-        Complex ``(eigenvalues, eigenvectors)`` with eigenvector columns, or
-        ``None`` when the factorization is unusable.
+    tuple of Tensor or None
+        Complex eigenvalues, and eigenvectors in columns. ``None`` when they are not
+        accurate enough.
     """
     complex_dtype = _complex_dtype(dtype)
-    if adjacency == "symmetric":
-        adj = dense_symmetric_normalized_adjacency(
+    if adjacency in ("symmetric", "laplacian"):
+        assemble = (
+            dense_symmetric_normalized_adjacency
+            if adjacency == "symmetric"
+            else dense_graph_laplacian
+        )
+        adj = assemble(
             edge_index,
             num_nodes,
             edge_weight=edge_weight,
@@ -240,7 +201,10 @@ def _adjacency_eigenpairs(
         )
         if not _factors_finite(adj):
             return None
-        eigenvalues, eigenvectors = torch.linalg.eigh(adj)
+        if not torch.allclose(adj, adj.T, atol=1e-6, rtol=1e-5):
+            # With one-way edges the eigenvalues are complex in general.
+            return _random_walk_eigendecomposition(adj, residual_tol=residual_tol)
+        eigenvalues, eigenvectors = _linalg.eigh(adj)
         if not _factors_finite(eigenvalues, eigenvectors):
             return None
         return (
@@ -264,24 +228,23 @@ def _adjacency_eigenpairs(
 
 
 def _require_eligible_adjacency(adjacency: GraphAdjacency | str) -> None:
-    """Raise when adjacency is not a single commuting shift.
+    """Raise an error if ``adjacency`` uses more than one matrix.
 
     Parameters
     ----------
-    adjacency : {"symmetric", "random_walk", "dual_random_walk"} or str
-        Requested neighbor-coupling mode.
+    adjacency : str
+        How the adjacency is normalized.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is not ``"symmetric"`` or ``"random_walk"``. Dual
-        random-walk has two non-commuting shifts.
+        If ``adjacency`` is ``"dual_random_walk"`` or unknown.
     """
     if adjacency in _ELIGIBLE_ADJACENCY:
         return
     msg = (
         "Kronecker-sum spectrum requires adjacency in "
-        "{'symmetric', 'random_walk'}; received "
+        "{'symmetric', 'random_walk', 'laplacian'}; received "
         f"{adjacency!r}. Dual random-walk has two non-commuting "
         "shifts; use dense effective_matrix eigendecomposition."
     )
@@ -289,38 +252,31 @@ def _require_eligible_adjacency(adjacency: GraphAdjacency | str) -> None:
 
 
 def _factor_pencil(lam: Tensor, hop_matrices: Sequence[Tensor]) -> Tensor:
-    """Return the latent pencil :math:`B(\\lambda) = \\sum_k \\lambda^k K_k`.
-
-    Length-1 and length-2 cases use the closed forms of the historical
-    one-tap helper so :math:`P=1` floats stay bit-identical.
+    """Return the small matrices :math:`B(\\lambda) = \\sum_k \\lambda^k K_k`.
 
     Parameters
     ----------
     lam : Tensor
-        Scalar adjacency eigenvalue (0-d).
+        Eigenvalues of the adjacency, with any shape.
     hop_matrices : sequence of Tensor
-        Complex hop factors ``(K_0, ..., K_P)`` of common shape ``(d, d)``.
+        Complex matrices ``(K_0, …, K_P)`` of the same shape ``(d, d)``.
 
     Returns
     -------
     Tensor
-        Pencil of shape ``(d, d)``.
+        Matrices with shape ``(*lam.shape, d, d)``.
     """
-    n_hops = len(hop_matrices)
-    if n_hops == 1:
-        return hop_matrices[0]
-    block = hop_matrices[0] + lam * hop_matrices[1]
-    if n_hops == 2:
-        return block
-    power = lam * lam
-    for index in range(2, n_hops):
-        block = block + power * hop_matrices[index]
-        if index + 1 < n_hops:
-            power = power * lam
+    shift = lam.reshape(*lam.shape, 1, 1)
+    block = hop_matrices[0].expand(*lam.shape, *hop_matrices[0].shape)
+    power = shift
+    for index, matrix in enumerate(hop_matrices[1:], start=1):
+        block = block + power * matrix
+        if index + 1 < len(hop_matrices):
+            power = power * shift
     return block
 
 
-def _k_eff_eigenpairs_kronecker_polynomial(
+def _factor_pencil_blocks(
     *,
     hop_matrices: Sequence[Tensor],
     edge_index: Tensor,
@@ -328,34 +284,34 @@ def _k_eff_eigenpairs_kronecker_polynomial(
     adjacency: GraphAdjacency | str,
     edge_weight: Tensor | None,
     residual_tol: float,
-) -> tuple[Tensor, Tensor] | None:
-    """Assemble unsorted ambient eigenpairs via the polynomial pencil.
+) -> tuple[Tensor, Tensor, Tensor] | None:
+    """Check the arguments and build the small matrix of every graph eigenvalue.
 
     Parameters
     ----------
     hop_matrices : sequence of Tensor
-        Square hop factors ``(K_0, ..., K_P)`` of common shape ``(d, d)``.
+        Matrices ``(K_0, …, K_P)`` of the same shape ``(d, d)``.
     edge_index : Tensor
-        COO edge index of shape ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes ``N``.
-    adjacency : {"symmetric", "random_walk"} or str
-        Normalized adjacency mode. Dual / unknown modes raise.
+        Number of nodes ``N``.
+    adjacency : {"symmetric", "random_walk"}
+        How the adjacency is normalized.
     edge_weight : Tensor or None
-        Optional edge weights of length ``E``.
+        Edge weights with shape ``(num_edges,)``.
     residual_tol : float
-        Relative residual threshold for adjacency eigendecomposition.
+        Largest accepted relative residual of the eigenvectors of ``Â``.
 
     Returns
     -------
-    tuple[Tensor, Tensor] or None
-        ``(eigenvalues, eigenvectors)`` with shapes ``(N·d,)`` and
-        ``(N·d, N·d)`` (unit columns), or ``None`` on numerical failure.
+    tuple of Tensor or None
+        Eigenvalues ``λ_i`` of ``Â``, matrices ``B(λ_i)`` with shape ``(N, d, d)``, and
+        eigenvectors of ``Â`` in columns. ``None`` when they are not accurate enough.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is structurally ineligible (dual / unknown).
+        If ``adjacency`` is not ``"symmetric"`` or ``"random_walk"``.
     """
     _require_eligible_adjacency(adjacency)
     hops = tuple(hop_matrices)
@@ -383,34 +339,70 @@ def _k_eff_eigenpairs_kronecker_polynomial(
     if adj_pairs is None:
         return None
     adj_eigs, adj_vecs = adj_pairs
-
-    latent_dim = first.shape[0]
     factor_dtype = _complex_dtype(first.dtype)
-    hops_c = tuple(matrix.to(dtype=factor_dtype) for matrix in hops)
-    ambient_dim = num_nodes * latent_dim
+    blocks = _factor_pencil(
+        adj_eigs.to(dtype=factor_dtype),
+        tuple(matrix.to(dtype=factor_dtype) for matrix in hops),
+    )
+    return adj_eigs, blocks, adj_vecs
 
-    eigenvalues: list[Tensor] = []
-    eigenvectors: list[Tensor] = []
-    for index, lam in enumerate(adj_eigs):
-        block = _factor_pencil(lam, hops_c)
-        block_eigs, block_vecs = torch.linalg.eig(block)
-        if not _factors_finite(block_eigs, block_vecs):
-            return None
-        node_vec = adj_vecs[:, index]
-        for mode in range(latent_dim):
-            ambient = torch.kron(node_vec, block_vecs[:, mode])
-            norm = torch.linalg.vector_norm(ambient).clamp_min(1e-30)
-            ambient = ambient / norm
-            if not _factors_finite(ambient):
-                return None
-            eigenvalues.append(block_eigs[mode].reshape(()))
-            eigenvectors.append(ambient)
 
-    evals = torch.stack(eigenvalues)
-    evecs = torch.stack(eigenvectors, dim=1)
-    if evals.numel() != ambient_dim or evecs.shape != (ambient_dim, ambient_dim):
+def _k_eff_eigenpairs_kronecker_polynomial(
+    *,
+    hop_matrices: Sequence[Tensor],
+    edge_index: Tensor,
+    num_nodes: int,
+    adjacency: GraphAdjacency | str,
+    edge_weight: Tensor | None,
+    residual_tol: float,
+) -> tuple[Tensor, Tensor] | None:
+    """Return eigenvalues and modes of ``Σ_k Â^k ⊗ K_k``, not sorted.
+
+    Parameters
+    ----------
+    hop_matrices : sequence of Tensor
+        Matrices ``(K_0, …, K_P)`` of the same shape ``(d, d)``.
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``.
+    num_nodes : int
+        Number of nodes ``N``.
+    adjacency : {"symmetric", "random_walk"}
+        How the adjacency is normalized.
+    edge_weight : Tensor or None
+        Edge weights with shape ``(num_edges,)``.
+    residual_tol : float
+        Largest accepted relative residual of the eigenvectors of ``Â``.
+
+    Returns
+    -------
+    tuple of Tensor or None
+        Eigenvalues with shape ``(N·d,)`` and unit eigenvectors in the columns of an
+        ``(N·d, N·d)`` matrix, or ``None`` when they are not accurate enough.
+
+    Raises
+    ------
+    ValueError
+        If ``adjacency`` is not ``"symmetric"`` or ``"random_walk"``.
+    """
+    assembled = _factor_pencil_blocks(
+        hop_matrices=hop_matrices,
+        edge_index=edge_index,
+        num_nodes=num_nodes,
+        adjacency=adjacency,
+        edge_weight=edge_weight,
+        residual_tol=residual_tol,
+    )
+    if assembled is None:
         return None
-    return evals, evecs
+    _, blocks, node_vectors = assembled
+    block_eigs, block_vecs = _linalg.eig(blocks)
+    if not _factors_finite(block_eigs, block_vecs):
+        return None
+    # Column (i, m) is kron(u_i, v_{i,m}), with the states stacked node by node.
+    ambient = torch.einsum("ni,iem->neim", node_vectors, block_vecs)
+    evecs = ambient.reshape(num_nodes * blocks.shape[-1], -1)
+    norms = torch.linalg.vector_norm(evecs, dim=0).clamp_min(1e-30)
+    return block_eigs.reshape(-1), evecs / norms
 
 
 def _k_eff_eigenpairs_kronecker_sum(
@@ -423,38 +415,35 @@ def _k_eff_eigenpairs_kronecker_sum(
     edge_weight: Tensor | None,
     residual_tol: float,
 ) -> tuple[Tensor, Tensor] | None:
-    """Assemble unsorted ambient eigenpairs via the one-tap Kronecker sum.
-
-    Thin wrapper over :func:`_k_eff_eigenpairs_kronecker_polynomial` with
-    hop factors ``(k_self, k_nbr)``.
+    """Return eigenvalues and modes for one self and one neighbor matrix.
 
     Parameters
     ----------
     k_self : Tensor
-        Shared self factor of shape ``(d, d)``.
+        Self matrix with shape ``(d, d)``.
     k_nbr : Tensor
-        Neighbor factor of shape ``(d, d)``.
+        Neighbor matrix with shape ``(d, d)``.
     edge_index : Tensor
-        COO edge index of shape ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes ``N``.
-    adjacency : {"symmetric", "random_walk"} or str
-        Normalized adjacency mode.
+        Number of nodes ``N``.
+    adjacency : {"symmetric", "random_walk"}
+        How the adjacency is normalized.
     edge_weight : Tensor or None
-        Optional edge weights of length ``E``.
+        Edge weights with shape ``(num_edges,)``.
     residual_tol : float
-        Relative residual threshold for adjacency eigendecomposition.
+        Largest accepted relative residual of the eigenvectors of ``Â``.
 
     Returns
     -------
-    tuple[Tensor, Tensor] or None
-        ``(eigenvalues, eigenvectors)`` with shapes ``(N·d,)`` and
-        ``(N·d, N·d)`` (unit columns), or ``None`` on failure.
+    tuple of Tensor or None
+        Eigenvalues with shape ``(N·d,)`` and unit eigenvectors in the columns of an
+        ``(N·d, N·d)`` matrix, or ``None`` when they are not accurate enough.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is structurally ineligible (dual / unknown).
+        If ``adjacency`` is not ``"symmetric"`` or ``"random_walk"``.
     """
     return _k_eff_eigenpairs_kronecker_polynomial(
         hop_matrices=(k_self, k_nbr),
@@ -470,19 +459,19 @@ def _discrete_spectrum_from_eigenpairs(
     pairs: tuple[Tensor, Tensor],
     time_step: float,
 ) -> KoopmanSpectrum:
-    """Sort eigenpairs by descending magnitude and fill discrete rates.
+    """Sort eigenvalues by magnitude and compute growth rates and frequencies.
 
     Parameters
     ----------
     pairs : tuple of Tensor
-        Unsorted ``(eigenvalues, eigenvectors)`` from the Kronecker core.
+        Eigenvalues and eigenvectors.
     time_step : float
-        Positive discrete sampling interval.
+        Time between snapshots.
 
     Returns
     -------
     KoopmanSpectrum
-        Magnitude-sorted spectrum with growth rates and frequencies.
+        Spectrum with the largest magnitude first.
     """
     eigenvalues, eigenvectors = pairs
     magnitudes = eigenvalues.abs()
@@ -512,43 +501,38 @@ def eigenvalues_k_eff_kronecker_sum(
     edge_weight: Tensor | None = None,
     residual_tol: float = DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL,
 ) -> Tensor | None:
-    """Compute :math:`K_{\\mathrm{eff}}` eigenvalues via Kronecker-sum reduction.
+    """Return the eigenvalues of ``I ⊗ K_self + Â ⊗ K_nbr``.
 
-    Thin wrapper over the shared eigenpair core for the one-tap map
-    :math:`I\\otimes K_{\\mathrm{self}} + \\widehat{A}\\otimes K_{\\mathrm{nbr}}`.
-    Does **not** check ``sparsity`` / orbit eligibility — callers must gate
-    with :func:`kronecker_sum_spectrum_eligible` (and ``shared_self``)
-    first. Returns ``None`` when the reduction is numerically unreliable
-    so the caller can fall back to dense assembly.
+    The case ``P = 1`` of :func:`eigenvalues_k_eff_kronecker_polynomial`.
 
     Parameters
     ----------
     k_self : Tensor
-        Shared self factor with shape ``(d, d)``.
+        Self matrix with shape ``(d, d)``.
     k_nbr : Tensor
-        Neighbor factor with shape ``(d, d)``.
+        Neighbor matrix with shape ``(d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     adjacency : {"symmetric", "random_walk"}
-        Single-factor adjacency mode. Dual mode raises.
+        How the adjacency is normalized.
     edge_weight : Tensor or None, optional
-        Optional edge weights ``(E,)``.
+        Edge weights with shape ``(num_edges,)``.
     residual_tol : float, optional
-        Random-walk adjacency residual tolerance. Default
-        :data:`DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL`.
+        Largest accepted relative residual of the eigenvectors of ``Â``. Default is
+        ``1e-4``.
 
     Returns
     -------
     Tensor or None
-        Complex eigenvalues with shape ``(N·d,)`` (unsorted), or ``None``
-        when the reduction is unreliable.
+        Complex eigenvalues with shape ``(N·d,)``, not sorted, or ``None`` when they are
+        not accurate enough.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is dual or otherwise not a single commuting shift.
+        If ``adjacency`` is not ``"symmetric"`` or ``"random_walk"``.
     """
     return eigenvalues_k_eff_kronecker_polynomial(
         hop_matrices=(k_self, k_nbr),
@@ -569,42 +553,37 @@ def eigenvalues_k_eff_kronecker_polynomial(
     edge_weight: Tensor | None = None,
     residual_tol: float = DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL,
 ) -> Tensor | None:
-    """Compute polynomial :math:`K_{\\mathrm{eff}}` eigenvalues via Kronecker reduction.
-
-    Uses :math:`B(\\lambda_i)=\\sum_k \\lambda_i^k K_k` on each adjacency
-    eigenpair. That is **not** a sum of independent factor eigenvalues.
-    Does **not** check ``sparsity`` / orbit eligibility — callers must gate
-    with :func:`kronecker_sum_spectrum_eligible`. Returns ``None`` when
-    the reduction is numerically unreliable.
+    """Return the eigenvalues of ``Σ_k Â^k ⊗ K_k``.
 
     Parameters
     ----------
     hop_matrices : sequence of Tensor
-        Square hop factors ``(K_0, ..., K_P)`` of common shape ``(d, d)``.
-        Length 1 is the self-only map; length 2 is the one-tap sum.
+        Matrices ``(K_0, …, K_P)`` of the same shape ``(d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
-    adjacency : {"symmetric", "random_walk"}
-        Single-factor adjacency mode. Dual mode raises.
+        Number of nodes ``N``.
+    adjacency : {"symmetric", "random_walk", "laplacian"}
+        How the adjacency is normalized. With ``"laplacian"``, ``Â`` stands for
+        ``D_out - A``.
     edge_weight : Tensor or None, optional
-        Optional edge weights ``(E,)``.
+        Edge weights with shape ``(num_edges,)``.
     residual_tol : float, optional
-        Random-walk adjacency residual tolerance.
+        Largest accepted relative residual of the eigenvectors of ``Â``. Default is
+        ``1e-4``.
 
     Returns
     -------
     Tensor or None
-        Complex eigenvalues with shape ``(N·d,)`` (unsorted), or ``None``
-        when the reduction is unreliable.
+        Complex eigenvalues with shape ``(N·d,)``, not sorted. ``None`` when they are
+        not accurate enough, or when the matrices are not finite or differ in shape.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is dual or otherwise not a single commuting shift.
+        If ``adjacency`` is ``"dual_random_walk"`` or unknown.
     """
-    pairs = _k_eff_eigenpairs_kronecker_polynomial(
+    pairs = adjacency_factor_eigenvalues(
         hop_matrices=hop_matrices,
         edge_index=edge_index,
         num_nodes=num_nodes,
@@ -612,9 +591,67 @@ def eigenvalues_k_eff_kronecker_polynomial(
         edge_weight=edge_weight,
         residual_tol=residual_tol,
     )
-    if pairs is None:
+    return None if pairs is None else pairs[1].reshape(-1)
+
+
+def adjacency_factor_eigenvalues(
+    *,
+    hop_matrices: Sequence[Tensor],
+    edge_index: Tensor,
+    num_nodes: int,
+    adjacency: GraphAdjacency | str,
+    edge_weight: Tensor | None = None,
+    residual_tol: float = DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL,
+) -> tuple[Tensor, Tensor] | None:
+    """Return the eigenvalues of the network, grouped by graph eigenvalue.
+
+    Shows how each spatial pattern of the graph grows or decays. The eigenvectors of the
+    network are not formed, so this needs less memory than a full decomposition.
+
+    Parameters
+    ----------
+    hop_matrices : sequence of Tensor
+        Matrices ``(K_0, …, K_P)`` of the same shape ``(d, d)``.
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``.
+    num_nodes : int
+        Number of nodes ``N``.
+    adjacency : {"symmetric", "random_walk", "laplacian"}
+        How the adjacency is normalized. With ``"laplacian"``, ``Â`` stands for
+        ``D_out - A``.
+    edge_weight : Tensor or None, optional
+        Edge weights with shape ``(num_edges,)``.
+    residual_tol : float, optional
+        Largest accepted relative residual of the eigenvectors of ``Â``. Default is
+        ``1e-4``.
+
+    Returns
+    -------
+    tuple of Tensor or None
+        Eigenvalues ``λ_i`` of ``Â`` with shape ``(N,)``, and eigenvalues of ``B(λ_i)``
+        with shape ``(N, d)``. ``None`` when they are not accurate enough, or when the
+        matrices are not finite or differ in shape.
+
+    Raises
+    ------
+    ValueError
+        If ``adjacency`` is ``"dual_random_walk"`` or unknown.
+    """
+    assembled = _factor_pencil_blocks(
+        hop_matrices=hop_matrices,
+        edge_index=edge_index,
+        num_nodes=num_nodes,
+        adjacency=adjacency,
+        edge_weight=edge_weight,
+        residual_tol=residual_tol,
+    )
+    if assembled is None:
         return None
-    return pairs[0]
+    adjacency_eigenvalues, blocks, _ = assembled
+    eigenvalues = _linalg.eigvals(blocks)
+    if not _factors_finite(eigenvalues):
+        return None
+    return adjacency_eigenvalues, eigenvalues
 
 
 def spectrum_k_eff_kronecker_polynomial(
@@ -627,44 +664,41 @@ def spectrum_k_eff_kronecker_polynomial(
     time_step: float = 1.0,
     residual_tol: float = DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL,
 ) -> KoopmanSpectrum | None:
-    """Exact polynomial :math:`K_{\\mathrm{eff}}` spectrum via Kronecker reduction.
+    """Return the spectrum of ``Σ_k Â^k ⊗ K_k`` with its modes.
 
-    Builds ambient eigenvectors as unit-normalized ``kron(v_i, w_ij)``
-    from :math:`B(\\lambda_i)=\\sum_k \\lambda_i^k K_k`, sorts by
-    descending magnitude, and fills growth rates / frequencies with the
-    same discrete conventions as
-    :func:`~koopman_graph.spectrum_types.compute_spectrum`.
-
-    Does **not** check ``sparsity`` / orbit eligibility — callers must gate
-    with :func:`kronecker_sum_spectrum_eligible`. Returns ``None`` when the
-    reduction is numerically unreliable.
+    The result has the form of :func:`~koopman_graph.compute_spectrum`, without
+    ``diagnostics``.
 
     Parameters
     ----------
     hop_matrices : sequence of Tensor
-        Square hop factors ``(K_0, ..., K_P)`` of common shape ``(d, d)``.
+        Matrices ``(K_0, …, K_P)`` of the same shape ``(d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
-    adjacency : {"symmetric", "random_walk"}
-        Single-factor adjacency mode. Dual mode raises.
+        Number of nodes ``N``.
+    adjacency : {"symmetric", "random_walk", "laplacian"}
+        How the adjacency is normalized. With ``"laplacian"``, ``Â`` stands for
+        ``D_out - A``.
     edge_weight : Tensor or None, optional
-        Optional edge weights ``(E,)``.
+        Edge weights with shape ``(num_edges,)``.
     time_step : float, optional
-        Positive discrete sampling interval for growth rates / frequencies.
+        Time between snapshots, positive. Default is ``1.0``.
     residual_tol : float, optional
-        Random-walk adjacency residual tolerance.
+        Largest accepted relative residual of the eigenvectors of ``Â``. Default is
+        ``1e-4``.
 
     Returns
     -------
     KoopmanSpectrum or None
-        Magnitude-sorted spectrum with ambient eigenvectors, or ``None``.
+        Spectrum with the largest magnitude first. ``None`` when it is not accurate
+        enough, when the matrices are not finite or differ in shape, or when
+        ``time_step`` is not positive.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is dual or otherwise not a single commuting shift.
+        If ``adjacency`` is ``"dual_random_walk"`` or unknown.
     """
     if time_step <= 0:
         return None
@@ -692,46 +726,40 @@ def spectrum_k_eff_kronecker_sum(
     time_step: float = 1.0,
     residual_tol: float = DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL,
 ) -> KoopmanSpectrum | None:
-    """Exact one-tap :math:`K_{\\mathrm{eff}}` spectrum via Kronecker-sum reduction.
+    """Return the spectrum of ``I ⊗ K_self + Â ⊗ K_nbr`` with its modes.
 
-    Thin wrapper over :func:`spectrum_k_eff_kronecker_polynomial` with hop
-    factors ``(k_self, k_nbr)``. Builds ambient eigenvectors as
-    unit-normalized ``kron(v_i, w_ij)``, sorts by descending magnitude,
-    and fills growth rates / frequencies with the same discrete
-    conventions as :func:`~koopman_graph.spectrum_types.compute_spectrum`.
-
-    Does **not** check ``sparsity`` / orbit eligibility — callers must gate
-    with :func:`kronecker_sum_spectrum_eligible`. Returns ``None`` when the
-    reduction is numerically unreliable.
+    The case ``P = 1`` of :func:`spectrum_k_eff_kronecker_polynomial`.
 
     Parameters
     ----------
     k_self : Tensor
-        Shared self factor with shape ``(d, d)``.
+        Self matrix with shape ``(d, d)``.
     k_nbr : Tensor
-        Neighbor factor with shape ``(d, d)``.
+        Neighbor matrix with shape ``(d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     adjacency : {"symmetric", "random_walk"}
-        Single-factor adjacency mode. Dual mode raises.
+        How the adjacency is normalized.
     edge_weight : Tensor or None, optional
-        Optional edge weights ``(E,)``.
+        Edge weights with shape ``(num_edges,)``.
     time_step : float, optional
-        Positive discrete sampling interval for growth rates / frequencies.
+        Time between snapshots, positive. Default is ``1.0``.
     residual_tol : float, optional
-        Random-walk adjacency residual tolerance.
+        Largest accepted relative residual of the eigenvectors of ``Â``. Default is
+        ``1e-4``.
 
     Returns
     -------
     KoopmanSpectrum or None
-        Magnitude-sorted spectrum with ambient eigenvectors, or ``None``.
+        Spectrum with the largest magnitude first, or ``None`` when it is not accurate
+        enough.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is dual or otherwise not a single commuting shift.
+        If ``adjacency`` is not ``"symmetric"`` or ``"random_walk"``.
     """
     return spectrum_k_eff_kronecker_polynomial(
         hop_matrices=(k_self, k_nbr),
@@ -754,48 +782,40 @@ def spectrum_l_eff_kronecker_sum(
     edge_weight: Tensor | None = None,
     residual_tol: float = DEFAULT_KRONECKER_ADJ_RESIDUAL_TOL,
 ) -> KoopmanSpectrum | None:
-    """Exact :math:`L_{\\mathrm{eff}}` spectrum via one-tap Kronecker-sum reduction.
+    """Return the spectrum of the generator ``I ⊗ L_self + Â ⊗ L_nbr`` with its modes.
 
-    Reuses the same eigenpair core as :func:`spectrum_k_eff_kronecker_sum`
-    (identical Kronecker-sum algebra for generator factors). Continuous
-    graph remains the one-tap generator form; there is no polynomial
-    :math:`L` reduction here. Sorts by descending magnitude and fills
-    growth rates / frequencies with the same continuous conventions as
-    :func:`~koopman_graph.spectrum_types.compute_generator_spectrum`
-    (``growth_rates = Re(λ)``, ``frequencies = Im(λ)/(2π)``,
-    ``time_step=1.0``).
-
-    Does **not** check ``sparsity`` eligibility — callers must gate with
-    :func:`kronecker_sum_spectrum_eligible`. Returns ``None`` when the
-    reduction is numerically unreliable.
+    The result has the form of
+    :func:`~koopman_graph.analysis.compute_generator_spectrum`: growth rates are real
+    parts, and frequencies are imaginary parts divided by ``2π``.
 
     Parameters
     ----------
     l_self : Tensor
-        Shared self generator with shape ``(d, d)``.
+        Self generator with shape ``(d, d)``.
     l_nbr : Tensor
         Neighbor generator with shape ``(d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     adjacency : {"symmetric", "random_walk"}
-        Single-factor adjacency mode. Dual mode raises.
+        How the adjacency is normalized.
     edge_weight : Tensor or None, optional
-        Optional edge weights ``(E,)``.
+        Edge weights with shape ``(num_edges,)``.
     residual_tol : float, optional
-        Random-walk adjacency residual tolerance.
+        Largest accepted relative residual of the eigenvectors of ``Â``. Default is
+        ``1e-4``.
 
     Returns
     -------
     KoopmanSpectrum or None
-        Magnitude-sorted generator spectrum with ambient eigenvectors, or
-        ``None``.
+        Spectrum with the slowest decay first, or ``None`` when it is not accurate
+        enough.
 
     Raises
     ------
     ValueError
-        If ``adjacency`` is dual or otherwise not a single commuting shift.
+        If ``adjacency`` is not ``"symmetric"`` or ``"random_walk"``.
     """
     pairs = _k_eff_eigenpairs_kronecker_polynomial(
         hop_matrices=(l_self, l_nbr),
@@ -808,11 +828,10 @@ def spectrum_l_eff_kronecker_sum(
     if pairs is None:
         return None
     eigenvalues, eigenvectors = pairs
-    magnitudes = eigenvalues.abs()
-    order = torch.argsort(magnitudes, descending=True)
+    order = generator_mode_order(eigenvalues)
     eigenvalues = eigenvalues[order]
     eigenvectors = eigenvectors[:, order]
-    magnitudes = magnitudes[order]
+    magnitudes = eigenvalues.abs()
     growth_rates = eigenvalues.real
     frequencies = eigenvalues.imag / (2 * torch.pi)
     return KoopmanSpectrum(
@@ -822,4 +841,5 @@ def spectrum_l_eff_kronecker_sum(
         growth_rates=growth_rates,
         frequencies=frequencies,
         time_step=1.0,
+        is_generator=True,
     )

@@ -1,67 +1,17 @@
-"""Uncertainty quantification peers for KoopmanGraph.
+"""Prediction intervals for Koopman forecasts, and scores to check them.
 
-Capability layout
------------------
-``common``
-    Shared non-private helpers and result types
-    (:class:`~koopman_graph.uq.PredictionInterval`,
-    :func:`~koopman_graph.uq.quantile_levels`,
-    :func:`~koopman_graph.uq.snapshot_with_features`,
-    :func:`~koopman_graph.uq.hetero_snapshot_with_features`) used by ensemble
-    and latent-Gaussian peers — no cross-module leading-``_`` imports and no
-    peer-to-peer import of the shared interval type.
-``ensemble``
-    :class:`~koopman_graph.uq.EnsembleGraphKoopmanModel` deep ensembles with
-    empirical predictive intervals, plus
-    :func:`~koopman_graph.uq.empirical_coverage` and the optional
-    :class:`~koopman_graph.uq.IntervalForecastModel` Protocol.
-``latent_gaussian``
-    :class:`~koopman_graph.uq.LatentGaussianKoopmanUQ` linear-Gaussian latent
-    forecast with closed-form covariance propagation and optional Kalman
-    refinement, plus :class:`~koopman_graph.uq.LatentGaussianForecast` and
-    :func:`~koopman_graph.uq.propagate_gaussian_covariance`.
-``coverage``
-    :class:`~koopman_graph.uq.JointCoverageSpec` names the interval
-    estimand (default ``per_node_marginal``). Simultaneous / event
-    targets and temporal / graph blocks are named but not implemented.
-``scores``
-    Proper scores :func:`~koopman_graph.uq.gaussian_crps`,
-    :func:`~koopman_graph.uq.gaussian_nll`, and
-    :func:`~koopman_graph.uq.energy_score`. Not coverage certificates.
-``conformal``
-    :class:`~koopman_graph.uq.ConformalKoopmanUQ` split / adaptive (ACI)
-    conformal intervals returning
-    :class:`~koopman_graph.uq.PredictionInterval` (``Data`` or
-    ``HeteroData`` bands). Hetero models score stacked decoded features
-    (``N = Σ_τ N_τ``). Calibration state is wrapper-local (not model
-    ``FORMAT_VERSION``). Marginal coverage ``≥ 1 − α`` under
-    exchangeability; prefer ACI under drift. :attr:`coverage` always
-    names ``per_node_marginal``.
-``bayesian``
-    :class:`~koopman_graph.uq.BayesianKoopmanUQ` diagonal Laplace posterior
-    over dense linear factors (``K`` / ``K_self``+``K_nbr``) with
-    :meth:`~koopman_graph.uq.BayesianKoopmanUQ.sample_forecast` intervals,
-    plus :class:`~koopman_graph.uq.LaplacePosterior` and
-    :class:`~koopman_graph.uq.LaplaceFactorSpec`. Not a BNN over
-    encoder/decoder weights; no coverage guarantee.
+Start with :class:`~koopman_graph.uq.ConformalKoopmanUQ` when you have held-out
+sequences. It measures the forecast errors of a fitted model on them and sets the width
+of the intervals from those errors, whatever the model.
 
-Power-user module: import as ``koopman_graph.uq``. Types are intentionally
-omitted from root ``koopman_graph.__all__`` (see architecture docs).
-
-Deep ensembles estimate epistemic uncertainty by aggregating independently
-seeded :class:`~koopman_graph.model.GraphKoopmanModel` members (Lakshminarayanan
-et al., NeurIPS 2017). :class:`~koopman_graph.uq.LatentGaussianKoopmanUQ` is a
-linear-Gaussian / Kalman-refined latent path related to the Kalman half of
-K²VAE-style pipelines — **not** Deep Probabilistic Koopman (DPK), which
-predicts time-varying distribution parameters, and **not** a full K²VAE
-(VAE + KalmanNet) reimplementation. :class:`~koopman_graph.uq.BayesianKoopmanUQ`
-is a diagonal Laplace approximation over operator factors only.
-
-Latent-Gaussian forecasts reuse
-:meth:`~koopman_graph.model.GraphKoopmanModel.encode_rollout_origin` and
-:mod:`koopman_graph.graph_utils` ``propagate_latent`` with the same
-``topology_policy`` as model ``predict``; closed-form Gaussian moment
-updates remain local to this package.
+The other methods model the source of the error.
+:class:`~koopman_graph.uq.EnsembleGraphKoopmanModel` trains several models and uses
+their spread. :class:`~koopman_graph.uq.BayesianKoopmanUQ` samples operators that fit
+the training data about equally well. :class:`~koopman_graph.uq.LatentGaussianKoopmanUQ`
+propagates noise levels that you supply. Their intervals are only as good as these
+assumptions, so check them on held-out data with
+:func:`~koopman_graph.uq.empirical_coverage` and a score such as
+:func:`~koopman_graph.uq.gaussian_crps` or :func:`~koopman_graph.uq.energy_score`.
 """
 
 from koopman_graph.uq.bayesian import (

@@ -1,10 +1,8 @@
-"""Frozen ``benchmark_manifest_v1`` types for protocol-locked experiments.
+"""Types of an experiment manifest (schema ``benchmark_manifest_v1``).
 
-This schema records dataset identity, splits, methods, seeds, horizons,
-metrics, controls, and an optional UQ block. It does **not** run a
-benchmark, write artifacts, or claim LibCity / BasicTS leaderboard
-parity. Teaching GNN ports listed as methods must keep a non-empty
-``deviations`` tuple.
+A manifest records the dataset and its hash, the split, the methods, seeds, horizons,
+metrics, control methods, and optionally how uncertainty is evaluated. It describes an
+experiment and does not run it.
 
 Ratios, coverage, and SHA-256 digests are dimensionless. Horizon and
 ``history_len`` are snapshot counts. ``max_epochs`` is an epoch count.
@@ -105,7 +103,7 @@ MethodRole = Literal[
 
 
 class ManifestError(ValueError):
-    """Invalid benchmark-manifest mapping, field, or file.
+    """Raised when a manifest has an invalid field or cannot be read.
 
     Notes
     -----
@@ -114,12 +112,10 @@ class ManifestError(ValueError):
 
 
 class EmptyMethodDeviationsError(ValueError):
-    """Raised when a teaching GNN method has empty ``deviations``.
+    """Raised when a ``"teaching_gnn"`` method lists no ``deviations``.
 
-    Notes
-    -----
-    Teaching ports cannot claim zero deviation from a paper / LibCity
-    protocol when listed on a manifest.
+    The forecasters of this package are simplified versions of published models, and a
+    manifest has to say how they differ.
     """
 
 
@@ -370,7 +366,7 @@ def _require_bool(value: object, *, name: str) -> bool:
 
 @dataclass(frozen=True)
 class DatasetRef:
-    """Named dataset with a SHA-256 digest and card path.
+    """Name, version, and hash of a dataset.
 
     ``sha256`` is a 64-character hexadecimal digest of the dataset
     payload bytes, not a hash of this manifest document.
@@ -414,7 +410,7 @@ class DatasetRef:
 
 @dataclass(frozen=True)
 class SplitSpec:
-    """Temporal split fractions and optional lookback.
+    """Fractions of a split in time, with an optional lookback.
 
     Ratios are dimensionless and must sum to 1 within
     :data:`RATIO_SUM_ATOL`. ``history_len`` is a snapshot count.
@@ -465,7 +461,7 @@ class SplitSpec:
 
 @dataclass(frozen=True)
 class PreprocessingSpec:
-    """Declared preprocessing (not an executable pipeline).
+    """Description of the preprocessing.
 
     Attributes
     ----------
@@ -496,18 +492,19 @@ class PreprocessingSpec:
 
 @dataclass(frozen=True)
 class MethodSpec:
-    """One method listed on a manifest.
+    """One method in a manifest.
 
-    ``role="teaching_gnn"`` requires a non-empty ``deviations`` tuple.
-    ``role="dedicated_library"`` requires a version pin. Leaderboard
-    adapters may have empty ``deviations``.
+    ``role="teaching_gnn"`` needs a non-empty ``deviations`` tuple, because the
+    forecasters in :mod:`koopman_graph.baselines.gnn` differ from the published models.
+    ``role="dedicated_library"`` needs a version.
 
     Attributes
     ----------
     name : str
         Method identifier.
     role : {"koopman", "teaching_gnn", "leaderboard", "control", "dedicated_library"}
-        Honesty class.
+        Where the result comes from: a Koopman model, a forecaster of this package, a
+        published leaderboard, a control method, or another library.
     deviations : tuple of str
         Protocol mismatches. Default ``()``.
     version : str or None
@@ -525,7 +522,7 @@ class MethodSpec:
         Raises
         ------
         EmptyMethodDeviationsError
-            If a teaching GNN method has empty ``deviations``.
+            If a ``"teaching_gnn"`` method has empty ``deviations``.
         ManifestError
             If ``role`` is unknown or a dedicated library lacks ``version``.
         """
@@ -539,9 +536,8 @@ class MethodSpec:
         )
         if self.role == "teaching_gnn" and len(self.deviations) == 0:
             msg = (
-                "teaching_gnn methods require non-empty deviations; "
-                "teaching ports cannot claim zero deviation from a paper / "
-                "LibCity protocol"
+                "teaching_gnn methods require non-empty deviations; list how the "
+                "model or its training differs from the published version"
             )
             raise EmptyMethodDeviationsError(msg)
         if self.version is not None:
@@ -555,7 +551,7 @@ class MethodSpec:
 
 @dataclass(frozen=True)
 class OODShiftSpec:
-    """Named out-of-distribution shift (descriptive, not executed).
+    """Name and description of a distribution shift.
 
     Attributes
     ----------
@@ -591,7 +587,7 @@ class OODShiftSpec:
 
 @dataclass(frozen=True)
 class UQSpec:
-    """Optional uncertainty-quantification declaration.
+    """How uncertainty is evaluated in an experiment.
 
     ``coverage`` is a dimensionless target in ``(0, 1]`` when set.
 
@@ -634,7 +630,7 @@ class UQSpec:
 
 @dataclass(frozen=True)
 class ComputeBudget:
-    """Declared compute envelope (not a measured wall-clock).
+    """Planned computing budget of an experiment.
 
     ``max_epochs`` is an epoch count, not a physical duration.
 
@@ -676,11 +672,9 @@ class ComputeBudget:
 
 @dataclass(frozen=True)
 class ExperimentManifest:
-    """Protocol-locked experiment declaration (schema ``benchmark_manifest_v1``).
+    """Complete description of a benchmark experiment.
 
-    This record is not a runner and not a leaderboard host. Negative
-    factorization or transfer outcomes remain allowed when a later
-    runner executes the protocol.
+    Load one with :func:`~koopman_graph.benchmark.load_manifest`.
 
     Attributes
     ----------
@@ -739,7 +733,7 @@ class ExperimentManifest:
         ManifestError
             If a required field, control set, or grid is invalid.
         EmptyMethodDeviationsError
-            If a teaching GNN method has empty ``deviations``.
+            If a ``"teaching_gnn"`` method has empty ``deviations``.
         """
         object.__setattr__(
             self, "manifest_id", _nonempty_str(self.manifest_id, name="manifest_id")
@@ -863,6 +857,11 @@ def _dataset_from_mapping(payload: Mapping[str, Any]) -> DatasetRef:
     -------
     DatasetRef
         Validated reference.
+
+    Raises
+    ------
+    ManifestError
+        If a required key is missing.
     """
     mapping = _require_mapping(payload, name="dataset")
     _reject_unknown(mapping, DATASET_REF_KEYS, name="dataset")
@@ -890,6 +889,11 @@ def _split_from_mapping(payload: Mapping[str, Any]) -> SplitSpec:
     -------
     SplitSpec
         Validated split.
+
+    Raises
+    ------
+    ManifestError
+        If a required key is missing.
     """
     mapping = _require_mapping(payload, name="split")
     _reject_unknown(mapping, _SPLIT_KEYS, name="split")
@@ -922,7 +926,7 @@ def _preprocess_from_mapping(payload: Mapping[str, Any]) -> PreprocessingSpec:
     _reject_unknown(mapping, _PREPROCESS_KEYS, name="preprocessing")
     return PreprocessingSpec(
         zscore=mapping.get("zscore", False),
-        notes=tuple(mapping["notes"]) if "notes" in mapping else (),
+        notes=mapping.get("notes", ()),
     )
 
 
@@ -938,6 +942,11 @@ def _method_from_mapping(payload: Mapping[str, Any]) -> MethodSpec:
     -------
     MethodSpec
         Validated spec.
+
+    Raises
+    ------
+    ManifestError
+        If a required key is missing.
     """
     mapping = _require_mapping(payload, name="method")
     _reject_unknown(mapping, METHOD_SPEC_KEYS, name="method")
@@ -948,7 +957,7 @@ def _method_from_mapping(payload: Mapping[str, Any]) -> MethodSpec:
     return MethodSpec(
         name=mapping["name"],
         role=mapping["role"],
-        deviations=tuple(mapping["deviations"]) if "deviations" in mapping else (),
+        deviations=mapping.get("deviations", ()),
         version=mapping.get("version"),
     )
 
@@ -965,6 +974,11 @@ def _ood_from_mapping(payload: Mapping[str, Any]) -> OODShiftSpec:
     -------
     OODShiftSpec
         Validated spec.
+
+    Raises
+    ------
+    ManifestError
+        If a required key is missing.
     """
     mapping = _require_mapping(payload, name="ood_shift")
     _reject_unknown(mapping, _OOD_KEYS, name="ood_shift")
@@ -991,6 +1005,11 @@ def _uq_from_mapping(payload: Mapping[str, Any]) -> UQSpec:
     -------
     UQSpec
         Validated spec.
+
+    Raises
+    ------
+    ManifestError
+        If a required key is missing.
     """
     mapping = _require_mapping(payload, name="uq")
     _reject_unknown(mapping, _UQ_KEYS, name="uq")
@@ -1012,6 +1031,11 @@ def _budget_from_mapping(payload: Mapping[str, Any]) -> ComputeBudget:
     -------
     ComputeBudget
         Validated budget.
+
+    Raises
+    ------
+    ManifestError
+        If a required key is missing.
     """
     mapping = _require_mapping(payload, name="compute_budget")
     _reject_unknown(mapping, _BUDGET_KEYS, name="compute_budget")
@@ -1021,12 +1045,12 @@ def _budget_from_mapping(payload: Mapping[str, Any]) -> ComputeBudget:
     return ComputeBudget(
         max_epochs=mapping["max_epochs"],
         device=mapping.get("device", "cpu"),
-        notes=tuple(mapping["notes"]) if "notes" in mapping else (),
+        notes=mapping.get("notes", ()),
     )
 
 
 def manifest_from_mapping(payload: Mapping[str, Any]) -> ExperimentManifest:
-    """Build :class:`ExperimentManifest` from a JSON/YAML mapping.
+    """Build an :class:`ExperimentManifest` from a dictionary.
 
     Unknown keys are rejected. ``ood_shifts`` and ``uq`` may be omitted.
 
@@ -1045,7 +1069,7 @@ def manifest_from_mapping(payload: Mapping[str, Any]) -> ExperimentManifest:
     ManifestError
         If keys or nested objects are invalid.
     EmptyMethodDeviationsError
-        If a teaching GNN method has empty ``deviations``.
+        If a ``"teaching_gnn"`` method has empty ``deviations``.
     """
     mapping = _require_mapping(payload, name="manifest")
     _reject_unknown(mapping, MANIFEST_KEYS, name="manifest")
@@ -1076,18 +1100,18 @@ def manifest_from_mapping(payload: Mapping[str, Any]) -> ExperimentManifest:
             else PreprocessingSpec()
         ),
         methods=tuple(_method_from_mapping(item) for item in methods_raw),
-        seeds=tuple(mapping["seeds"]),
-        horizons=tuple(mapping["horizons"]),
-        metrics=tuple(mapping["metrics"]),
+        seeds=mapping["seeds"],
+        horizons=mapping["horizons"],
+        metrics=mapping["metrics"],
         ood_shifts=tuple(_ood_from_mapping(item) for item in shifts_raw),
         uq=None if uq_raw is None else _uq_from_mapping(uq_raw),
         compute_budget=_budget_from_mapping(mapping["compute_budget"]),
-        controls=tuple(mapping["controls"]),
+        controls=mapping["controls"],
     )
 
 
 def manifest_to_mapping(manifest: ExperimentManifest) -> dict[str, Any]:
-    """Return a JSON-friendly nested mapping.
+    """Return a manifest as a dictionary for JSON.
 
     Tuples become lists. ``uq`` is ``None`` when unset.
 

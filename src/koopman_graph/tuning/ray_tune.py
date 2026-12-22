@@ -1,10 +1,4 @@
-"""Thin Ray Tune wrapper (lazy import; requires ``[ray]``).
-
-Search spaces and trainables remain caller-owned — this module is not an
-AutoML product. Prefer the examples-only script
-``examples/scripts/ray_tune_koopman_example.py`` for a full smoke pattern
-(including metrics from :func:`~koopman_graph.tuning.fit_history_metrics`).
-"""
+"""Run a Ray Tune search (``ray`` extra)."""
 
 from __future__ import annotations
 
@@ -31,7 +25,7 @@ def _prefer_driver_interpreter_for_uv_run() -> None:
 
 
 def _import_ray_tune() -> tuple[Any, Any, Any]:
-    """Import ``ray``, ``ray.tune``, and ``ray.train.RunConfig`` lazily.
+    """Import ``ray``, ``ray.tune``, and its ``RunConfig`` lazily.
 
     Returns
     -------
@@ -47,7 +41,10 @@ def _import_ray_tune() -> tuple[Any, Any, Any]:
     try:
         ray_module = importlib.import_module("ray")
         tune_module = importlib.import_module("ray.tune")
-        run_config_cls = importlib.import_module("ray.train").RunConfig
+        # Older versions of Ray have the class only in ``ray.train``.
+        run_config_cls = getattr(tune_module, "RunConfig", None)
+        if run_config_cls is None:
+            run_config_cls = importlib.import_module("ray.train").RunConfig
     except ImportError as exc:
         msg = (
             "Ray Tune is required for koopman_graph.tuning.run_ray_tune; "
@@ -62,18 +59,17 @@ def run_ray_tune(
     param_space: Mapping[str, Any],
     *,
     num_samples: int = 1,
-    metric: str = "loss",
+    metric: str = "val_loss",
     mode: str = "min",
     storage_path: str | Path | None = None,
     run_name: str | None = None,
     ray_init_kwargs: Mapping[str, Any] | None = None,
     **tuner_kwargs: Any,
 ) -> Any:
-    """Run a Ray Tune search with a caller-owned trainable and param space.
+    """Run a Ray Tune search over your training function.
 
-    This is a thin façade over :class:`ray.tune.Tuner`. It does not define
-    searchable hyperparameters or scientific defaults. Requires the
-    ``[ray]`` extra.
+    Builds a :class:`ray.tune.Tuner` and calls its ``fit``. The search space is yours to
+    define. Needs the ``ray`` extra.
 
     Parameters
     ----------
@@ -84,7 +80,11 @@ def run_ray_tune(
     num_samples : int, optional
         Number of samples for :class:`~ray.tune.TuneConfig` (default 1).
     metric : str, optional
-        Metric name reported by the trainable (default ``\"loss\"``).
+        Metric name reported by the trainable (default ``"val_loss"``, the key
+        that :func:`~koopman_graph.tuning.fit_history_metrics` emits when
+        ``fit`` received a ``validation_sequence``). Selecting trials on the
+        training loss rewards overfitting; pass ``metric="loss"`` only when no
+        validation data exists.
     mode : str, optional
         Optimization mode ``\"min\"`` or ``\"max\"`` (default ``\"min\"``).
     storage_path : str, Path, or None, optional
@@ -96,15 +96,14 @@ def run_ray_tune(
     ray_init_kwargs : mapping or None, optional
         Forwarded to ``ray.init`` when Ray is not already initialized.
     **tuner_kwargs
-        Extra keyword arguments forwarded to :class:`ray.tune.Tuner`
-        (for example a pre-built ``tune_config`` overrides the default
-        constructed here only if you pass ``tune_config=`` explicitly —
-        prefer the dedicated parameters above for the common case).
+        More arguments for :class:`ray.tune.Tuner`. A ``tune_config`` given here
+        replaces the one built from ``num_samples``, ``metric``, and ``mode``. A
+        ``run_config`` replaces the one built from ``storage_path`` and ``run_name``.
 
     Returns
     -------
-    ResultGrid
-        Return value of :meth:`ray.tune.Tuner.fit`.
+    ray.tune.ResultGrid
+        Results of all trials.
 
     Raises
     ------
@@ -113,10 +112,9 @@ def run_ray_tune(
     ValueError
         If ``num_samples < 1``.
 
-    See Also
-    --------
-    examples/scripts/ray_tune_koopman_example.py
-        Examples-only smoke that owns the search space and trainable body.
+    Notes
+    -----
+    ``examples/scripts/ray_tune_koopman_example.py`` is a complete example.
     """
     if num_samples < 1:
         msg = f"num_samples must be >= 1, got {num_samples}"
@@ -140,7 +138,11 @@ def run_ray_tune(
     if run_config is None and storage_path is not None:
         run_config = run_config_cls(
             name=run_name or "koopman_graph_tune",
-            storage_path=str(Path(storage_path).resolve()),
+            storage_path=(
+                str(storage_path)
+                if "://" in str(storage_path)
+                else str(Path(storage_path).resolve())
+            ),
         )
 
     tuner = tune_module.Tuner(

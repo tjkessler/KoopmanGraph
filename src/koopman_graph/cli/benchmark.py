@@ -1,8 +1,7 @@
-"""``koopman-graph benchmark`` — identity-bound run / verify handlers.
+"""Handlers of ``koopman-graph benchmark run`` and ``benchmark verify``.
 
-Handlers lazy-import :mod:`koopman_graph.benchmark` so that
-``import koopman_graph.cli`` does not load the benchmark package.
-They do **not** fit :class:`~koopman_graph.model.GraphKoopmanModel`.
+:mod:`koopman_graph.benchmark` is imported when a command runs, to keep ``import
+koopman_graph.cli`` fast.
 """
 
 from __future__ import annotations

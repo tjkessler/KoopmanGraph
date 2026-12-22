@@ -409,26 +409,35 @@ def test_neighbor_smoothing_bounds_and_zero_identity() -> None:
     assert torch.equal(base.quantiles, zero.quantiles)
 
 
-def test_neighbor_smoothing_reduces_neighbor_width_variance() -> None:
-    """Diffusion reduces across-neighbor width variance on a path graph."""
+def test_neighbor_smoothing_keeps_scale_and_coverage_of_noisy_node() -> None:
+    """Pooling must not shrink a noisy node's band toward quiet neighbors.
+
+    An earlier version of this test required smoothing to pull the widths of
+    unlike neighbors together. That is what cost the noisy node its coverage.
+    """
     model = _tiny_model()
     _patch_zero_predict(model)
     edge_index = _path_edge_index(num_nodes=5)
-    # Homophilous pattern: adjacent nodes share similar scales; ends differ.
     scales = torch.tensor([0.2, 0.25, 1.5, 0.3, 0.35])
     cal = _heteroscedastic_sequences(
-        n=50, node_scales=scales, edge_index=edge_index, seed=5
+        n=80, node_scales=scales, edge_index=edge_index, seed=5
     )
-    plain = ConformalKoopmanUQ(model, method="split", score="node_wise")
+    test = _heteroscedastic_sequences(
+        n=400, node_scales=scales, edge_index=edge_index, seed=6
+    )
     smooth = ConformalKoopmanUQ(
         model, method="split", score="node_wise", neighbor_smoothing=0.7
     )
-    plain.calibrate(cal, steps=1, alpha=0.1)
     smooth.calibrate(cal, steps=1, alpha=0.1)
-    # Focus on the high-noise node and its two neighbors.
-    plain_local = plain.quantiles[0, 1:4]
-    smooth_local = smooth.quantiles[0, 1:4]
-    assert float(torch.var(smooth_local)) < float(torch.var(plain_local))
+    widths = smooth.quantiles[0]
+    # Standardized widths agree across nodes, raw widths follow the scales.
+    standardized = widths / scales
+    assert float(standardized.max() / standardized.min()) < 1.4
+    norms = torch.stack([seq[1].x for seq in test]).norm(dim=-1)
+    covered = (norms <= widths).double().mean(dim=0)
+    # One calibration draw, so check the node that used to lose coverage. The
+    # average over draws is checked for every node in tests/known_answers.
+    assert float(covered[2]) > 0.84
 
 
 def test_minimum_calibration_count_enforced() -> None:
@@ -445,7 +454,7 @@ def test_minimum_calibration_count_enforced() -> None:
 
 
 def test_node_wise_calibration_round_trip(tmp_path: Path) -> None:
-    """v2 payload carries score, smoothing, and per-node quantiles."""
+    """v3 payload carries score, smoothing, and per-node quantiles."""
     model = _tiny_model()
     _patch_zero_predict(model)
     edge_index = _path_edge_index()
@@ -456,10 +465,10 @@ def test_node_wise_calibration_round_trip(tmp_path: Path) -> None:
         model, method="split", score="node_wise", neighbor_smoothing=0.3
     )
     uq.calibrate(cal, steps=1, alpha=0.1)
-    path = tmp_path / "cal_v2.pt"
+    path = tmp_path / "cal_v3.pt"
     uq.save_calibration(path)
     payload = torch.load(path, map_location="cpu", weights_only=False)
-    assert payload["kind"] == "ConformalKoopmanUQ.calibration.v2"
+    assert payload["kind"] == "ConformalKoopmanUQ.calibration.v3"
     assert payload["score"] == "node_wise"
     assert payload["neighbor_smoothing"] == 0.3
 
@@ -475,19 +484,65 @@ def test_node_wise_calibration_round_trip(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="neighbor_smoothing"):
         mismatch.load_calibration(path)
 
+    # v2 smoothed half-widths came from diffused scores and must not load.
+    payload["kind"] = "ConformalKoopmanUQ.calibration.v2"
+    torch.save(payload, path)
+    with pytest.raises(ValueError, match="calibrate"):
+        other.load_calibration(path)
 
-def test_conformal_error_paths_and_adaptive_node_wise(tmp_path: Path) -> None:
-    """Cover validation, controls, adaptive node_wise, and load mismatches."""
-    from koopman_graph.uq.conformal import _diffuse_node_scores
 
+def test_adaptive_update_api_and_round_trip(tmp_path: Path) -> None:
+    """update() validates its inputs; adaptive state survives save / load."""
     model = _tiny_model()
     _patch_zero_predict(model)
     edge_index = _path_edge_index()
-    scores = torch.tensor([1.0, 2.0, 3.0])
-    assert torch.equal(
-        _diffuse_node_scores(scores, edge_index, edge_weight=None, lam=0.0),
-        scores,
+    cal = _iid_residual_sequences(
+        n=30, steps=2, scale=1.0, seed=12, edge_index=edge_index
     )
+    origin, first, second = list(cal[0])
+
+    split = ConformalKoopmanUQ(model, method="split")
+    split.calibrate(cal, steps=2, alpha=0.1)
+    with pytest.raises(ValueError, match="method='adaptive'"):
+        split.update(first)
+    with pytest.raises(RuntimeError, match="adaptive_alpha"):
+        _ = split.adaptive_alpha
+    with pytest.raises(ValueError, match="window"):
+        ConformalKoopmanUQ(model, method="adaptive", window=0)
+
+    uq = ConformalKoopmanUQ(model, method="adaptive", gamma=0.05, window=20)
+    with pytest.raises(RuntimeError, match="not calibrated"):
+        uq.update(first)
+    uq.calibrate(cal, steps=2, alpha=0.1)
+    with pytest.raises(RuntimeError, match="predict_interval"):
+        uq.update(first)
+    interval = uq.predict_interval(origin, steps=2)
+    with pytest.raises(ValueError, match="1 to 2 snapshots"):
+        uq.update([first, second, second])
+
+    before = uq.adaptive_alpha
+    far = Data(x=torch.full((3, 2), 50.0), edge_index=edge_index)
+    missed = uq.update([origin, far], interval=interval)
+    assert missed.tolist() == [False, True]
+    expected = before + 0.05 * (0.1 - torch.tensor([0.0, 1.0], dtype=torch.float64))
+    assert torch.allclose(uq.adaptive_alpha, expected)
+
+    path = tmp_path / "adaptive.pt"
+    uq.save_calibration(path)
+    restored = ConformalKoopmanUQ(model, method="adaptive", gamma=0.05)
+    restored.load_calibration(path)
+    assert restored.window == 20
+    restored.predict_interval(origin, steps=2)
+    uq.predict_interval(origin, steps=2)
+    assert torch.equal(restored.update(far), uq.update(far))
+    assert torch.equal(restored.quantiles, uq.quantiles)
+
+
+def test_conformal_error_paths_and_adaptive_node_wise(tmp_path: Path) -> None:
+    """Cover validation, controls, adaptive node_wise, and load mismatches."""
+    model = _tiny_model()
+    _patch_zero_predict(model)
+    edge_index = _path_edge_index()
 
     bare = ConformalKoopmanUQ(model, method="split")
     with pytest.raises(RuntimeError, match="not calibrated"):

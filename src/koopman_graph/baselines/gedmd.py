@@ -1,12 +1,10 @@
-"""Generator EDMD (gEDMD) from supplied dictionary derivatives.
+"""Generator extended DMD, for data that include time derivatives.
 
 Klus et al. (2020) fit a finite-dimensional generator by least squares
 on dictionary samples and their time derivatives,
 :math:`\\dot\\psi \\approx \\psi L^{\\top}` in the package row convention.
-This baseline does **not** form :math:`L` from snapshot finite differences
-or from irregular timestamps alone. It is distinct from
-:func:`~koopman_graph.analysis.identify_sparse_dynamics` (SINDy / STLSQ
-on learned latents, including ``mode="derivative"``).
+You supply the derivatives. For sparse equations on learned latent states, see
+:func:`~koopman_graph.analysis.identify_sparse_dynamics`.
 
 References
 ----------
@@ -27,6 +25,7 @@ from torch_geometric.data import Data
 
 from koopman_graph.baselines.base import (
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_row_operator,
     flatten_snapshots,
@@ -219,17 +218,14 @@ def resolve_state_derivatives(
 
 
 class GEDMDBaseline(EDMDBaseline):
-    """Generator EDMD baseline from supplied dictionary derivatives.
+    """Extended DMD for a continuous-time generator, from measured derivatives.
 
-    Same polynomial lift and Data-only ``predict`` surface as
-    :class:`~koopman_graph.baselines.EDMDBaseline`, but ``K`` stores the
-    generator :math:`L` for :math:`\\dot\\psi \\approx \\psi L^{\\top}`
-    rather than a discrete one-step map. ``predict`` advances by
-    :math:`\\exp(L\\,\\Delta t)` with fitted ``time_step``. ``spectrum``
-    uses :func:`~koopman_graph.spectrum_types.compute_generator_spectrum`.
-    Training timestamps are unused: irregular :math:`\\Delta t` does not
-    create :math:`L`. RBF / kernel dictionaries raise at ``fit``. Distinct
-    from :func:`~koopman_graph.analysis.identify_sparse_dynamics`.
+    Uses the polynomial dictionary of :class:`~koopman_graph.baselines.EDMDBaseline`.
+    ``K`` holds the generator :math:`L` in :math:`\\dot\\psi \\approx \\psi L^{\\top}`,
+    not a one-step map. :meth:`predict` advances by :math:`\\exp(L\\,\\Delta t)` with
+    ``time_step`` as :math:`\\Delta t`, and :meth:`spectrum` returns rates per unit
+    time. Timestamps of the training data are not used. RBF and kernel dictionaries
+    raise an error in :meth:`fit`.
 
     Notes
     -----
@@ -277,6 +273,7 @@ class GEDMDBaseline(EDMDBaseline):
             raise ValueError(msg)
 
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         if resolved.num_timesteps < 1:
             msg = f"{type(self).__name__}.fit requires at least one snapshot"
@@ -302,6 +299,11 @@ class GEDMDBaseline(EDMDBaseline):
             dx_dt,
             polynomial_degree=int(self.polynomial_degree),
         )
+        if self.include_constant:
+            # d(1)/dt = 0 for the constant observable.
+            d_observables = torch.cat(
+                [d_observables, torch.zeros_like(d_observables[:, :1])], dim=-1
+            )
         self.selected_rank = resolve_fit_rank(observables, self.rank)
         self.K = fit_row_operator(observables, d_observables, self.selected_rank)
         self.reconstruction_matrix = torch.linalg.lstsq(observables, states).solution.T
@@ -312,11 +314,9 @@ class GEDMDBaseline(EDMDBaseline):
         return self
 
     def predict(self, initial_graph: Data, steps: int) -> list[Data]:
-        """Advance snapshots by ``exp(L Δt)`` on the dictionary (Data-only).
+        """Forecast by applying ``exp(L Δt)`` to the lifted state.
 
-        Each step uses fitted ``time_step`` as :math:`\\Delta t`. Training
-        timestamps are not consulted. Uncontrolled peer call site shared
-        with :class:`~koopman_graph.baselines.EDMDBaseline`.
+        Each step has length ``time_step``.
 
         Parameters
         ----------

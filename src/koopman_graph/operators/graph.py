@@ -1,7 +1,8 @@
-"""Networked (spatially-coupled) discrete Koopman operator."""
+"""The Koopman operator with coupling between neighbors, in discrete time."""
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Sequence
 from functools import partial
 from typing import TYPE_CHECKING
@@ -14,12 +15,19 @@ from koopman_graph.operators.contract import (
     InitMode,
     Parameterization,
     StabilityCertificate,
+    build_stability_certificate,
+    coupling_noise,
+)
+from koopman_graph.operators.stable import (
+    StableGraphFactors,
+    is_undirected_topology,
 )
 
 if TYPE_CHECKING:
     from koopman_graph.operators.joint_stability import JointStabilityCertificate
 from koopman_graph.operators.control import (
     ControlMode,
+    all_or_nothing,
     bilinear_state_control_term,
     broadcast_control_term,
     effective_bilinear_matrix,
@@ -28,7 +36,7 @@ from koopman_graph.operators.control import (
 from koopman_graph.operators.discrete import KoopmanOperator
 from koopman_graph.operators.discrete_propagation import dense_inverse_or_pinv
 from koopman_graph.operators.graph_types import (
-    GRAPH_ADJACENCY_MODES,
+    DISCRETE_GRAPH_ADJACENCY_MODES,
     GraphAdjacency,
     GraphSparsity,
 )
@@ -40,6 +48,7 @@ from koopman_graph.operators.matrix_free import (
     DEFAULT_DISTRIBUTED_SPECTRUM_NUM_MODES,
     flatten_node_latents,
     invert_k_eff_graph,
+    leading_spectrum,
     spectrum_k_eff_graph,
     unflatten_node_latents,
 )
@@ -58,116 +67,92 @@ __all__ = [
 ]
 
 
-def _koopman_spectrum_from_eigenvalues(
-    eigenvalues: Tensor,
-    time_step: float,
-) -> KoopmanSpectrum:
-    """Build an eigenvalue-focused :class:`KoopmanSpectrum`.
+def _has_node_groups(koopman: GraphKoopmanOperator) -> bool:
+    """Return whether groups of nodes have, or will get, matrices of their own.
 
     Parameters
     ----------
-    eigenvalues
-        Value for ``eigenvalues``.
-    time_step
-        Value for ``time_step``.
+    koopman : GraphKoopmanOperator
+        The operator.
 
     Returns
     -------
-    object
-        Function result.
+    bool
+        ``True`` with an orbit partition, automatic orbits, or isotypic symmetry.
     """
-    if time_step <= 0:
-        msg = f"time_step must be positive, got {time_step}"
-        raise ValueError(msg)
-    magnitudes = eigenvalues.abs()
-    growth_rates = torch.log(magnitudes.clamp_min(1e-30)) / time_step
-    frequencies = torch.angle(eigenvalues) / (2 * torch.pi * time_step)
-    num_modes = int(eigenvalues.numel())
-    eigenvectors = torch.eye(
-        num_modes,
-        dtype=eigenvalues.dtype,
-        device=eigenvalues.device,
-    )
-    return KoopmanSpectrum(
-        eigenvalues=eigenvalues,
-        eigenvectors=eigenvectors,
-        magnitudes=magnitudes,
-        growth_rates=growth_rates,
-        frequencies=frequencies,
-        time_step=float(time_step),
+    return bool(
+        koopman.uses_orbit_selves or koopman.auto_orbits or koopman.isotypic_symmetry
     )
 
 
 class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
-    """Discrete Koopman step with self and neighbor coupling on the graph.
+    """One matrix for each node's own state and one for its neighbors.
 
-    Advances stacked node latents ``Z ∈ R^{N×d}`` via a linear map whose
-    adjacency normalization depends on ``adjacency``. Default
-    ``filter_degree=1`` is the one-tap factorization:
+    The step is::
 
-    * ``"symmetric"`` (default)::
+        Z_next = Z @ K_self.T + (Â Z) @ K_nbr.T
 
-          vec(Z_{t+1}) = (I_N ⊗ K_self + Â_sym ⊗ K_nbr) vec(Z_t)
-          Z_next = Z @ K_self.T + (Â_sym Z) @ K_nbr.T
+    ``Z`` has shape ``(N, latent_dim)`` and ``Â`` is the normalized adjacency matrix.
+    The number of parameters does not depend on the size of the graph, so a trained
+    operator applies to other graphs. Select it with ``koopman="graph"``.
 
-      with ``Â_sym = D^{-1/2} A D^{-1/2}`` (undirected / symmetrically
-      represented graphs).
+    ``adjacency`` sets the normalization:
 
-    * ``"random_walk"``::
+    - ``"symmetric"``: ``Â = D^{-1/2} A D^{-1/2}``, for undirected graphs.
+    - ``"random_walk"``: ``Â = D_out^{-1} A``. Each node averages the nodes its edges
+      point to. This is the opposite of message passing in PyTorch Geometric.
+    - ``"dual_random_walk"``: adds the term ``(Â_b Z) @ K_bwd.T`` with
+      ``Â_b = D_in^{-1} A^T``, so influence can differ along and against the edges.
 
-          Z_next = Z @ K_self.T + (Â_f Z) @ K_nbr.T
+    - ``"laplacian"``: ``D_out - A`` in place of ``Â``. Row ``i`` sums the differences
+      ``z_i - z_j`` over the neighbors, without dividing by the degree. This is the
+      coupling of diffusion, of circuits, and of the swing equation. It has no bound
+      that holds for every graph, so ``"stable"`` does not accept it.
 
-      with ``Â_f = D_out^{-1} A``.
+    ``filter_degree`` sets how many hops one step reaches. Degree ``P`` adds a matrix
+    ``K_k`` for each power ``Â^k`` with ``2 ≤ k ≤ P``. Degree ``0`` drops the coupling,
+    as in :class:`~koopman_graph.KoopmanOperator`.
 
-    * ``"dual_random_walk"``::
+    Stacked over all nodes, the step is one matrix ``K_eff = I ⊗ K_self + Â ⊗ K_nbr``.
+    Its eigenvalues decide growth and decay. With ``parameterization="stable"`` its
+    spectral radius stays below ``max_spectral_radius`` on every undirected graph with
+    non-negative weights. The other parameterizations limit each matrix separately, and
+    the network can still be unstable; check it with :meth:`stability_certificate`.
 
-          Z_next = Z @ K_self.T + (Â_f Z) @ K_fwd.T + (Â_b Z) @ K_bwd.T
-
-      with ``Â_b = D_in^{-1} A^{\\top}``. ``K_fwd`` is an alias of ``K_nbr``.
-
-    ``filter_degree=0`` applies the self term only (``K_nbr`` is unused).
-    ``filter_degree=P>1`` extends the map by the monomial
-    ``sum_{k=2}^{P} Â^k ⊗ K_k`` (and matching backward powers in dual
-    mode). Extra hop factors (``k ≥ 2``) are globally shared. Dual
-    random-walk remains an extra **direction**, not an extra hop.
-    Eligible ``.spectrum`` uses the Kronecker pencil
-    ``B(λ)=Σ_k λ^k K_k`` for any ``P`` (not a sum of independent factor
-    eigenvalues); dual / orbit paths stay dense.
-
-    Unlike :class:`KoopmanOperator`, topology enters the **linear** step, so
-    mid-horizon rewiring changes latent advance (not only decode).
-    Discrete-time only; for continuous networked generators use
-    :class:`~koopman_graph.operators.continuous_graph.ContinuousGraphKoopmanOperator`
-    (``koopman="graph"`` + ``dynamics_mode="continuous"``).
-
-    When neighbor factors are zero at ``filter_degree=1``, the step reduces
-    exactly to the per-node map ``Z @ K_self.T``. Orbit ties (when enabled)
-    apply to ``K_self`` and ``K_nbr`` / ``K_fwd``; ``K_bwd`` and hop
-    factors with ``k ≥ 2`` stay globally shared.
+    For irregular sampling use :class:`~koopman_graph.ContinuousGraphKoopmanOperator`.
 
     Attributes
     ----------
     latent_dim : int
-        Latent feature dimension ``d``.
+        Width of the latent state.
     control_dim : int
-        Exogenous control dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     parameterization : Parameterization
-        Shared soft/structural parameterization for ``K_self`` and neighbor
-        factors.
-    adjacency : {"symmetric", "random_walk", "dual_random_walk"}
-        Neighbor-coupling normalization (default ``"symmetric"``).
+        Parameterization of the self and neighbor matrices.
+    adjacency : {"symmetric", "random_walk", "dual_random_walk", "laplacian"}
+        How the adjacency is normalized.
     filter_degree : int
-        Monomial hop degree ``P`` (default ``1``). ``0`` is self only;
-        ``P>1`` is opt-in.
+        Number of hops one step reaches.
     sparsity : {"dense", "block_diagonal", "distributed"}
-        Realization mode. ``"dense"`` and ``"block_diagonal"`` share the same
-        sparse forward matvec; they differ in ``inverse_advance`` (exact
-        ``N·d`` inverse vs approximate per-node Jacobi). ``"distributed"``
-        keeps the sparse forward path and uses matrix-free
-        Richardson / Arnoldi inverse and spectrum helpers (not trainer DDP
-        or multi-GPU training).
+        How inverses and spectra are computed.
     max_spectral_radius : float
-        Stability bound forwarded to the factorized self/neighbor matrices.
+        Limit on the spectral radius: of the network for ``"stable"``, otherwise of each
+        matrix.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph import GraphKoopmanOperator
+    >>> edge_index = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    >>> operator = GraphKoopmanOperator(latent_dim=4, parameterization="stable")
+    >>> z = torch.randn(3, 4)
+    >>> operator.advance(z, edge_index=edge_index).shape
+    torch.Size([3, 4])
+    >>> network = operator.effective_matrix(edge_index, num_nodes=3)
+    >>> network.shape
+    torch.Size([12, 12])
+    >>> bool(torch.linalg.eigvals(network).abs().max() < 1.0)
+    True
     """
 
     def __init__(
@@ -189,63 +174,61 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         orbit_method: OrbitMethod = "auto",
         isotypic_symmetry: bool = False,
     ) -> None:
-        """Initialize self and neighbor Koopman factors.
+        """Create the self, neighbor, and control matrices.
 
         Parameters
         ----------
         latent_dim : int
-            Latent dimension ``d``.
+            Width of the latent state.
         init_mode : {"identity", "identity_noise", "xavier"}, optional
-            Initialization for ``K_self``. ``K_nbr`` / ``K_fwd`` starts near
-            zero (plus optional noise for ``identity_noise`` / ``xavier``).
-            ``K_bwd`` (dual mode only) initializes at exactly zero.
+            How ``K_self`` starts. Neighbor matrices start near zero and ``K_bwd`` at
+            zero, except with ``"dissipative"``, ``"symplectic"``, and the stochastic
+            parameterizations, whose matrices are never zero.
         init_scale : float, optional
-            Noise scale for ``identity_noise`` / neighbor jitter.
+            Noise scale of the initialization.
         parameterization : Parameterization, optional
-            Shared parameterization for the ``d×d`` factors.
+            Parameterization of the self and neighbor matrices, described in
+            :class:`~koopman_graph.KoopmanOperator`. ``"stable"`` treats them jointly.
+            Default is ``"dense"``.
         max_spectral_radius : float, optional
-            Spectral bound for soft/structural modes.
+            Limit on the spectral radius. Default is ``1.0``.
         control_dim : int, optional
-            Additive / bilinear control dimension. Default ``0``.
+            Number of control inputs. Default is ``0``.
         control_mode : {"additive", "bilinear"}, optional
-            Control coupling forwarded to the self-term operator.
+            How controls enter the step. Default is ``"additive"``.
         bilinear_rank : int or None, optional
-            Low-rank bilinear size when ``control_mode="bilinear"``.
+            Rank of the bilinear matrices, or ``None`` for full matrices.
         sparsity : {"dense", "block_diagonal", "distributed"}, optional
-            ``"dense"`` (default) uses an exact dense ``inverse_advance``.
-            ``"block_diagonal"`` keeps the same forward advance and uses an
-            approximate per-node inverse. ``"distributed"`` uses matrix-free
-            Richardson inverse and Arnoldi spectrum (not trainer DDP or
-            multi-GPU training).
-        adjacency : {"symmetric", "random_walk", "dual_random_walk"}, optional
-            Neighbor-coupling normalization. Default ``"symmetric"`` preserves
-            historical undirected behavior bit-for-bit.
+            Forward steps are the same for all three. ``"dense"`` (default) assembles
+            the ``N·d × N·d`` matrix for exact inverses. ``"block_diagonal"`` inverts
+            node by node, which is approximate. ``"distributed"`` never assembles the
+            matrix: inverses are iterative and :meth:`spectrum` returns only the leading
+            eigenvalues. It does not spread work over devices.
+        adjacency : {"symmetric", "random_walk", "dual_random_walk", "laplacian"}, \
+optional
+            How the adjacency is normalized. Default is ``"symmetric"``.
         filter_degree : int, optional
-            Monomial hop degree ``P``. Default ``1`` is the current one-tap
-            map (``I ⊗ K_self + Â ⊗ K_nbr``). ``0`` skips the neighbor
-            term. ``P>1`` allocates extra globally shared factors
-            ``K_2, …, K_P``. Dual mode applies the same powers to the
-            backward shift with a parallel bank.
+            Number of hops one step reaches. Default is ``1``. ``0`` removes the
+            coupling.
         orbit_partition : sequence of sequence of int or None, optional
-            Explicit node-orbit partition tying ``K_self`` and ``K_nbr``
-            across orbit mates. Overrides ``auto_orbits`` when provided.
-            Dual ``K_bwd`` stays globally shared.
+            Groups of nodes that share their own ``K_self`` and ``K_nbr``, for example
+            symmetric positions in the graph. ``K_bwd`` and the matrices of higher hops
+            stay common to all nodes. Takes precedence over ``auto_orbits``.
         auto_orbits : bool, optional
-            When ``True``, compute orbits from ``edge_index`` on first advance
-            (requires the ``[symmetry]`` extra for non-identity partitions).
+            Find such groups from the symmetries of the first graph. Needs the
+            ``symmetry`` extra unless all groups are single nodes. Default is ``False``.
         orbit_method : {"auto", "exact"}, optional
-            Orbit backend for ``auto_orbits``. Default ``"auto"``.
+            How ``auto_orbits`` finds the groups. Default is ``"auto"``.
         isotypic_symmetry : bool, optional
-            When ``True``, bind exact ``Aut(G)`` orbits for ``K_self`` /
-            ``K_nbr`` ties and store the isotypic decomposition (factory
-            ``koopman_symmetry="isotypic"``). Mutually exclusive with
-            ``auto_orbits`` / ``orbit_partition``. Default ``False``.
+            Use the exact symmetry group of the graph for the groups and store its
+            decomposition. Cannot be combined with ``auto_orbits`` or
+            ``orbit_partition``. Default is ``False``.
 
         Raises
         ------
         ValueError
-            If ``sparsity`` / ``adjacency`` are unsupported, ``filter_degree``
-            is invalid, or construction args are invalid.
+            If an option is unknown, ``filter_degree`` is not a non-negative integer, or
+            options cannot be combined.
         """
         super().__init__()
         if sparsity not in {"dense", "block_diagonal", "distributed"}:
@@ -254,12 +237,21 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 f"'block_diagonal', or 'distributed', got {sparsity!r}"
             )
             raise ValueError(msg)
-        if adjacency not in GRAPH_ADJACENCY_MODES:
-            accepted = ", ".join(sorted(GRAPH_ADJACENCY_MODES))
+        if adjacency not in DISCRETE_GRAPH_ADJACENCY_MODES:
+            accepted = ", ".join(sorted(DISCRETE_GRAPH_ADJACENCY_MODES))
             msg = (
                 "GraphKoopmanOperator adjacency must be one of "
                 f"{{{accepted}}}, got {adjacency!r}"
             )
+            raise ValueError(msg)
+        if adjacency == "laplacian" and parameterization == "stable":
+            msg = (
+                "parameterization='stable' needs a normalized adjacency; the "
+                "eigenvalues of adjacency='laplacian' grow with the degrees"
+            )
+            raise ValueError(msg)
+        if adjacency == "laplacian" and sparsity != "dense":
+            msg = f"adjacency='laplacian' needs sparsity='dense', got {sparsity!r}"
             raise ValueError(msg)
         filter_degree = validate_filter_degree(filter_degree)
 
@@ -267,6 +259,14 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         self.init_mode = init_mode
         self.init_scale = init_scale
         self.parameterization = parameterization
+        if parameterization in ("row_stochastic", "doubly_stochastic"):
+            warnings.warn(
+                f"parameterization={parameterization!r} makes K_self and K_nbr "
+                "stochastic, so their sum has the eigenvalue 2 and forecasts double "
+                "at every step. Use it with a per-node operator, or 'stable' here.",
+                UserWarning,
+                stacklevel=2,
+            )
         self.max_spectral_radius = max_spectral_radius
         self.control_dim = control_dim
         self.control_mode = control_mode
@@ -275,7 +275,7 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         self.adjacency = adjacency
         self.filter_degree = filter_degree
 
-        # Self-term owns the optional control matrix B (and bilinear factors).
+        # The self operator also holds the control matrices.
         self._self = KoopmanOperator(
             latent_dim,
             init_mode=init_mode,
@@ -322,6 +322,15 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 )
             else:
                 self._bwd_hop_factors = None
+        self._stable: StableGraphFactors | None = None
+        if parameterization == "stable":
+            if orbit_partition is not None or auto_orbits or isotypic_symmetry:
+                msg = (
+                    "parameterization='stable' does not support orbit or isotypic "
+                    "ties; use parameterization='dense' with them"
+                )
+                raise ValueError(msg)
+            self._link_stable_factors()
         self._reset_neighbor_parameters()
         self._init_orbit_config(
             orbit_partition=orbit_partition,
@@ -330,13 +339,44 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
             isotypic_symmetry=isotypic_symmetry,
         )
 
+    def _coupling_factors(self) -> list[KoopmanOperator]:
+        """Return all neighbor matrices in a fixed order.
+
+        Returns
+        -------
+        list of KoopmanOperator
+            ``K_nbr``, then ``K_bwd``, then higher forward and backward hops.
+        """
+        factors = [self._nbr]
+        if self._bwd is not None:
+            factors.append(self._bwd)
+        factors.extend(self._hop_factors or ())
+        factors.extend(self._bwd_hop_factors or ())
+        return factors
+
+    def _link_stable_factors(self) -> None:
+        """Replace separate matrices by a set that is stable together."""
+        couplings = self._coupling_factors()
+        self._stable = StableGraphFactors(
+            self.latent_dim,
+            len(couplings),
+            self.max_spectral_radius,
+            shared_symmetric_filter=(
+                self.adjacency == "symmetric" and len(couplings) == 1
+            ),
+            init_mode=self.init_mode,
+            init_scale=self.init_scale,
+        )
+        for index, factor in enumerate([self._self, *couplings]):
+            factor.link_stable_factor(self._stable, index)
+
     def _make_neighbor_factor(self) -> KoopmanOperator:
-        """Construct an uncontrolled neighbor-style ``d×d`` factor.
+        """Create a neighbor matrix.
 
         Returns
         -------
         KoopmanOperator
-            Factor sharing the host parameterization, without control.
+            Matrix with the parameterization of this operator, without control.
         """
         return KoopmanOperator(
             self.latent_dim,
@@ -353,21 +393,21 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         *,
         allow_noise: bool,
     ) -> None:
-        """Zero a neighbor factor, optionally adding ``init_scale`` noise.
+        """Set a neighbor matrix to its starting value.
 
         Parameters
         ----------
         module : KoopmanOperator
-            Neighbor factor module to reset.
+            Matrix to reset.
         allow_noise : bool
-            When ``True`` and ``init_mode`` is noisy, add ``init_scale`` jitter.
+            Whether to add noise of size ``init_scale``.
         """
         if self.parameterization == "dense":
             dense_k = module.K
             with torch.no_grad():
                 dense_k.zero_()
                 if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
-                    dense_k.add_(torch.randn_like(dense_k) * self.init_scale)
+                    dense_k.add_(coupling_noise(dense_k, self.init_scale))
             return
 
         with torch.no_grad():
@@ -375,18 +415,13 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 parameter.zero_()
             if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
                 for parameter in module.parameters():
-                    parameter.add_(torch.randn_like(parameter) * self.init_scale)
+                    parameter.add_(coupling_noise(parameter, self.init_scale))
 
     def _reset_neighbor_parameters(self) -> None:
-        """Initialize neighbor factors for a per-node-like starting point.
+        """Set the neighbor matrices to their starting values.
 
-        Notes
-        -----
-        ``K_nbr`` / ``K_fwd`` may receive ``init_scale`` noise.
-        ``K_bwd`` (dual mode) is always exactly zero so
-        ``dual_random_walk`` begins equivalent to ``random_walk``.
-        Extra hop factors (``k ≥ 2``) follow the same convention:
-        forward hops near zero (optional noise); backward hops exact zero.
+        Matrices along the edges start near zero and those against the edges at zero, so
+        that ``"dual_random_walk"`` starts as ``"random_walk"``.
         """
         orbit_nbrs = getattr(self, "_orbit_nbrs", None)
         modules = list(orbit_nbrs) if orbit_nbrs is not None else [self._nbr]
@@ -402,15 +437,13 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 self._reset_factor_parameters(module, allow_noise=False)
 
     def reset_parameters(self) -> None:
-        """Reinitialize ``K_self`` / neighbor factors (and control ``B``).
+        """Reinitialize all matrices.
 
-        Notes
-        -----
-        Delegates to the self/neighbor factor modules, then re-applies the
-        neighbor initialization conventions (near-zero forward; exact-zero
-        backward). Extra hop factors (``k ≥ 2``) are reset the same way.
+        Neighbor matrices return to their starting values near zero.
         """
         self.reset_orbit_selves()
+        if self._stable is not None:
+            self._stable.reset_parameters()
         self._nbr.reset_parameters()
         if self._bwd is not None:
             self._bwd.reset_parameters()
@@ -424,52 +457,50 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
 
     @property
     def K_self(self) -> Tensor:
-        """Self-coupling matrix with shape ``(latent_dim, latent_dim)``.
+        """Self matrix with shape ``(latent_dim, latent_dim)``.
 
-        When orbit-tied, returns the representative (orbit-0) self matrix; use
-        :meth:`tied_self_blocks` / :meth:`effective_matrix` for the full map.
+        With an orbit partition this is the matrix of the first group.
+        :meth:`effective_matrix` contains all of them.
 
         Returns
         -------
         Tensor
-            Assembled ``K_self``.
+            Current ``K_self``.
         """
         return self._self.K
 
     @property
     def K_nbr(self) -> Tensor:
-        """Forward / sole neighbor-coupling matrix ``(latent_dim, latent_dim)``.
+        """Neighbor matrix with shape ``(latent_dim, latent_dim)``.
 
-        When orbit-tied, returns the representative (orbit-0) neighbor matrix;
-        :meth:`~koopman_graph.operators.orbit_ties.OrbitTiedSelfMixin.apply_tied_neighbor`
-        uses the full per-orbit bank.
+        With an orbit partition this is the matrix of the first group.
 
         Returns
         -------
         Tensor
-            Assembled ``K_nbr`` (alias :attr:`K_fwd`).
+            Current ``K_nbr``.
         """
         return self._nbr.K
 
     @property
     def K_fwd(self) -> Tensor:
-        """Alias of :attr:`K_nbr` (forward random-walk coupling).
+        """Neighbor matrix along the edges, the same as :attr:`K_nbr`.
 
         Returns
         -------
         Tensor
-            Assembled forward neighbor factor.
+            Current ``K_nbr``.
         """
         return self.K_nbr
 
     @property
     def K_bwd(self) -> Tensor:
-        """Backward random-walk coupling (``dual_random_walk`` only).
+        """Neighbor matrix against the edges, for ``"dual_random_walk"`` only.
 
         Returns
         -------
         Tensor
-            Assembled ``K_bwd``.
+            Current ``K_bwd``.
 
         Raises
         ------
@@ -482,26 +513,24 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         return self._bwd.K
 
     def receptive_field_hops(self) -> int:
-        """Return the monomial hop degree ``P`` (encoder-matching radius).
+        """Return how many hops one step reaches.
 
         Returns
         -------
         int
-            ``filter_degree``. Chebyshev bases are not implemented; the
-            hop radius equals the monomial degree.
+            ``filter_degree``.
         """
         return self.filter_degree
 
     def _kronecker_hop_matrices(self) -> tuple[Tensor, ...]:
-        """Return monomial hop factors ``(K_0, …, K_P)`` for Kronecker spectrum.
+        """Return the matrices ``(K_0, …, K_P)`` of all hops.
 
-        ``P=0`` is the self factor only. ``P>=1`` includes ``K_nbr`` as
-        :math:`K_1`. Extra hops ``k>=2`` follow :meth:`_extra_hop_matrices`.
+        ``K_0`` is ``K_self`` and ``K_1`` is ``K_nbr``.
 
         Returns
         -------
         tuple of Tensor
-            Square ``(d, d)`` factors of length ``filter_degree + 1``.
+            ``filter_degree + 1`` matrices with shape ``(d, d)``.
         """
         hops: list[Tensor] = [self.K_self]
         if self.filter_degree >= 1:
@@ -511,7 +540,7 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         return tuple(hops)
 
     def _extra_hop_matrices(self) -> tuple[Tensor, ...]:
-        """Return assembled forward hop factors ``K_2, …, K_P``.
+        """Return the matrices ``K_2, …, K_P`` along the edges.
 
         Returns
         -------
@@ -523,24 +552,24 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         return tuple(module.K for module in self._hop_factors)
 
     def _extra_bwd_hop_matrices(self) -> tuple[Tensor, ...]:
-        """Return assembled backward hop factors for dual mode, ``k ≥ 2``.
+        """Return the matrices of hops 2 and above against the edges.
 
         Returns
         -------
         tuple of Tensor
-            Empty when dual extra hops are not allocated.
+            Empty when there are none.
         """
         if self._bwd_hop_factors is None:
             return ()
         return tuple(module.K for module in self._bwd_hop_factors)
 
     def _require_unit_filter_degree(self, *, action: str) -> None:
-        """Reject inverse / Arnoldi paths that assume a one-hop factorization.
+        """Raise an error unless ``filter_degree`` is ``1``.
 
         Parameters
         ----------
         action : str
-            Human-readable path name for the error message.
+            What was attempted, for the error message.
 
         Raises
         ------
@@ -558,30 +587,28 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
 
     @property
     def matrix(self) -> Tensor:
-        """Self-term matrix (contract surface; topology-coupled spectrum differs).
+        """Self matrix ``K_self``, not the matrix of the network.
 
         Returns
         -------
         Tensor
-            ``K_self``. This is the Protocol ``matrix`` for per-node API
-            compatibility and is **not** the networked ``N·d`` operator.
-            Use :meth:`effective_matrix` / :meth:`spectrum` (and
-            :meth:`~koopman_graph.model.GraphKoopmanModel.spectrum` with
-            topology) for the full topology-coupled spectrum.
+            Matrix with shape ``(latent_dim, latent_dim)``. For the network use
+            :meth:`effective_matrix` and :meth:`spectrum`.
         """
         return self.K_self
 
     @property
     def K(self) -> Tensor:
-        """Alias of :attr:`matrix` (``K_self``) for per-node API familiarity.
+        """Self matrix, the same as :attr:`K_self`.
 
         Returns
         -------
         Tensor
-            ``K_self``.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return self.K_self
 
+    @all_or_nothing
     def set_dense_matrices(
         self,
         k_self: Tensor,
@@ -593,36 +620,37 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         control_matrix: Tensor | None = None,
         bilinear_matrices: Tensor | None = None,
     ) -> None:
-        """Write dense ``K_self`` / neighbor factors (and optional control).
+        """Overwrite the self, neighbor, and control matrices.
+
+        Needs ``parameterization="dense"``. With an orbit partition, all groups get the
+        same matrices.
 
         Parameters
         ----------
         k_self : Tensor
-            Dense self matrix ``(latent_dim, latent_dim)``.
+            New ``K_self`` with shape ``(latent_dim, latent_dim)``.
         k_nbr : Tensor
-            Dense forward / sole neighbor matrix ``(latent_dim, latent_dim)``.
+            New ``K_nbr`` with shape ``(latent_dim, latent_dim)``.
         k_bwd : Tensor or None, optional
-            Dense backward neighbor matrix when
-            ``adjacency="dual_random_walk"``. Must be omitted otherwise.
+            New ``K_bwd``, for ``"dual_random_walk"`` only. ``None`` leaves it
+            unchanged.
         hop_matrices : sequence of Tensor or None, optional
-            Extra forward factors ``K_2, …, K_P`` when ``filter_degree>=2``.
-            Length must equal ``filter_degree - 1``. ``None`` leaves extra
-            hops unchanged.
+            New matrices of hops ``2`` to ``filter_degree``. ``None`` leaves them
+            unchanged.
         bwd_hop_matrices : sequence of Tensor or None, optional
-            Extra backward factors when dual and ``filter_degree>=2``.
-            ``None`` leaves them unchanged.
+            The same for the backward direction of ``"dual_random_walk"``.
         control_matrix : Tensor or None, optional
-            Control matrix ``B`` when ``control_dim > 0``.
+            New ``B`` with shape ``(control_dim, latent_dim)``. Required when
+            ``control_dim > 0``.
         bilinear_matrices : Tensor or None, optional
-            Full-rank bilinear stack when ``control_mode="bilinear"``.
+            New ``N`` with shape ``(control_dim, latent_dim, latent_dim)``. Required
+            when ``control_mode="bilinear"`` with full matrices.
 
         Raises
         ------
         ValueError
-            If ``k_bwd`` is set when ``adjacency`` is not
-            ``"dual_random_walk"``. When dual, ``k_bwd=None`` leaves
-            ``K_bwd`` unchanged. Raised if hop-factor lengths do not match
-            ``filter_degree``.
+            If the operator is not dense, a matrix does not apply to the chosen
+            ``adjacency`` or ``filter_degree``, or a shape is wrong.
         """
         if k_bwd is not None and self._bwd is None:
             msg = "k_bwd is only valid when adjacency='dual_random_walk'"
@@ -684,21 +712,21 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 module.set_dense_matrix(matrix, control_matrix=None)
 
     def bound_metric(self) -> Tensor:
-        """Return ``max`` of self / neighbor factor bounds for monitoring.
+        """Return the largest bound among the self and neighbor matrices.
 
-        This is a **factor-level** soft/structural surrogate used by
-        structural eigenvalue regularization. It is **not** the spectral
-        radius of the topology-coupled effective operator and must not be
-        treated as a whole-network stability certificate. For dense/ODO
-        analysis and regularization of the networked map, use
-        :meth:`effective_matrix` / :meth:`spectrum` (and the topology-aware
-        eigenvalue loss path) instead.
+        With ``parameterization="stable"`` this bounds the spectral radius of the whole
+        network, on every graph with non-negative weights (undirected ones for
+        ``adjacency="symmetric"``). Otherwise it is only the largest of the separate
+        bounds, and the network can be unstable even when it is below one. Use
+        :meth:`joint_bound_metric` or :meth:`stability_certificate` for the network.
 
         Returns
         -------
         Tensor
-            Scalar factor bound metric.
+            Scalar.
         """
+        if self._stable is not None:
+            return self._stable.certified_bound()
         metric = torch.maximum(self._self.bound_metric(), self._nbr.bound_metric())
         if self._bwd is not None:
             metric = torch.maximum(metric, self._bwd.bound_metric())
@@ -708,15 +736,16 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         if self._bwd_hop_factors is not None:
             for module in self._bwd_hop_factors:
                 metric = torch.maximum(metric, module.bound_metric())
-        return metric
+        return self._bound_over_orbits(metric)
 
     def spectral_radius(self) -> Tensor:
-        """Return ``max(|λ|)`` of ``K_self`` (not the full ``N·d`` operator).
+        """Return the spectral radius of ``K_self``, not of the network.
 
         Returns
         -------
         Tensor
-            Spectral radius of the self-coupling matrix only.
+            Scalar. For the network use :meth:`spectrum` or
+            :meth:`stability_certificate`.
         """
         return self._self.spectral_radius()
 
@@ -726,30 +755,38 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         num_nodes: int,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Return a Gershgorin upper bound on assembled ``ρ(K_eff)``.
+        """Return an upper bound on the spectral radius of the network.
 
-        Assembles :meth:`effective_matrix` and applies
-        :func:`~koopman_graph.operators.joint_stability.gershgorin_radius_bound`.
-        The bound is **sufficient, not tight** (DESIGN R4): ``ρ(K_eff) ≤``
-        the returned value. Distinct from :meth:`bound_metric` (factor-level)
-        and from :meth:`spectral_radius` (self-factor only on this class).
+        With ``parameterization="stable"`` this is the bound of the parameterization,
+        which needs no assembly, provided the graph has non-negative weights (and is
+        undirected for ``adjacency="symmetric"``). Otherwise it assembles the matrix and
+        returns its largest absolute row sum
+        (:func:`~koopman_graph.analysis.gershgorin_radius_bound`), which can be far
+        above the spectral radius.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Scalar Gershgorin upper bound on ``ρ(K_eff)``.
+            Scalar bound.
         """
         from koopman_graph.operators.joint_stability import gershgorin_radius_bound
 
+        nonnegative = edge_weight is None or bool((edge_weight >= 0).all())
+        if self._stable is not None and (
+            is_undirected_topology(edge_index, num_nodes, edge_weight)
+            if self.adjacency == "symmetric"
+            else nonnegative
+        ):
+            return self._stable.certified_bound()
         effective = self.effective_matrix(
             edge_index,
             num_nodes,
@@ -758,17 +795,20 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         return gershgorin_radius_bound(effective)
 
     def factor_stability_certificate(self) -> StabilityCertificate | None:
-        """Return a **factor-level** self-term certificate, if any.
+        """Return the stability margin guaranteed by the parameterization, if any.
 
-        Structural modes on ``K_self`` never certify joint ``ρ(K_eff)`` —
-        use :meth:`stability_certificate` with topology for the Gershgorin
-        joint bound object.
+        With ``parameterization="stable"`` it holds for the whole network, under the
+        conditions of :meth:`bound_metric`. Otherwise it covers ``K_self`` only; use
+        :meth:`stability_certificate` for the network.
 
         Returns
         -------
         StabilityCertificate or None
-            Certificate from the self-coupling factor, if any.
+            Certificate, or ``None`` when the parameterization does not guarantee
+            stability.
         """
+        if self._stable is not None:
+            return build_stability_certificate(1.0 - self._stable.certified_bound())
         return self._self.stability_certificate()
 
     def stability_certificate(
@@ -779,39 +819,35 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         *,
         kind: str = "gershgorin",
     ) -> JointStabilityCertificate:
-        """Return a joint bound / certificate object for assembled ``K_eff``.
+        """Test the stability of the network on a graph.
 
-        Topology is required. Default ``kind="gershgorin"`` is a
-        **sufficient** upper bound on ``ρ(K_eff)``, not a tight certificate
-        and not soft assembled eigenvalue regularization. Opt-in
-        ``kind="schur"`` / ``"lyapunov"`` (TASK-1824) use the assembled
-        spectrum (and a discrete Lyapunov ``P`` when ``ρ < 1``) under size
-        ceilings. For factor-level margins use
-        :meth:`factor_stability_certificate`. Distinct from
-        :meth:`spectral_radius`, which reports ``ρ(K_self)`` only on this
-        class.
+        ``kind`` selects the bound on the spectral radius of the assembled matrix.
+        ``"gershgorin"`` returns :meth:`joint_bound_metric`, which is cheap but can be
+        far too large unless ``parameterization="stable"``. ``"schur"`` computes the
+        spectral radius itself, for ``N·d`` up to 4096. ``"lyapunov"`` also returns a
+        Lyapunov matrix, for ``N·d`` up to 64.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
         kind : {"gershgorin", "schur", "lyapunov"}, optional
-            Joint certificate construction. Default ``"gershgorin"``.
+            How the bound is computed. Default is ``"gershgorin"``.
 
         Returns
         -------
         JointStabilityCertificate
-            Joint bound / unit-disk margin for ``K_eff``.
+            Bound on the spectral radius and the margin ``1 - bound``.
 
         Raises
         ------
         ValueError
-            If ``kind`` is unsupported or an assembled Schur / Lyapunov
-            size ceiling is exceeded.
+            If ``kind`` is unknown, or the matrix is too large for ``"schur"`` or
+            ``"lyapunov"``.
         """
         from koopman_graph.operators.joint_stability import (
             JOINT_BOUND_KINDS,
@@ -847,37 +883,43 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         edge_weight: Tensor | None,
         dtype: torch.dtype,
     ) -> Tensor:
-        """Assemble ``Â ⊗ K_nbr`` (plus ``Â_b ⊗ K_bwd`` in dual mode).
+        """Assemble ``Â ⊗ K_nbr``, plus ``Â_b ⊗ K_bwd`` for ``"dual_random_walk"``.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
         dtype : torch.dtype
-            Floating dtype for the dense adjacency factors.
+            Type of the result.
 
         Returns
         -------
         Tensor
-            Dense neighbor coupling with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
         """
         from koopman_graph.graph_utils.topology import (
+            dense_graph_laplacian,
             dense_random_walk_normalized_adjacency,
             dense_symmetric_normalized_adjacency,
         )
 
-        if self.adjacency == "symmetric":
-            adj = dense_symmetric_normalized_adjacency(
+        if self.adjacency in ("symmetric", "laplacian"):
+            assemble = (
+                dense_symmetric_normalized_adjacency
+                if self.adjacency == "symmetric"
+                else dense_graph_laplacian
+            )
+            adj = assemble(
                 edge_index,
                 num_nodes,
                 edge_weight=edge_weight,
                 dtype=dtype,
             )
-            return torch.kron(adj, self.K_nbr)
+            return self.dense_tied_neighbor(adj)
 
         adj_fwd = dense_random_walk_normalized_adjacency(
             edge_index,
@@ -886,7 +928,7 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
             dtype=dtype,
             direction="forward",
         )
-        coupling = torch.kron(adj_fwd, self.K_nbr)
+        coupling = self.dense_tied_neighbor(adj_fwd)
         if self.adjacency == "random_walk":
             return coupling
         assert self._bwd is not None
@@ -905,29 +947,35 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         edge_index: Tensor,
         edge_weight: Tensor | None,
     ) -> Tensor:
-        """Apply sparse neighbor message passing for the configured mode.
+        """Return the coupling term of direct neighbors.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states ``(N, d)``.
+            Latent states with shape ``(N, d)``.
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         edge_weight : Tensor or None
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Neighbor contribution with the same shape as ``z``.
+            Coupling term with the shape of ``z``.
         """
         from koopman_graph.graph_utils.topology import (
+            graph_laplacian_matvec,
             random_walk_normalized_adjacency_matvec,
             symmetric_normalized_adjacency_matvec,
         )
 
-        if self.adjacency == "symmetric":
-            neighbor = symmetric_normalized_adjacency_matvec(
+        if self.adjacency in ("symmetric", "laplacian"):
+            multiply = (
+                symmetric_normalized_adjacency_matvec
+                if self.adjacency == "symmetric"
+                else graph_laplacian_matvec
+            )
+            neighbor = multiply(
                 edge_index,
                 z,
                 edge_weight=edge_weight,
@@ -962,32 +1010,38 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         edge_weight: Tensor | None,
         dtype: torch.dtype,
     ) -> Tensor:
-        """Assemble ``sum_{k>=2} Â^k ⊗ K_k`` (plus dual backward powers).
+        """Assemble the coupling of hops 2 and above, ``sum_k Â^k ⊗ K_k``.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
         dtype : torch.dtype
-            Floating dtype for the dense adjacency factors.
+            Type of the result.
 
         Returns
         -------
         Tensor
-            Dense extra-hop coupling with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
         """
         from koopman_graph.graph_utils.topology import (
+            dense_graph_laplacian,
             dense_random_walk_normalized_adjacency,
             dense_symmetric_normalized_adjacency,
         )
 
         hop_matrices = self._extra_hop_matrices()
-        if self.adjacency == "symmetric":
-            adj = dense_symmetric_normalized_adjacency(
+        if self.adjacency in ("symmetric", "laplacian"):
+            assemble = (
+                dense_symmetric_normalized_adjacency
+                if self.adjacency == "symmetric"
+                else dense_graph_laplacian
+            )
+            adj = assemble(
                 edge_index,
                 num_nodes,
                 edge_weight=edge_weight,
@@ -1024,32 +1078,35 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         edge_index: Tensor,
         edge_weight: Tensor | None,
     ) -> Tensor:
-        """Apply monomial hops ``k >= 2`` via repeated adjacency matvecs.
+        """Return the coupling term of hops 2 and above.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states ``(N, d)``.
+            Latent states with shape ``(N, d)``.
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         edge_weight : Tensor or None
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Extra-hop contribution with the same shape as ``z``.
+            Coupling term with the shape of ``z``.
         """
         from koopman_graph.graph_utils.topology import (
+            graph_laplacian_matvec,
             random_walk_normalized_adjacency_matvec,
             symmetric_normalized_adjacency_matvec,
         )
 
         hop_matrices = self._extra_hop_matrices()
         num_nodes = z.shape[0]
-        if self.adjacency == "symmetric":
+        if self.adjacency in ("symmetric", "laplacian"):
             matvec = partial(
-                symmetric_normalized_adjacency_matvec,
+                symmetric_normalized_adjacency_matvec
+                if self.adjacency == "symmetric"
+                else graph_laplacian_matvec,
                 edge_index,
                 edge_weight=edge_weight,
                 num_nodes=num_nodes,
@@ -1089,34 +1146,34 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         k_self: Tensor | None = None,
         k_self_blocks: Tensor | None = None,
     ) -> Tensor:
-        """Assemble the dense effective networked operator ``(N·d, N·d)``.
+        """Assemble the matrix of the whole network.
+
+        It acts on the node states stacked one after the other, ``Z.reshape(-1)``.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
         k_self : Tensor or None, optional
-            Optional override for a **shared** self-coupling matrix (used when
-            folding a global bilinear term into ``K_self`` for inversion).
+            Matrix to use for every node in place of ``K_self``.
         k_self_blocks : Tensor or None, optional
-            Optional per-node self blocks with shape ``(N, d, d)`` (used when
-            folding per-node bilinear terms). Mutually exclusive with
+            One self matrix per node, with shape ``(N, d, d)``. Cannot be combined with
             ``k_self``.
 
         Returns
         -------
         Tensor
-            Dense matrix with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
 
         Raises
         ------
         ValueError
-            If both ``k_self`` and ``k_self_blocks`` are set, or if
-            ``k_self_blocks`` has the wrong shape.
+            If both ``k_self`` and ``k_self_blocks`` are given, or ``k_self_blocks`` has
+            the wrong shape.
         """
         if k_self is not None and k_self_blocks is not None:
             msg = "Pass at most one of k_self and k_self_blocks"
@@ -1162,7 +1219,7 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 dtype=neighbor.dtype,
                 device=neighbor.device,
             )
-            return torch.kron(identity, self_matrix) + neighbor
+            return torch.kron(identity, self_matrix.contiguous()) + neighbor
 
         expected = (num_nodes, self.latent_dim, self.latent_dim)
         if k_self_blocks.shape != expected:
@@ -1183,30 +1240,28 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         k_self: Tensor | None = None,
         k_self_blocks: Tensor | None = None,
     ) -> Tensor:
-        """Assemble and invert the dense effective networked operator.
+        """Assemble and invert the matrix of the whole network.
 
-        Intended for evaluation-scoped reuse in backward consistency (static
-        topology, ``sparsity="dense"``). Pair-local bilinear overrides should
-        be passed explicitly; otherwise default tied self blocks are used.
+        Compute it once when many steps are inverted on the same graph.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
         k_self : Tensor or None, optional
-            Optional shared self-coupling override (see
-            :meth:`effective_matrix`).
+            Matrix to use for every node in place of ``K_self``.
         k_self_blocks : Tensor or None, optional
-            Optional per-node self blocks (see :meth:`effective_matrix`).
+            One self matrix per node, with shape ``(N, d, d)``.
 
         Returns
         -------
         Tensor
-            Dense inverse (or pseudoinverse) with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``. The pseudo-inverse if the matrix is
+            singular.
 
         Raises
         ------
@@ -1234,60 +1289,42 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         time_step: float = 1.0,
         num_modes: int = DEFAULT_DISTRIBUTED_SPECTRUM_NUM_MODES,
     ) -> KoopmanSpectrum:
-        """Eigendecomposition of the effective ``N·d`` networked operator.
+        """Return the eigenvalues and modes of the network on a graph.
 
-        Directed / dual modes may yield complex spectra; magnitudes and
-        frequencies are taken from the complex eigendecomposition (no
-        real-dtype assumption on the eigenvalues).
+        When all nodes share ``K_self`` and ``adjacency`` is ``"symmetric"``,
+        ``"random_walk"``, or ``"laplacian"``, the ``N·d`` eigenvalues come from ``N``
+        small problems, one per eigenvalue of the graph. This is exact and much faster
+        than decomposing the assembled matrix, which is done otherwise.
 
-        Routing (auto; no path-selection kwarg):
-
-        1. ``sparsity="distributed"`` — matrix-free Arnoldi
-           (:func:`~koopman_graph.operators.matrix_free.spectrum_k_eff_graph`):
-           ``num_modes`` largest-modulus Ritz values; eigenvectors are a
-           placeholder identity of size ``num_modes``, not ambient Ritz
-           vectors. Requires ``filter_degree=1``.
-        2. Else if Kronecker-sum eligible (shared ``K_self``,
-           ``adjacency`` in ``{"symmetric", "random_walk"}``,
-           ``sparsity`` in ``{"dense", "block_diagonal"}``) —
-           exact polynomial reduction
-           :math:`B(\\lambda_i)=\\sum_k \\lambda_i^{k} K_{k}` via
-           :func:`~koopman_graph.operators.kronecker_spectrum.spectrum_k_eff_kronecker_polynomial`
-           when the helper succeeds. Dual / unknown adjacency is
-           structurally ineligible and dense-routes here (the helper
-           raises if called directly).
-        3. Else — dense
-           :func:`~koopman_graph.spectrum_types.compute_spectrum` on
-           :meth:`effective_matrix` (``dual_random_walk``, orbit / isotypic
-           self banks, Kronecker helper fall-back, ``num_modes`` ignored).
-
-        This routing covers **spectrum only**. Exact Kronecker inverse and
-        eig-regularization assembly ceilings are unchanged.
+        With ``sparsity="distributed"`` only the ``num_modes`` eigenvalues of largest
+        magnitude are computed, and ``filter_degree`` must be ``1``.
 
         Parameters
         ----------
         edge_index : Tensor
-            Topology used to build the adjacency factor(s).
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
-            Node count ``N``.
+            Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
         time_step : float, optional
-            Discrete sampling interval for growth rates / frequencies.
+            Time between snapshots, used for growth rates and frequencies. Default is
+            ``1.0``.
         num_modes : int, optional
-            Leading-modulus count for ``sparsity="distributed"``. Default
-            :data:`~koopman_graph.operators.matrix_free.DEFAULT_DISTRIBUTED_SPECTRUM_NUM_MODES`.
+            Number of eigenvalues for ``sparsity="distributed"``. Ignored otherwise.
 
         Returns
         -------
         KoopmanSpectrum
-            Full ambient spectrum, or distributed leading-modulus surrogate.
+            Eigenvalues, modes, growth rates, and frequencies.
         """
         if self.sparsity == "distributed":
             self._require_unit_filter_degree(action="distributed Arnoldi spectrum")
+            self.ensure_orbit_binding(num_nodes, edge_index=edge_index)
+            self_blocks = self.tied_self_blocks(num_nodes)
             result = spectrum_k_eff_graph(
-                k_self=self.K_self,
-                k_nbr=self.K_nbr,
+                k_self=self.K_self if self_blocks is None else self_blocks,
+                k_nbr=self.neighbor_factor(),
                 edge_index=edge_index,
                 num_nodes=num_nodes,
                 num_modes=num_modes,
@@ -1295,7 +1332,7 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
                 edge_weight=edge_weight,
                 k_bwd=None if self._bwd is None else self.K_bwd,
             )
-            return _koopman_spectrum_from_eigenvalues(result.eigenvalues, time_step)
+            return leading_spectrum(result, time_step)
 
         self.ensure_orbit_binding(num_nodes, edge_index=edge_index)
         if kronecker_sum_spectrum_eligible(
@@ -1326,23 +1363,29 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         edge_weight: Tensor | None = None,
         control: Tensor | None = None,
     ) -> Tensor:
-        """Advance latents with topology-coupled linear message passing.
+        """Advance node states by one step.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states with shape ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         edge_index : Tensor
-            Edge index ``(2, num_edges)`` used to build adjacency factors.
+            Edge index with shape ``(2, num_edges)``.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
         control : Tensor or None, optional
-            Exogenous control when ``control_dim > 0``.
+            Control for this step. Required when ``control_dim > 0``.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Next latent states with the shape of ``z``.
+
+        Raises
+        ------
+        ValueError
+            If ``z`` does not have shape ``(num_nodes, latent_dim)``, or if ``control``
+            is missing for a model with control inputs or given for one without.
         """
         if z.ndim != 2:
             msg = (
@@ -1401,26 +1444,30 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Contract advance; requires ``edge_index`` for networked coupling.
+        """Advance node states by one step, with process noise if it is attached.
 
         Parameters
         ----------
         z : Tensor
-            Latent states ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         delta_t : float, Tensor, or None, optional
-            Ignored (discrete operator).
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Optional control input.
+            Control for this step. Required when ``control_dim > 0``.
         edge_index : Tensor or None, optional
-            Required graph topology for this step.
+            Edge index with shape ``(2, num_edges)``, required.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Advanced latent states. When ``dynamics_mode='stochastic'``,
-            diagonal process noise is added after the linear map.
+            Next latent states with the shape of ``z``.
+
+        Raises
+        ------
+        ValueError
+            If ``edge_index`` is ``None``.
         """
         from koopman_graph.operators.stochastic import maybe_apply_process_noise
 
@@ -1443,52 +1490,41 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Recover previous latents from a networked forward step.
+        """Recover the previous node states.
 
-        ``sparsity="dense"`` inverts the effective ``N·d`` map (exact;
-        suitable for modest ``N``), including polynomial
-        ``filter_degree != 1``. ``sparsity="block_diagonal"`` uses a
-        one-step Jacobi / per-node ``d×d`` approximate inverse (exact when
-        neighbor factors are zero or the graph has no edges; approximate for
-        all three ``adjacency`` modes otherwise) and requires
-        ``filter_degree=1``. ``sparsity="distributed"``
-        uses matrix-free Richardson / Neumann iteration on a shared
-        ``K_self`` (orbit / per-node bilinear self blocks are unsupported)
-        and requires ``filter_degree=1``.
-        ``inverse_matrix`` is supported only for ``sparsity="dense"``.
-
-        For ``control_mode="bilinear"``, global controls fold into a shared
-        ``K_self`` override; per-node controls use node-specific bilinear self
-        blocks plus the same neighbor coupling as forward advance. Singular
-        dense maps fall back to a pseudoinverse.
+        ``sparsity="dense"`` inverts the matrix of the network, so the result is exact;
+        a singular matrix falls back to the pseudo-inverse. ``"block_diagonal"`` inverts
+        node by node and is approximate unless the coupling is zero. ``"distributed"``
+        iterates without assembling the matrix and needs the same self matrix for all
+        nodes. The last two need ``filter_degree=1``.
 
         Parameters
         ----------
         z : Tensor
-            Latents at ``t+1`` with shape ``(num_nodes, latent_dim)``.
+            Latent states after the forward step, with shape
+            ``(num_nodes, latent_dim)``.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Control that drove the forward step (global ``(C,)`` or per-node
-            ``(N, C)``).
+            Control applied during the forward step, with shape ``(control_dim,)`` or
+            ``(num_nodes, control_dim)``.
         inverse_matrix : Tensor or None, optional
-            Optional precomputed effective inverse (``dense`` only).
+            Precomputed inverse of the network matrix, for ``sparsity="dense"`` only.
         edge_index : Tensor or None, optional
-            Required topology.
+            Edge index with shape ``(2, num_edges)``, required.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Recovered latents at ``t``.
+            Previous latent states with the shape of ``z``.
 
         Raises
         ------
         ValueError
-            If topology / shapes are invalid, or ``inverse_matrix`` is passed
-            with ``sparsity`` other than ``"dense"``, or distributed inverse
-            is requested with per-node self blocks.
+            If ``edge_index`` or ``control`` is missing, a shape is wrong, or an option
+            is not supported by the chosen ``sparsity``.
         """
         from koopman_graph.operators.graph_inverse import (
             block_diagonal_graph_inverse_advance,
@@ -1518,17 +1554,19 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
         num_nodes = z.shape[0]
 
         def _bilinear_self_factors() -> tuple[Tensor | None, Tensor | None]:
-            """Resolve shared / per-node bilinear self overrides.
+            """Return the self matrix, or matrices, with bilinear control included.
 
             Returns
             -------
-            tuple[Tensor | None, Tensor | None]
-                See summary line.
+            tuple of (Tensor or None, Tensor or None)
+                A matrix shared by all nodes, or one matrix per node. Both are ``None``
+                without bilinear control.
 
             Raises
             ------
             ValueError
-                Raised when inputs are invalid."""
+                If ``control`` is missing or has the wrong shape.
+            """
             if self.control_mode != "bilinear":
                 return None, None
             if control is None:
@@ -1576,7 +1614,7 @@ class GraphKoopmanOperator(OrbitTiedSelfMixin, nn.Module):
             return block_diagonal_graph_inverse_advance(
                 adjusted,
                 k_self=k_self_override if k_self_override is not None else self.K_self,
-                k_nbr=self.K_nbr,
+                k_nbr=self.neighbor_factor(),
                 edge_index=edge_index,
                 edge_weight=edge_weight,
                 k_self_blocks=k_self_blocks,

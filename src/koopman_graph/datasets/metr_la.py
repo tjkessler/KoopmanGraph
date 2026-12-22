@@ -1,4 +1,4 @@
-"""METR-LA traffic benchmark for tutorials and tests."""
+"""METR-LA traffic speeds."""
 
 from __future__ import annotations
 
@@ -11,11 +11,19 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from koopman_graph.data import GraphSnapshotSequence
+from koopman_graph.data import GraphSnapshotSequence, ScaledTemporalSplit
 from koopman_graph.datasets.download import (
     download_url_text,
     resolve_cache_path,
     verify_sha256,
+)
+from koopman_graph.datasets.teaching_cache import (
+    DEFAULT_TRAIN_RATIO,
+    NormalizeMode,
+    cache_units,
+    raw_cache_fields,
+    sequence_from_cache,
+    split_from_cache,
 )
 from koopman_graph.datasets.topology import TopologyPayload
 
@@ -37,6 +45,7 @@ TRAFFIC_FILENAME = "traffic.pt"
 DEFAULT_H5_FILENAME = "metr-la.h5"
 NUM_SENSORS = 207
 IN_CHANNELS = 1
+SPEED_UNITS = "mph"
 # One weekday of 5-minute samples from a high-contrast congestion day
 # (HDF5 row offset ``DEFAULT_TIMESTEP_OFFSET``).
 DEFAULT_NUM_TIMESTEPS = 288
@@ -71,6 +80,11 @@ def download_sensor_ids() -> list[str]:
     -------
     list of str
         Sensor identifiers in graph node order.
+
+    Raises
+    ------
+    OSError
+        If the download fails.
     """
     text = download_url_text(
         SENSOR_IDS_URL,
@@ -86,6 +100,11 @@ def download_distances_csv() -> str:
     -------
     str
         Raw CSV text with columns ``from``, ``to``, and ``cost``.
+
+    Raises
+    ------
+    OSError
+        If the download fails.
     """
     return download_url_text(DISTANCES_URL, label="METR-LA distances")
 
@@ -115,6 +134,11 @@ def build_adjacency_matrix(
     -------
     ndarray
         Adjacency matrix with shape ``(len(sensor_ids), len(sensor_ids))``.
+
+    Raises
+    ------
+    ValueError
+        If ``normalized_k`` is outside 0 to 1.
     """
     if not 0.0 <= normalized_k <= 1.0:
         msg = f"normalized_k must be in [0, 1], got {normalized_k}"
@@ -139,66 +163,92 @@ def build_adjacency_matrix(
     return adj_mx.astype(np.float32)
 
 
-def adjacency_to_edge_index(adj_mx: np.ndarray) -> Tensor:
-    """Convert an adjacency matrix to a bidirectional PyG ``edge_index``.
-
-    Each nonzero entry ``A[i, j]`` emits the directed edge ``(i → j)``. When the
-    reverse entry ``A[j, i]`` is absent (``<= 0``), the reverse edge
-    ``(j → i)`` is added with the same weight so one-sided distance links become
-    undirected for GNN message passing. When both directions are already
-    present, each is emitted once (no double-counting).
+def _directed_edges(
+    adj_mx: np.ndarray,
+    *,
+    mirror_one_way: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """List the edges of a weighted adjacency matrix in row-major order.
 
     Parameters
     ----------
     adj_mx : ndarray
         Weighted adjacency matrix.
+    mirror_one_way : bool
+        Emit the missing reverse of every one-way link with the same weight.
+
+    Returns
+    -------
+    tuple of ndarray
+        Source indices, destination indices, and weights.
+    """
+    src, dst = np.nonzero(adj_mx > 0.0)
+    weight = adj_mx[src, dst]
+    if not mirror_one_way:
+        return src, dst, weight
+    one_way = adj_mx[dst, src] <= 0.0
+    # A mirrored edge directly follows its forward edge.
+    repeats = 1 + one_way.astype(np.int64)
+    position = np.repeat(np.arange(src.size), repeats)
+    mirrored = np.zeros(position.size, dtype=bool)
+    mirrored[np.cumsum(repeats)[one_way] - 1] = True
+    return (
+        np.where(mirrored, dst[position], src[position]),
+        np.where(mirrored, src[position], dst[position]),
+        weight[position],
+    )
+
+
+def adjacency_to_edge_index(
+    adj_mx: np.ndarray,
+    *,
+    mirror_one_way: bool = False,
+) -> Tensor:
+    """Convert an adjacency matrix to a directed PyG ``edge_index``.
+
+    Each positive entry ``A[i, j]`` emits the edge ``(i → j)`` once, and a positive
+    diagonal entry gives a self-loop. Road graphs are directed, so a link that exists in
+    one direction only stays one-way unless ``mirror_one_way=True``.
+
+    Parameters
+    ----------
+    adj_mx : ndarray
+        Weighted adjacency matrix.
+    mirror_one_way : bool, optional
+        Also emit ``(j → i)`` for one-way links, which makes the sparsity
+        pattern symmetric. Default is ``False``.
 
     Returns
     -------
     Tensor
         Long tensor with shape ``(2, num_edges)``.
     """
-    src: list[int] = []
-    dst: list[int] = []
-    num_nodes = adj_mx.shape[0]
-    for row in range(num_nodes):
-        for col in range(num_nodes):
-            if adj_mx[row, col] > 0.0:
-                src.append(row)
-                dst.append(col)
-                if adj_mx[col, row] <= 0.0:
-                    src.append(col)
-                    dst.append(row)
-    return torch.tensor([src, dst], dtype=torch.long)
+    src, dst, _ = _directed_edges(adj_mx, mirror_one_way=mirror_one_way)
+    return torch.from_numpy(np.stack([src, dst]).astype(np.int64))
 
 
-def adjacency_to_edge_weight(adj_mx: np.ndarray) -> Tensor:
+def adjacency_to_edge_weight(
+    adj_mx: np.ndarray,
+    *,
+    mirror_one_way: bool = False,
+) -> Tensor:
     """Extract scalar edge weights aligned with :func:`adjacency_to_edge_index`.
-
-    Mirrors one-sided nonzero entries with the forward weight so reverse edges
-    are never assigned a zero weight. Two-sided nonzero pairs contribute each
-    direction once.
 
     Parameters
     ----------
     adj_mx : ndarray
         Weighted adjacency matrix.
+    mirror_one_way : bool, optional
+        Must match the value passed to :func:`adjacency_to_edge_index`. A
+        mirrored edge reuses the forward weight. Default is ``False``.
 
     Returns
     -------
     Tensor
         Float tensor with shape ``(num_edges,)``.
     """
-    weights: list[float] = []
-    num_nodes = adj_mx.shape[0]
-    for row in range(num_nodes):
-        for col in range(num_nodes):
-            if adj_mx[row, col] > 0.0:
-                weight = float(adj_mx[row, col])
-                weights.append(weight)
-                if adj_mx[col, row] <= 0.0:
-                    weights.append(weight)
-    return torch.tensor(weights, dtype=torch.float32)
+    _, _, weight = _directed_edges(adj_mx, mirror_one_way=mirror_one_way)
+    return torch.from_numpy(weight.astype(np.float32))
 
 
 def read_h5_speed_window(
@@ -256,7 +306,9 @@ def preprocess_speeds(speeds: np.ndarray) -> np.ndarray:
 
     The DCRNN HDF5 release encodes missing loop-detector samples as ``0``.
     Non-positive values are treated as missing and filled along time per
-    sensor using forward fill followed by backward fill.
+    sensor using forward fill followed by backward fill. The filled entries
+    are not measurements: store :func:`observed_speed_mask` next to the result
+    so that losses and metrics can ignore them.
 
     Parameters
     ----------
@@ -308,8 +360,30 @@ def preprocess_speeds(speeds: np.ndarray) -> np.ndarray:
     return filled
 
 
+def observed_speed_mask(speeds: np.ndarray) -> np.ndarray:
+    """Return which raw readings are measurements rather than missing codes.
+
+    Parameters
+    ----------
+    speeds : ndarray
+        Raw readings with shape ``(num_timesteps, num_sensors)``.
+
+    Returns
+    -------
+    ndarray
+        Boolean mask with the same shape; ``False`` for non-positive or
+        non-finite readings.
+    """
+    return np.isfinite(speeds) & (speeds > 0.0)
+
+
 def normalize_speeds(speeds: np.ndarray) -> np.ndarray:
     """Per-sensor z-score normalization along the time axis.
+
+    The statistics come from every row that is passed in. Pass the training
+    rows only, or use :class:`~koopman_graph.data.StandardScaler`, when the
+    result feeds a forecasting experiment. The cache builders no longer call
+    this function.
 
     Parameters
     ----------
@@ -337,6 +411,10 @@ def build_traffic_cache_payload(
 ) -> dict[str, Any]:
     """Assemble a cache payload from speed readings and DCRNN graph metadata.
 
+    Downloads the road distances for the graph. The payload stores speeds in mph
+    (missing readings filled in time) and the observation mask. Scaling is left to the
+    loaders, which fit it on the training slice.
+
     Parameters
     ----------
     speeds : ndarray
@@ -354,6 +432,14 @@ def build_traffic_cache_payload(
     -------
     dict
         Serializable cache payload for ``traffic.pt``.
+
+    Raises
+    ------
+    ValueError
+        If ``speeds`` is not two-dimensional or does not have one column per sensor in
+        ``sensor_ids``, or ``normalized_k`` is outside 0 to 1.
+    OSError
+        If the download fails.
     """
     if speeds.ndim != 2:
         msg = f"speeds must have shape (num_timesteps, num_sensors), got {speeds.shape}"
@@ -369,14 +455,16 @@ def build_traffic_cache_payload(
     adj_mx = build_adjacency_matrix(distance_csv, sensor_ids, normalized_k=normalized_k)
     edge_index = adjacency_to_edge_index(adj_mx)
     edge_weight = adjacency_to_edge_weight(adj_mx)
-    cleaned = preprocess_speeds(speeds)
-    normalized = normalize_speeds(cleaned)
 
     return {
         "sensor_ids": sensor_ids,
         "edge_index": edge_index,
         "edge_weight": edge_weight,
-        "speeds": torch.tensor(normalized, dtype=torch.float32).unsqueeze(-1),
+        **raw_cache_fields(
+            preprocess_speeds(speeds),
+            units=SPEED_UNITS,
+            observation_mask=observed_speed_mask(speeds),
+        ),
         "num_nodes": len(sensor_ids),
         "source_h5_url": source_h5_url,
         "timestep_offset": timestep_offset,
@@ -422,6 +510,18 @@ def ensure_traffic_cache(
     -------
     Path
         Path to ``traffic.pt``.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the cache has to be built and ``h5_path`` is ``None``.
+    ValueError
+        If the digest does not match ``expected_h5_sha256``, or the window exceeds the
+        rows of the speed table.
+    ImportError
+        If ``h5py`` is not installed and the cache has to be built.
+    OSError
+        If the download of the sensor list or the distances fails.
     """
     path = _default_traffic_path(cache_dir)
     if path.exists() and not force:
@@ -452,7 +552,7 @@ def ensure_traffic_cache(
 
 
 def _ensure_edge_weight(payload: dict[str, Any]) -> Tensor:
-    """Return edge weights from cache payload, recomputing legacy caches if needed.
+    """Return the edge weights of a cache, computing them if they are missing.
 
     Parameters
     ----------
@@ -496,12 +596,20 @@ def load_traffic_cache(
     cache_dir : Path, optional
         Directory containing ``traffic.pt``.
     dtype : torch.dtype, optional
-        Floating dtype for returned speed tensors. Default is ``torch.float32``.
+        Floating dtype for returned speeds and edge weights. Default is
+        ``torch.float32``.
 
     Returns
     -------
     dict
-        Cache payload with ``edge_index`` and ``speeds`` tensors.
+        Cache payload with ``edge_index``, ``edge_weight``, and ``speeds``. The speeds
+        have shape ``(T, 207, 1)``. They are in mph, or z-scores when the file has no
+        ``units`` entry, as the file in the repository.
+
+    Raises
+    ------
+    FileNotFoundError
+        If there is no cached file.
     """
     path = ensure_traffic_cache(cache_dir)
     payload = torch.load(path, weights_only=False)
@@ -515,16 +623,18 @@ def load_traffic_cache(
 
 
 class MetrLaTrafficBenchmark:
-    """METR-LA traffic-speed benchmark built from the DCRNN sensor graph.
+    """Traffic speeds from 207 sensors in Los Angeles (METR-LA).
 
-    Node features are per-sensor traffic speeds (mph), z-score normalized over
-    the cached time window. The default tutorial cache stores one weekday of
-    5-minute samples (``DEFAULT_NUM_TIMESTEPS``) from a high-contrast congestion
-    day (``DEFAULT_TIMESTEP_OFFSET``). The road-network adjacency follows the
-    standard DCRNN Gaussian kernel on pairwise distances.
+    The graph uses the Gaussian kernel of road distances from DCRNN.
+    :meth:`load_sequence` returns the speeds, :meth:`load_split` splits and standardizes
+    them, and :meth:`load_topology` returns the sensor graph.
 
-    Public entry points are the classmethods ``load_topology`` and
-    ``load_sequence`` (real telemetry; there is no ``generate``).
+    The file in the repository covers one weekday of 5-minute readings, stored as
+    z-scores without mph values. On that day every sensor drops out from about 04:25 to
+    08:30 and from 15:15 to 15:55; the file holds constants there, and the loaders mark
+    those rows as unobserved. Its graph lists every road link in both directions, while
+    a rebuilt file keeps one-way links. Both contain a self-loop at every sensor. For
+    forecasting results, rebuild the file from the full history.
 
     Full speed history is distributed with the
     `DCRNN release <https://github.com/liyaguang/DCRNN>`_ (Google Drive /
@@ -535,7 +645,7 @@ class MetrLaTrafficBenchmark:
     NUM_SENSORS : int
         Number of sensors in the METR-LA graph.
     IN_CHANNELS : int
-        Node feature dimension (one normalized speed per sensor).
+        Node feature dimension (one speed per sensor).
     """
 
     NUM_SENSORS = NUM_SENSORS
@@ -573,29 +683,33 @@ class MetrLaTrafficBenchmark:
             num_nodes=int(payload["num_nodes"]),
             source_h5_url=payload["source_h5_url"],
             normalized_k=float(payload["normalized_k"]),
+            feature_units=cache_units(payload),
         )
 
     @classmethod
-    def load_sequence(
+    def _load_payload(
         cls,
-        cache_dir: Path | None = None,
-        *,
-        dtype: torch.dtype = torch.float32,
-    ) -> GraphSnapshotSequence:
-        """Load the cached METR-LA speed snapshot sequence.
+        cache_dir: Path | None,
+        dtype: torch.dtype,
+    ) -> dict[str, Any]:
+        """Load and validate the cached payload.
 
         Parameters
         ----------
-        cache_dir : Path, optional
-            Directory containing cached traffic artifacts. Defaults to the
-            package ``data/metr_la`` directory.
-        dtype : torch.dtype, optional
-            Floating dtype for speed features. Default is ``torch.float32``.
+        cache_dir : Path or None
+            Directory containing cached traffic artifacts.
+        dtype : torch.dtype
+            Floating dtype for speed features.
 
         Returns
         -------
-        :class:`~koopman_graph.data.GraphSnapshotSequence`
-            Time-ordered graph snapshots with one speed feature per sensor.
+        dict
+            Validated cache payload.
+
+        Raises
+        ------
+        ValueError
+            If the speed tensor or the sensor count has an unexpected shape.
         """
         payload = load_traffic_cache(cache_dir, dtype=dtype)
         speeds = payload["speeds"]
@@ -609,9 +723,89 @@ class MetrLaTrafficBenchmark:
         if num_nodes != NUM_SENSORS:
             msg = f"Expected {NUM_SENSORS} sensors, got {num_nodes}"
             raise ValueError(msg)
-        return GraphSnapshotSequence.from_arrays(
-            speeds,
-            payload["edge_index"],
-            edge_weight=payload.get("edge_weight"),
+        return payload
+
+    @classmethod
+    def load_sequence(
+        cls,
+        cache_dir: Path | None = None,
+        *,
+        dtype: torch.dtype = torch.float32,
+        normalize: NormalizeMode = "train",
+        train_ratio: float = DEFAULT_TRAIN_RATIO,
+    ) -> GraphSnapshotSequence:
+        """Load the speeds as a snapshot sequence.
+
+        Parameters
+        ----------
+        cache_dir : Path, optional
+            Directory containing cached traffic artifacts. Defaults to the
+            package ``data/metr_la`` directory.
+        dtype : torch.dtype, optional
+            Floating dtype for speed features. Default is ``torch.float32``.
+        normalize : {"train", "none"}, optional
+            ``"train"`` standardizes each sensor with statistics of the first
+            ``train_ratio`` of the window; ``"none"`` returns the stored
+            values. Default is ``"train"``.
+        train_ratio : float, optional
+            Training fraction used for scaling. Default is ``0.7``. Use the
+            ratio of your own split, or call :meth:`load_split`.
+
+        Returns
+        -------
+        :class:`~koopman_graph.data.GraphSnapshotSequence`
+            Time-ordered graph snapshots with one speed feature per sensor and
+            ``observation_masks`` that exclude missing readings.
+
+        Raises
+        ------
+        FileNotFoundError
+            If there is no cached file.
+
+        Warns
+        -----
+        TeachingCacheWarning
+            If the file stores z-scores instead of mph.
+        """
+        return sequence_from_cache(
+            cls._load_payload(cache_dir, dtype),
+            name="METR-LA",
             dtype=dtype,
+            normalize=normalize,
+            train_ratio=train_ratio,
+        )
+
+    @classmethod
+    def load_split(
+        cls,
+        cache_dir: Path | None = None,
+        *,
+        dtype: torch.dtype = torch.float32,
+        train_ratio: float = DEFAULT_TRAIN_RATIO,
+        val_ratio: float = 0.1,
+        test_ratio: float = 0.2,
+    ) -> ScaledTemporalSplit:
+        """Load train / validation / test slices scaled on the training slice.
+
+        Parameters
+        ----------
+        cache_dir : Path, optional
+            Directory containing cached traffic artifacts.
+        dtype : torch.dtype, optional
+            Floating dtype for speed features. Default is ``torch.float32``.
+        train_ratio, val_ratio, test_ratio : float, optional
+            Split fractions; must sum to ``1``.
+
+        Returns
+        -------
+        :class:`~koopman_graph.data.ScaledTemporalSplit`
+            Standardized slices and the train-fitted scaler.
+        """
+        return split_from_cache(
+            cls._load_payload(cache_dir, dtype),
+            name="METR-LA",
+            dtype=dtype,
+            train_ratio=train_ratio,
+            val_ratio=val_ratio,
+            test_ratio=test_ratio,
         )

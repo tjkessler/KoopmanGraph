@@ -24,7 +24,7 @@ def _last(series: tuple[float, ...] | None) -> float | None:
 
 
 def fit_history_metrics(history: FitHistory) -> dict[str, float]:
-    """Extract scalar metrics from a fit history for Tune / Optuna reporters.
+    """Return the final losses of a fit as numbers for a search tool.
 
     Returns a flat ``str → float`` mapping. Optional series that are missing
     or empty are omitted (no sentinel NaNs). Boolean flags are encoded as
@@ -42,7 +42,8 @@ def fit_history_metrics(history: FitHistory) -> dict[str, float]:
         Keys always include ``epochs`` and ``stopped_early``. When the
         corresponding series or fields are present, also includes
         ``loss`` / ``final_loss``, ``reconstruction_loss``, ``best_loss``,
-        ``best_epoch``, ``val_loss`` / ``final_val_loss``, and
+        ``best_epoch``, ``val_loss`` / ``final_val_loss``,
+        ``best_val_loss`` (minimum over epochs), and
         ``val_reconstruction_loss``.
 
     Notes
@@ -73,6 +74,7 @@ def fit_history_metrics(history: FitHistory) -> dict[str, float]:
     if final_val is not None:
         metrics["val_loss"] = final_val
         metrics["final_val_loss"] = final_val
+        metrics["best_val_loss"] = min(float(value) for value in history.val_loss or ())
 
     val_reconstruction = _last(history.val_reconstruction_loss)
     if val_reconstruction is not None:

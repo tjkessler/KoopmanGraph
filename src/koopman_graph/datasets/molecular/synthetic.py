@@ -1,12 +1,10 @@
-"""Seeded synthetic two-state molecular teaching trajectory.
+"""Synthetic molecule that switches between two states.
 
 Generates a fixed four-atom contact graph whose node features switch
 between two patterns according to a symmetric discrete-time Markov chain.
 The slow eigenvalue and implied timescale are known in closed form and are
-recorded in the package-relative FAIR metadata JSON
-(``data/synthetic_two_state_v1.json``).
-
-This is a **CI / teaching oracle**, not experimental MD.
+``data/synthetic_two_state_v1.json``. Use it to check whether a method recovers a slow
+timescale.
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ _METADATA_RESOURCE = "data/synthetic_two_state_v1.json"
 
 @dataclass(frozen=True)
 class SyntheticTwoStateTrajectory:
-    """Seeded two-state teaching trajectory with oracle timescale metadata.
+    """Two-state trajectory with its known slow timescale.
 
     Attributes
     ----------
@@ -41,7 +39,7 @@ class SyntheticTwoStateTrajectory:
     edge_index : Tensor
         Static oriented contact edges ``(2, num_edges)``.
     positions_nm : Tensor
-        Atom coordinates in nanometres with shape ``(num_nodes, 3)``.
+        Atom coordinates in nanometers with shape ``(num_nodes, 3)``.
     transition_prob : float
         Symmetric flip probability ``p`` per snapshot step.
     slow_eigenvalue : float
@@ -49,9 +47,9 @@ class SyntheticTwoStateTrajectory:
     oracle_slow_timescale_steps : float
         Implied timescale ``-lag / ln(1 - 2p)`` at ``oracle_lag_steps``.
     oracle_lag_steps : int
-        Lag (snapshot steps) for which the oracle timescale is stated.
+        Lag in snapshots at which that timescale is stated.
     timestep_ps : float
-        Teaching timestep in picoseconds (one snapshot step).
+        Time between snapshots in picoseconds.
     dataset_id : str
         Stable dataset identifier (``synthetic_two_state_v1``).
     version : str
@@ -75,7 +73,7 @@ class SyntheticTwoStateTrajectory:
 
 
 def load_synthetic_two_state_metadata() -> dict[str, Any]:
-    """Load FAIR oracle metadata from the package-relative JSON resource.
+    """Load the description of the synthetic dataset, with its exact timescale.
 
     Returns
     -------
@@ -101,7 +99,7 @@ def load_synthetic_two_state_metadata() -> dict[str, Any]:
 
 
 def synthetic_two_state_slow_eigenvalue(transition_prob: float) -> float:
-    """Return the closed-form slow eigenvalue ``1 - 2p``.
+    """Return the exact slow eigenvalue ``1 - 2p`` of the two-state chain.
 
     Parameters
     ----------
@@ -112,6 +110,11 @@ def synthetic_two_state_slow_eigenvalue(transition_prob: float) -> float:
     -------
     float
         Slow eigenvalue of the two-state transition matrix.
+
+    Raises
+    ------
+    ValueError
+        If ``transition_prob`` is not between 0 and 0.5, with both limits excluded.
     """
     p = _validate_transition_prob(transition_prob)
     return 1.0 - 2.0 * p
@@ -122,7 +125,7 @@ def synthetic_two_state_oracle_timescale(
     *,
     lag_steps: int = 1,
 ) -> float:
-    """Return the closed-form implied timescale in snapshot steps.
+    """Return the exact slow timescale of the two-state chain, in snapshots.
 
     Parameters
     ----------
@@ -135,6 +138,12 @@ def synthetic_two_state_oracle_timescale(
     -------
     float
         ``-τ / ln(1 - 2p)``.
+
+    Raises
+    ------
+    ValueError
+        If ``lag_steps`` is below 1, or ``transition_prob`` is not between 0 and 0.5,
+        with both limits excluded.
     """
     if lag_steps < 1:
         msg = f"lag_steps must be >= 1, got {lag_steps}"
@@ -150,7 +159,7 @@ def generate_synthetic_two_state(
     transition_prob: float | None = None,
     noise_std: float = 0.05,
 ) -> SyntheticTwoStateTrajectory:
-    """Generate a seeded two-state contact-graph teaching trajectory.
+    """Generate a trajectory that switches between two states at a known rate.
 
     Parameters
     ----------
@@ -168,7 +177,7 @@ def generate_synthetic_two_state(
     Returns
     -------
     SyntheticTwoStateTrajectory
-        Snapshots, state labels, and oracle timescale metadata.
+        Snapshots, state labels, and the exact timescale.
 
     Raises
     ------
@@ -266,20 +275,22 @@ def _sample_symmetric_two_state(
     transition_prob: float,
     generator: torch.Generator,
 ) -> Tensor:
-    """Sample a symmetric two-state Markov chain.
+    """Simulate a two-state Markov chain with equal switching rates.
 
     Parameters
     ----------
-    num_timesteps
-        See signature.
-    transition_prob
-        See signature.
-    generator
-        See signature.
+    num_timesteps : int
+        Length of the chain.
+    transition_prob : float
+        Probability to switch in one step.
+    generator : torch.Generator
+        Source of randomness.
 
     Returns
     -------
-        See signature."""
+        Tensor
+            States ``0`` or ``1`` with shape ``(num_timesteps,)``. The first is ``0``.
+    """
     states = torch.empty(num_timesteps, dtype=torch.long)
     states[0] = 0
     for t in range(1, num_timesteps):
@@ -289,16 +300,24 @@ def _sample_symmetric_two_state(
 
 
 def _validate_transition_prob(transition_prob: float) -> float:
-    """Validate the symmetric flip probability.
+    """Check that the switching probability lies in ``(0, 0.5)``.
 
     Parameters
     ----------
-    transition_prob
-        See signature.
+    transition_prob : float
+        Value to check.
 
     Returns
     -------
-        See signature."""
+        float
+            The checked value.
+
+    Raises
+    ------
+    ValueError
+        If ``transition_prob`` is not a number between 0 and 0.5, with both limits
+        excluded.
+    """
     try:
         p = float(transition_prob)
     except (TypeError, ValueError) as exc:

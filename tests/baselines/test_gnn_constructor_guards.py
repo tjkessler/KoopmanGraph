@@ -26,5 +26,5 @@ def test_agcrn_mtgnn_graphcast_constructor_guards() -> None:
     with pytest.raises(ValueError, match="node embeddings are static"):
         mtgnn.set_num_nodes(5)
 
-    with pytest.raises(ValueError, match="teaching mesh requires"):
+    with pytest.raises(ValueError, match="mesh requires"):
         build_teaching_mesh_edge_index(num_lat=1, num_lon=2)

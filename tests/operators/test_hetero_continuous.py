@@ -891,8 +891,6 @@ def test_controlled_dense_validation_and_bilinear_paths() -> None:
     assert node_out.shape == z.shape
     uncontrolled = ContinuousHeteroGraphKoopmanOperator(2, num_relations=1)
     with pytest.raises(ValueError, match="uncontrolled operator"):
-        uncontrolled._networked_control_matrix(2)
-    with pytest.raises(ValueError, match="uncontrolled operator"):
         uncontrolled.advance(z, 0.1, edge_indices=edges, control=torch.ones(1))
 
 

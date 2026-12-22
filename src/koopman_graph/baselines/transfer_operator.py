@@ -1,12 +1,9 @@
-"""Ulam Galerkin transfer-operator baseline on a fixed indicator dictionary.
+"""Transfer operator on a grid of boxes (Ulam's method).
 
-Approximates the discrete-time transfer / Perron–Frobenius operator by
-counting transitions between axis-aligned boxes on flattened graph states
-(Ulam's method). Topology-blind: edges are ignored during fit and only
-copied onto predicted ``Data`` snapshots.
+Approximates the Perron-Frobenius operator, which moves probability densities forward in
+time, by counting transitions between boxes of the flattened state space. Edges are
+ignored.
 
-This is **not** ResDMD, **not** a stochastic Koopman generator / SDE, and
-**not** a GNN forecaster. Sphinx API listing is deferred to Phase 61.
 """
 
 from __future__ import annotations
@@ -20,6 +17,7 @@ from torch_geometric.data import Data
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     flatten_snapshots,
     require_static_topology,
@@ -35,28 +33,37 @@ _EDGE_EPS = 1e-8
 
 
 class UlamTransferOperatorBaseline(ClassicalBaseline):
-    """Ulam transfer-operator baseline with a fixed box indicator dictionary.
+    """Transfer operator that moves probability between boxes of the state space.
 
-    Partitions the axis-aligned bounding box of training flattened states into
-    a regular product grid (``bins_per_dim`` bins along each coordinate). The
+    Use it for low-dimensional states when you want invariant densities and slow
+    switching rather than trajectories. The bounding box of the training states is
+    divided into a regular grid with ``bins_per_dim`` bins along each coordinate. The
     fitted row-stochastic matrix ``P`` satisfies ``ρ_{t+1} = ρ_t @ P``.
-    :attr:`K` aliases ``P`` so :meth:`spectrum` reports transfer-matrix
-    eigenvalues. :meth:`predict` reconstructs expected cell-center states
-    from propagated one-hot densities (ForecastModel-compatible smoke).
+    :attr:`K` is ``P.T``, so densities follow the package row convention
+    ``ρ_{t+1} = ρ_t @ K.T`` and :meth:`spectrum` returns Perron–Frobenius
+    density modes that :meth:`KoopmanSpectrum.mode_amplitudes` can propagate.
+
+    Cells without an observed exit (never visited, or visited only by the last
+    snapshot) send their mass uniformly to the visited cells. Unvisited cells
+    are then unreachable and contribute only zero eigenvalues; spreading
+    their mass over the whole grid would add a spurious slow eigenvalue equal
+    to the unvisited fraction. :meth:`predict` returns the expected cell center of the
+    propagated density.
 
     Parameters
     ----------
     time_step : float, optional
         Physical duration of one snapshot transition. Default ``1.0``.
     bins_per_dim : int, optional
-        Number of equal-width bins along each flattened coordinate.
-        Default ``4``. Total cells must satisfy
-        ``bins_per_dim ** state_dim ≤ 4096``.
+        Number of equal-width bins along each flattened coordinate. Default is ``4``.
+        ``bins_per_dim ** state_dim`` may not exceed 4096.
 
     Attributes
     ----------
     P : Tensor or None
         Row-stochastic transfer matrix ``(n_cells, n_cells)``.
+    visited_cells : Tensor or None
+        Boolean mask ``(n_cells,)`` of cells the training data entered.
     bin_edges : tuple of Tensor or None
         Per-dimension edge vectors of length ``bins_per_dim + 1``.
     cell_centers : Tensor or None
@@ -91,6 +98,7 @@ class UlamTransferOperatorBaseline(ClassicalBaseline):
             raise ValueError(msg)
         self.bins_per_dim = int(bins_per_dim)
         self.P: Tensor | None = None
+        self.visited_cells: Tensor | None = None
         self.bin_edges: tuple[Tensor, ...] | None = None
         self.cell_centers: Tensor | None = None
         self.n_cells: int | None = None
@@ -100,8 +108,8 @@ class UlamTransferOperatorBaseline(ClassicalBaseline):
 
         Returns
         -------
-        object
-            Function result.
+        bool
+            ``True`` when ``P`` is available.
         """
         return self.P is not None and self.K is not None
 
@@ -128,6 +136,7 @@ class UlamTransferOperatorBaseline(ClassicalBaseline):
             product grid exceeds ``4096`` cells.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         if resolved.num_timesteps < 2:
             msg = "UlamTransferOperatorBaseline.fit requires at least two snapshots"
@@ -157,13 +166,15 @@ class UlamTransferOperatorBaseline(ClassicalBaseline):
         p_mat = torch.zeros_like(counts)
         nonempty = row_sums > 0
         p_mat[nonempty] = counts[nonempty] / row_sums[nonempty].unsqueeze(1)
-        if (~nonempty).any():
-            p_mat[~nonempty] = 1.0 / float(n_cells)
+        visited = torch.zeros(n_cells, dtype=torch.bool)
+        visited[cell_ids] = True
+        p_mat[~nonempty] = visited.to(p_mat.dtype) / visited.sum()
 
         centers = _cell_centers(edges, self.bins_per_dim, state_dim, states.dtype)
 
         self.P = p_mat
-        self.K = p_mat
+        self.K = p_mat.T.contiguous()
+        self.visited_cells = visited
         self.bin_edges = edges
         self.cell_centers = centers
         self.n_cells = n_cells
@@ -224,6 +235,11 @@ class UlamTransferOperatorBaseline(ClassicalBaseline):
         -------
         list of Data
             Predicted snapshots with shape ``(num_nodes, in_channels)``.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1.
         """
         p_mat = self._require_transfer()
         num_nodes, in_channels = self._require_graph_metadata()
@@ -254,22 +270,29 @@ class UlamTransferOperatorBaseline(ClassicalBaseline):
         return predictions
 
     def spectrum(self) -> KoopmanSpectrum:
-        """Return the spectrum of the fitted transfer matrix ``P``.
+        """Return the spectrum of the fitted transfer operator.
 
         Returns
         -------
         KoopmanSpectrum
-            Eigendecomposition of :attr:`P` (aliased as :attr:`K`).
+            Eigendecomposition of :attr:`K` ``= P.T``. Eigenvectors are
+            density modes (left eigenvectors of :attr:`P`); eigenvalues are
+            shared with :attr:`P`.
         """
-        return compute_spectrum(self._require_transfer(), self.time_step)
+        return compute_spectrum(self._require_transfer().T, self.time_step)
 
     def _require_transfer(self) -> Tensor:
         """Return the fitted transfer matrix after a fitted-state check.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Row-stochastic matrix with shape ``(n_cells, n_cells)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the baseline is not fitted.
         """
         self._check_fitted()
         if self.P is None:

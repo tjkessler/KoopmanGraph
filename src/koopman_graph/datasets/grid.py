@@ -73,12 +73,12 @@ def grid_node_index(row: int, col: int, *, num_cols: int) -> int:
 
 
 class GridDynamicGraphBenchmark:
-    """Reproducible Laplacian diffusion on a 2D lattice graph.
+    """Simulated diffusion on a two-dimensional grid.
 
     Node features evolve via the same graph diffusion dynamics as
     :class:`~koopman_graph.datasets.SyntheticDynamicGraphBenchmark`, but on a
-    4-connected grid. Corner, edge, and interior nodes have different degrees,
-    which makes graph attention encoders a natural fit.
+    4-connected grid. Corner, edge, and interior nodes have different degrees, so the
+    normalization that an encoder uses matters.
 
     Parameters
     ----------
@@ -295,7 +295,7 @@ def _anisotropic_advection_step(
             weight_sum = sum(weights.values())
             if weight_sum <= 0.0:
                 continue
-            mixture = torch.zeros(in_channels, dtype=dtype)
+            mixture = torch.zeros(in_channels, dtype=dtype, device=state.device)
             for neighbor, weight in weights.items():
                 mixture = mixture + weight * state[neighbor]
             mixture = mixture / weight_sum
@@ -342,7 +342,8 @@ def anisotropic_advection_step(
     Raises
     ------
     ValueError
-        If grid dimensions, ``state`` shape, or advection weights are invalid.
+        If grid dimensions, ``state`` shape, ``decay_rate``, or advection weights are
+        invalid.
     """
     if num_rows < 1:
         msg = f"num_rows must be >= 1, got {num_rows}"
@@ -385,12 +386,12 @@ def anisotropic_advection_step(
 
 
 class AnisotropicAdvectionGridBenchmark:
-    """Directional advection on a 2D lattice with asymmetric neighbor weights.
+    """Simulated flow across a grid, stronger from the west and north.
 
-    Each node updates from a weighted mixture of neighbors where the **west**
-    and **north** directions dominate. This breaks the symmetry that GCN layers
-    assume when they aggregate neighbors uniformly, making graph attention a
-    better fit than plain convolution for rollout forecasting.
+    The west and north neighbors dominate each update, so the direction of an edge
+    matters. Encoders that average neighbors with equal weights cannot see the
+    difference. In our examples attention did not forecast better than plain convolution
+    on it.
 
     The one-step update is
 
@@ -403,11 +404,9 @@ class AnisotropicAdvectionGridBenchmark:
 
     with ``w_{i,\\text{west}} = west_weight``, ``w_{i,\\text{north}} = north_weight``,
     and remaining neighbors sharing leftover mass
-    ``1 - west_weight - north_weight`` equally. If a preferred direction has
-    no neighbor (grid border), that weight is still reserved from the leftover
-    budget but never assigned, so border nodes mix less strongly than
-    interior nodes; the mixture is then renormalized by the sum of assigned
-    weights. When that assigned-weight sum is zero (for example both preferred
+    ``1 - west_weight - north_weight`` equally. At the
+    border, the weights of the existing neighbors are rescaled to sum to one, so all
+    nodes mix equally. When that assigned-weight sum is zero (for example both preferred
     weights are zero at a corner that only has west/north neighbors), the node
     keeps pure self-retention ``decay_rate · x_t`` with no neighbor mixture.
 

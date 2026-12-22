@@ -1,13 +1,9 @@
-"""Shared typing contracts for forecasting and trainable façades.
+"""Interfaces that forecasting models share.
 
-Power-user module: importable as ``koopman_graph.protocols``, documented in
-architecture docs, and **not** re-exported in package ``__all__``.
-
-See :class:`ForecastModel` for the loose classical baseline / model forecasting
-façade, :class:`SpectrumProvider` for spectrum-only comparison surfaces,
-:class:`UncontrolledForecastModel` for Data-only autonomous ``predict`` peers,
-and :class:`TrainableKoopmanModel` for the training and metrics duck-typing
-contract.
+They are Python protocols: a class satisfies one by having its methods, without
+inheriting from it. Use them in type annotations, or as a list of what your own model
+needs to work with :func:`~koopman_graph.metrics.evaluate_forecast` and
+:func:`~koopman_graph.training.run_fit_loop`.
 """
 
 from __future__ import annotations
@@ -22,258 +18,177 @@ from torch_geometric.data import Data
 from koopman_graph.operators.contract import DynamicsMode, KoopmanOperatorContract
 from koopman_graph.spectrum_types import KoopmanSpectrum
 
-# ``DynamicsMode`` is defined next to ``Parameterization`` in
-# :mod:`koopman_graph.operators.contract` (also available via
-# :mod:`koopman_graph.operators`) and re-exported here so models, losses, and
-# adaptation keep importing the canonical alias from protocols
-# (``AdaptationMode`` aliases this type).
+# ``DynamicsMode`` is imported from here by other modules.
 
 
 @runtime_checkable
 class ForecastModel(Protocol):
-    """Loose ``fit`` / ``predict`` / ``spectrum`` forecasting façade.
+    """A model with ``fit``, ``predict``, and ``spectrum``.
 
-    Structural contract for classical baselines
-    (:class:`~koopman_graph.baselines.DMDBaseline`,
-    :class:`~koopman_graph.baselines.DMDcBaseline`,
-    :class:`~koopman_graph.baselines.EDMDBaseline`,
-    :class:`~koopman_graph.baselines.MpEDMDBaseline`,
-    :class:`~koopman_graph.baselines.GEDMDBaseline`,
-    :class:`~koopman_graph.baselines.HankelDMDBaseline`,
-    :class:`~koopman_graph.baselines.HAVOKBaseline`),
-    spatiotemporal GNN forecaster baselines
-    (:class:`~koopman_graph.baselines.gnn.STGCNBaseline`,
-    :class:`~koopman_graph.baselines.gnn.DCRNNBaseline`,
-    :class:`~koopman_graph.baselines.gnn.GraphWaveNetBaseline`), and
-    :class:`~koopman_graph.model.GraphKoopmanModel`.
+    :class:`~koopman_graph.model.GraphKoopmanModel` and the forecasters in
+    :mod:`koopman_graph.baselines` satisfy it. Their arguments differ:
 
-    **Not drop-in interchangeable at call sites.** Implementer signatures diverge
-    (DMDc ``predict`` requires ``controls``; classical baselines accept ``Data``
-    only; Hankel-DMD / HAVOK also accept optional ``history`` and zero-pad
-    older delays when it is omitted; GNN forecasters accept optional ``controls`` /
-    ``future_topologies`` kwargs but reject non-``None`` values;
-    ``GraphKoopmanModel.predict`` also accepts tensors, optional topology /
-    control kwargs; continuous ``spectrum`` may take ``delta_t``; GNN
-    ``spectrum`` raises ``RuntimeError``).
-    ``fit`` return types also diverge: baselines return ``self``;
-    ``GraphKoopmanModel.fit`` returns ``FitHistory``.
-    ``@runtime_checkable`` verifies method presence only, not call signatures.
+    * ``fit`` returns the model itself for the baselines, and a
+      :class:`~koopman_graph.training.FitHistory` for
+      :class:`~koopman_graph.model.GraphKoopmanModel`.
+    * ``predict(graph, steps)`` works for all of them except models with control
+      inputs, such as :class:`~koopman_graph.baselines.DMDcBaseline`, which need
+      ``controls``. Use :func:`accepts_uncontrolled_data_predict` to check.
+    * ``spectrum`` raises an error for the neural forecasters in
+      :mod:`koopman_graph.baselines.gnn`, which have no linear operator.
 
-    For autonomous peers that share ``predict(initial_graph: Data, steps: int)``,
-    prefer :class:`UncontrolledForecastModel` and
-    :func:`accepts_uncontrolled_data_predict`. See the call-site matrix in
-    :doc:`architecture`.
-
-    This module is a power-user typing surface and is intentionally omitted from
-    ``koopman_graph.__all__``.
-
-    Notes
-    -----
-    Prefer importing from :mod:`koopman_graph.protocols` for type annotations.
-    Training and multi-horizon evaluation that need encode / Module APIs use
-    :class:`TrainableKoopmanModel`.
+    ``isinstance`` checks only that the methods exist.
     """
 
     def fit(self, *args: Any, **kwargs: Any) -> Any:
-        """Fit the forecasting model from snapshot data.
+        """Fit the model to snapshot data.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific training inputs and options.
+            Training data and options of the model.
 
         Returns
         -------
         Any
-            **Not interchangeable across peers.** Classical baselines return
-            ``self`` (sklearn chaining);
-            :meth:`~koopman_graph.model.GraphKoopmanModel.fit` returns
-            :class:`~koopman_graph.training.FitHistory`. See the call-site
-            matrix in :doc:`architecture`.
+            The model, or a :class:`~koopman_graph.training.FitHistory`.
         """
         ...
 
     def predict(self, *args: Any, **kwargs: Any) -> list[Data]:
-        """Autoregressively predict future graph snapshots.
+        """Forecast future snapshots.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific rollout inputs. Common pattern:
-            ``(initial_graph, steps, ...)``. Call sites are **not** portable
-            across all :class:`ForecastModel` implementers; see
-            :class:`UncontrolledForecastModel` for the autonomous Data-only peer
-            set.
+            Usually the last observed snapshot and the number of steps, followed by
+            options of the model.
 
         Returns
         -------
         list of Data
-            Predicted graph snapshots.
+            One forecast per step.
         """
         ...
 
     def spectrum(self, *args: Any, **kwargs: Any) -> KoopmanSpectrum:
-        """Return the learned operator (or baseline) spectrum.
+        """Return the eigenvalues, growth rates, and frequencies of the operator.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific options (for example continuous-mode
-            ``delta_t`` on :class:`~koopman_graph.model.GraphKoopmanModel`).
+            Options of the model, such as ``edge_index`` or ``delta_t``.
 
         Returns
         -------
         KoopmanSpectrum
-            Eigendecomposition and continuous-time mode characteristics.
+            The spectrum.
         """
         ...
 
 
 @runtime_checkable
 class SpectrumProvider(Protocol):
-    """Narrow façade for anything that can yield a :class:`KoopmanSpectrum`.
+    """A model that can return its spectrum.
 
-    Satisfied by classical baselines and
-    :class:`~koopman_graph.model.GraphKoopmanModel`. Used by
-    :func:`~koopman_graph.analysis.dynamical_similarity` so comparisons do not
-    require a concrete neural model type. Call-site kwargs still diverge:
-    continuous neural ``spectrum`` may accept ``delta_t``; baselines take none.
-
-    Prefer precomputed :class:`KoopmanSpectrum` values when comparing offline
-    spectra; use this Protocol when comparing fitted forecasting façades.
-
-    Notes
-    -----
-    This module is a power-user typing surface and is intentionally omitted from
-    ``koopman_graph.__all__``.
+    :func:`~koopman_graph.analysis.dynamical_similarity` accepts such models.
+    ``isinstance`` checks only that the method exists.
     """
 
     def spectrum(self, *args: Any, **kwargs: Any) -> KoopmanSpectrum:
-        """Return a Koopman spectrum for the fitted operator.
+        """Return the eigenvalues, growth rates, and frequencies of the operator.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific options (for example continuous-mode
-            ``delta_t``).
+            Options of the model, such as ``edge_index`` or ``delta_t``.
 
         Returns
         -------
         KoopmanSpectrum
-            Eigendecomposition and continuous-time mode characteristics.
+            The spectrum.
         """
         ...
 
 
 @runtime_checkable
 class UncontrolledForecastModel(Protocol):
-    """Narrow forecasting peer for autonomous Data-only ``predict``.
+    """A model that forecasts from a snapshot and a number of steps alone.
 
-    Documents the interchangeable call site::
+    All such models can be called in the same way::
 
         predictions = model.predict(initial_graph, steps)
 
-    where ``initial_graph`` is a PyG ``Data`` snapshot. Satisfied (as a
-    signature superset or exact match) by
-    :class:`~koopman_graph.baselines.DMDBaseline`,
-    :class:`~koopman_graph.baselines.EDMDBaseline`,
-    :class:`~koopman_graph.baselines.MpEDMDBaseline`,
-    :class:`~koopman_graph.baselines.GEDMDBaseline`,
-    :class:`~koopman_graph.baselines.HankelDMDBaseline`,
-    :class:`~koopman_graph.baselines.HAVOKBaseline`, and
-    :class:`~koopman_graph.model.GraphKoopmanModel` when called with
-    ``Data`` + ``steps`` only. Optional ``history`` on Hankel-DMD / HAVOK
-    does not break that Data-only call; omitted history zero-pads older
-    delays.
-
-    :class:`~koopman_graph.baselines.DMDcBaseline` is **not** in this peer set:
-    its ``predict`` requires a ``controls`` sequence. Use loose
-    :class:`ForecastModel` for DMDc, or call with explicit controls.
-
-    Notes
-    -----
-    ``@runtime_checkable`` still checks method presence only. Prefer
-    :func:`accepts_uncontrolled_data_predict` when excluding controlled-only
-    implementers at runtime.
+    :class:`~koopman_graph.model.GraphKoopmanModel` without control and the baselines
+    without control satisfy it. :class:`~koopman_graph.baselines.DMDcBaseline` does not,
+    because it needs ``controls``. ``isinstance`` cannot see this difference, so use
+    :func:`accepts_uncontrolled_data_predict`.
     """
 
     def fit(self, *args: Any, **kwargs: Any) -> Any:
-        """Fit the forecasting model from snapshot data.
+        """Fit the model to snapshot data.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific training inputs and options.
+            Training data and options of the model.
 
         Returns
         -------
         Any
-            **Not interchangeable across peers.** Classical baselines return
-            ``self``;
-            :meth:`~koopman_graph.model.GraphKoopmanModel.fit` returns
-            :class:`~koopman_graph.training.FitHistory`. See the call-site
-            matrix in :doc:`architecture`.
+            The model, or a :class:`~koopman_graph.training.FitHistory`.
         """
         ...
 
     def predict(self, initial_graph: Data, steps: int) -> list[Data]:
-        """Autoregressively predict future graph snapshots without controls.
+        """Forecast future snapshots.
 
         Parameters
         ----------
         initial_graph : Data
-            Initial PyG graph snapshot.
+            Last observed snapshot.
         steps : int
-            Number of future snapshots to predict.
+            Number of snapshots to forecast.
 
         Returns
         -------
         list of Data
-            Predicted graph snapshots.
+            One forecast per step.
         """
         ...
 
     def spectrum(self, *args: Any, **kwargs: Any) -> KoopmanSpectrum:
-        """Return the learned operator (or baseline) spectrum.
+        """Return the eigenvalues, growth rates, and frequencies of the operator.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific options. Classical baselines take no kwargs;
-            continuous :class:`~koopman_graph.model.GraphKoopmanModel` may accept
-            ``delta_t``.
+            Options of the model, such as ``edge_index`` or ``delta_t``.
 
         Returns
         -------
         KoopmanSpectrum
-            Eigendecomposition and continuous-time mode characteristics.
+            The spectrum.
         """
         ...
 
 
 def accepts_uncontrolled_data_predict(model: object) -> bool:
-    """Return whether ``model.predict(data, steps)`` is a valid call site.
+    """Return whether ``model.predict(graph, steps)`` works without controls.
 
-    Combines :class:`ForecastModel` method presence with signature inspection
-    and optional ``control_dim`` metadata:
-
-    * implementers whose ``predict`` requires ``controls`` (no default) are
-      excluded (e.g. DMDc);
-    * models with ``control_dim > 0`` are excluded even when ``controls`` is
-      optional in the signature (controlled GraphKoopmanModel).
-
-    Use this instead of ``isinstance(..., UncontrolledForecastModel)`` when
-    controlled-only implementers must be rejected at runtime.
+    It is ``False`` if ``predict`` requires ``controls``, if the model has
+    ``control_dim > 0``, or if ``fit``, ``predict``, or ``spectrum`` is missing. Other
+    needs are not checked, such as ``parameters`` for ``koopman="parametric"``.
 
     Parameters
     ----------
     model : object
-        Candidate forecasting façade.
+        The model to check.
 
     Returns
     -------
     bool
-        ``True`` when the uncontrolled Data-only ``predict`` peer contract holds.
+        ``True`` if the call needs no controls.
     """
     if not isinstance(model, ForecastModel):
         return False
@@ -289,41 +204,19 @@ def accepts_uncontrolled_data_predict(model: object) -> bool:
 
 
 class TrainableKoopmanModel(ForecastModel, Protocol):
-    """Contract for duck-typed training and forecast evaluation.
+    """A model that ``run_fit_loop`` can train.
 
-    Documents the members :mod:`koopman_graph.training` and
-    :func:`~koopman_graph.metrics.evaluate_forecast` rely on. Satisfied by
-    :class:`~koopman_graph.model.GraphKoopmanModel`. Classical baselines satisfy
-    only :class:`ForecastModel` (they are not ``nn.Module`` training targets).
+    :class:`~koopman_graph.model.GraphKoopmanModel` satisfies it. A class of your own
+    needs:
 
-    Required members
-    ----------------
-    * Forecasting façade from :class:`ForecastModel` (``fit``, ``predict``,
-      ``spectrum``)
-    * ``encode`` — primary latent-lifting API (no encoder-only fallback)
-    * ``resolve_delta_t`` — model-backed continuous interval policy
-    * ``encoder``, ``decoder``, ``koopman`` — composed submodules / operator
-    * ``time_step``, ``dynamics_mode``, ``control_dim`` — training metadata
-    * ``train`` / ``eval`` / ``training`` / ``parameters`` / ``__call__`` —
-      ``nn.Module`` façade used by epoch loops and evaluation
+    * ``fit``, ``predict``, and ``spectrum``;
+    * ``encode``, and ``resolve_delta_t`` for the time interval;
+    * the attributes ``encoder``, ``decoder``, ``koopman``, ``time_step``,
+      ``dynamics_mode``, and ``control_dim``;
+    * the usual methods of an ``nn.Module``.
 
-    Runtime checking
-    ----------------
-    Runtime ``isinstance`` is **disabled** for this Protocol (see
-    ``_is_runtime_protocol = False`` below). Submodule attributes
-    (``encoder`` / ``decoder`` / ``koopman``) live in ``nn.Module._modules`` and
-    are invisible to ``getattr_static``-based checks inherited from
-    ``@runtime_checkable`` parents. Prefer structural smoke tests
-    (``hasattr`` / ``callable``) or static type checkers. :class:`ForecastModel`
-    remains ``@runtime_checkable`` for method-only façade checks.
-
-    Notes
-    -----
-    :class:`~koopman_graph.env.GraphKoopmanEnv` and checkpoint serialization
-    annotate against :class:`ModeShapeModel` / structural checks and reconstruct
-    via ``importlib`` so they do not import ``koopman_graph.model`` at module
-    load (keeps the import graph acyclic). This Protocol is intentionally
-    **not** in ``__all__``.
+    ``isinstance`` does not work with this protocol, because it cannot see the
+    submodules of an ``nn.Module``.
     """
 
     encoder: nn.Module
@@ -340,21 +233,21 @@ class TrainableKoopmanModel(ForecastModel, Protocol):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Lift graph node features into the Koopman latent space.
+        """Map node features to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Node features or a PyG ``Data`` snapshot.
+            Snapshot or node features.
         edge_index : Tensor or None, optional
-            Edge index required when ``x_or_data`` is a tensor.
+            Edges. Required for tensor input.
         edge_weight : Tensor or None, optional
-            Optional scalar edge weights for tensor input.
+            Edge weights for tensor input.
 
         Returns
         -------
         Tensor
-            Latent node features.
+            Latent coordinates of the nodes.
         """
         ...
 
@@ -362,93 +255,90 @@ class TrainableKoopmanModel(ForecastModel, Protocol):
         self,
         delta_t: float | Tensor | None = None,
     ) -> float | Tensor:
-        """Resolve the continuous integration interval for this model.
+        """Return the time interval to integrate over.
 
         Parameters
         ----------
         delta_t : float, Tensor, or None, optional
-            Explicit interval. When ``None``, returns the model default.
+            Interval. ``None`` means the default of the model.
 
         Returns
         -------
         float or Tensor
-            Resolved integration interval.
+            The interval.
         """
         ...
 
     def train(self, mode: bool = True) -> Any:
-        """Set training mode (``nn.Module`` façade).
+        """Switch between training and evaluation mode.
 
         Parameters
         ----------
         mode : bool, optional
-            If ``True``, enable training mode. Default is ``True``.
+            ``True`` (default) for training mode.
 
         Returns
         -------
         Any
-            Typically ``self``.
+            Usually the model.
         """
         ...
 
     def eval(self) -> Any:
-        """Set evaluation mode (``nn.Module`` façade).
+        """Switch to evaluation mode.
 
         Returns
         -------
         Any
-            Typically ``self``.
+            Usually the model.
         """
         ...
 
     def parameters(self, recurse: bool = True) -> Iterator[nn.Parameter]:
-        """Yield trainable parameters (``nn.Module`` façade).
+        """Return the parameters of the model.
 
         Parameters
         ----------
         recurse : bool, optional
-            If ``True``, include submodule parameters. Default is ``True``.
+            Whether to include submodules. Default is ``True``.
 
         Returns
         -------
         Iterator of Parameter
-            Trainable parameter iterator.
+            The parameters.
         """
         ...
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        """Single-step forward pass used by reconstruction losses.
+        """Predict the next snapshot.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific forward inputs (snapshot, control, delta_t).
+            Snapshot, and control input or time interval if the model uses them.
 
         Returns
         -------
         Any
-            Typically decoded node features.
+            Usually the predicted node features.
         """
         ...
 
 
-# Subclassing ``@runtime_checkable`` ForecastModel would otherwise keep
-# isinstance enabled; Module-stored submodules make those checks unreliable.
+# ``isinstance`` cannot see the submodules of an ``nn.Module``, so it is disabled.
 TrainableKoopmanModel._is_runtime_protocol = False  # type: ignore[attr-defined]
 
 
 @runtime_checkable
 class ModeShapeModel(Protocol):
-    """Encode/decode/spectrum surface for analysis and observer helpers.
+    """A model with an encoder, a decoder, and a spectrum.
 
-    Satisfied by :class:`~koopman_graph.model.GraphKoopmanModel`. Kept free of
-    concrete ``model`` imports so analysis / adaptation modules do not create
-    an inventory edge into the estimator package.
-
-    Notes
-    -----
-    Runtime ``isinstance`` is disabled (see ``_is_runtime_protocol`` below).
-    Prefer structural checks or static typing.
+    The functions that decode mode shapes and the observers in
+    :mod:`koopman_graph.adaptation` accept such models.
+    :class:`~koopman_graph.model.GraphKoopmanModel` satisfies it. A class of your own
+    needs the methods below and the attributes ``decoder``, ``koopman``, ``training``,
+    ``latent_dim``, ``time_step``, ``control_dim``, ``uses_graph_koopman``, and
+    ``uses_continuous_graph_koopman``. ``isinstance`` does not work with this protocol.
     """
 
     decoder: nn.Module
@@ -461,18 +351,17 @@ class ModeShapeModel(Protocol):
     uses_continuous_graph_koopman: bool
 
     def spectrum(self, *args: Any, **kwargs: Any) -> KoopmanSpectrum:
-        """Return the learned operator spectrum.
+        """Return the eigenvalues, growth rates, and frequencies of the operator.
 
         Parameters
         ----------
         *args, **kwargs
-            Implementer-specific options (for example continuous-mode
-            ``delta_t``).
+            Options of the model, such as ``edge_index`` or ``delta_t``.
 
         Returns
         -------
         KoopmanSpectrum
-            Eigendecomposition and continuous-time mode characteristics.
+            The spectrum.
         """
         ...
 
@@ -482,21 +371,21 @@ class ModeShapeModel(Protocol):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Lift graph node features into the Koopman latent space.
+        """Map node features to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Node features or a PyG ``Data`` snapshot.
+            Snapshot or node features.
         edge_index : Tensor or None, optional
-            Edge index required when ``x_or_data`` is a tensor.
+            Edges. Required for tensor input.
         edge_weight : Tensor or None, optional
-            Optional scalar edge weights for tensor input.
+            Edge weights for tensor input.
 
         Returns
         -------
         Tensor
-            Latent node features.
+            Latent coordinates of the nodes.
         """
         ...
 
@@ -504,57 +393,57 @@ class ModeShapeModel(Protocol):
         self,
         delta_t: float | Tensor | None = None,
     ) -> float | Tensor:
-        """Resolve the continuous integration interval.
+        """Return the time interval to integrate over.
 
         Parameters
         ----------
         delta_t : float, Tensor, or None, optional
-            Explicit interval. When ``None``, returns the model default.
+            Interval. ``None`` means the default of the model.
 
         Returns
         -------
         float or Tensor
-            Resolved integration interval.
+            The interval.
         """
         ...
 
     def train(self, mode: bool = True) -> Any:
-        """Set training mode (``nn.Module`` façade).
+        """Switch between training and evaluation mode.
 
         Parameters
         ----------
         mode : bool, optional
-            If ``True``, enable training mode. Default is ``True``.
+            ``True`` (default) for training mode.
 
         Returns
         -------
         Any
-            Typically ``self``.
+            Usually the model.
         """
         ...
 
     def eval(self) -> Any:
-        """Set evaluation mode (``nn.Module`` façade).
+        """Switch to evaluation mode.
 
         Returns
         -------
         Any
-            Typically ``self``.
+            Usually the model.
         """
         ...
 
     def parameters(self, recurse: bool = True) -> Iterator[nn.Parameter]:
-        """Yield trainable parameters (``nn.Module`` façade).
+        """Return the parameters of the model.
 
         Parameters
         ----------
         recurse : bool, optional
-            If ``True``, include submodule parameters. Default is ``True``.
+            Whether to include submodules. Default is ``True``.
 
         Returns
         -------
         Iterator of Parameter
-            Trainable parameter iterator.
+            The parameters.
         """
         ...
 

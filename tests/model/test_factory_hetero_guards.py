@@ -160,7 +160,7 @@ def test_factory_and_operator_codecov_gap_guards() -> None:
             physics_position="concat",
         )
     physics_dec = RelGraphDecoder(3, 4, 3, num_relations=1, num_layers=1)
-    with pytest.raises(ValueError, match="physics-informed"):
+    with pytest.raises(ValueError, match="physics observables"):
         resolve_model_components(
             enc,
             physics_dec,
@@ -231,7 +231,7 @@ def test_factory_and_operator_codecov_gap_guards() -> None:
             koopman_auxiliary_hidden_dims=(4,),
             num_relations=1,
         )
-    with pytest.raises(ValueError, match="num_relations can be resolved"):
+    with pytest.raises(ValueError, match="set the number of relations"):
         build_koopman(
             koopman="hetero_graph",
             latent_dim=2,

@@ -366,7 +366,7 @@ def test_build_contact_cache_payload_rejects_empty_teaching_window() -> None:
     contacts = gzip.compress(b"5000\t1000\t1001\n")
     with (
         patch("koopman_graph.datasets.contact_epidemic.NUM_NODES", 3),
-        pytest.raises(ValueError, match="No contacts in teaching window"),
+        pytest.raises(ValueError, match="No contacts in the selected time window"),
     ):
         build_contact_cache_payload(
             contacts,

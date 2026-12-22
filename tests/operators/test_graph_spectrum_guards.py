@@ -8,16 +8,17 @@ import torch
 from koopman_graph.operators import (
     GraphKoopmanOperator,
 )
-from koopman_graph.operators.graph import _koopman_spectrum_from_eigenvalues
 
 
 def test_graph_spectrum_certificate_and_distributed_inverse_guards() -> None:
     """Graph helpers validate time, assemble certificates, and reject tied inverse."""
+    edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
     with pytest.raises(ValueError, match="time_step must be positive"):
-        _koopman_spectrum_from_eigenvalues(torch.ones(1, dtype=torch.complex64), 0.0)
+        GraphKoopmanOperator(2, sparsity="distributed").spectrum(
+            edge_index, 2, time_step=0.0, num_modes=1
+        )
 
     graph = GraphKoopmanOperator(2, init_mode="identity")
-    edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
     certificate = graph.stability_certificate(edge_index, 2, kind="schur")
     assert torch.isfinite(certificate.bound)
 

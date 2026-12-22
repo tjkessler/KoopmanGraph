@@ -1,4 +1,4 @@
-"""Physics residual (PDE) losses."""
+"""Loss for a known differential equation."""
 
 from __future__ import annotations
 
@@ -10,17 +10,11 @@ from torch_geometric.data import Data
 
 
 class PDEResidualLoss(nn.Module):
-    """Penalize a user-supplied PDE residual on decoded graph fields.
+    """Mean squared residual of an equation on the predicted node features.
 
-    ``pde_fn`` owns the equation-specific discretization and receives both the
-    decoded field and its graph snapshot context. Graph-based implementations
-    should use :mod:`koopman_graph.graph_utils` for the shared
-    pseudoinverse-normalized ``L_sym = P - Â`` convention.
-
-    Notes
-    -----
-    This generic residual interface does not prescribe a particular PDE
-    discretization or claim a structure-preserving time integrator.
+    You supply the function that computes the residual. It gets the decoded features and
+    the snapshot with the graph, and returns zero for an exact solution.
+    :mod:`koopman_graph.graph_utils` has graph Laplacians for discretizing the equation.
     """
 
     def forward(
@@ -31,24 +25,32 @@ class PDEResidualLoss(nn.Module):
         pde_fn: Callable[[Tensor, Data], Tensor],
         mask: Tensor | None = None,
     ) -> Tensor:
-        """Return mean squared PDE residual.
+        """Return the mean squared residual.
 
         Parameters
         ----------
         decoded : Tensor
-            Decoded node field, normally shaped ``(num_nodes, features)``.
-        snapshot : object
-            Graph/time context passed unchanged to ``pde_fn``.
+            Decoded node features, usually ``(num_nodes, features)``.
+        snapshot : Data
+            Snapshot passed on to ``pde_fn``.
         pde_fn : callable
-            Callable ``pde_fn(decoded, snapshot) -> residual``.
+            Function ``pde_fn(decoded, snapshot) -> residual``.
         mask : Tensor or None, optional
-            Optional boolean node mask. The residual's first dimension must be
-            the node dimension when a mask is supplied.
+            Observed nodes. Only they count. The first dimension of the residual must
+            then be the nodes.
 
         Returns
         -------
         Tensor
-            Scalar residual mean square.
+            The loss.
+
+        Raises
+        ------
+        TypeError
+            If ``pde_fn`` does not return a tensor.
+        ValueError
+            If ``pde_fn`` returns an empty tensor, or if ``mask`` is given and the
+            residual does not have one row per node.
         """
         residual = pde_fn(decoded, snapshot)
         if not isinstance(residual, Tensor):

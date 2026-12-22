@@ -1,7 +1,6 @@
-"""ERA5-slice teaching mesh and dataset-card contract.
+"""Random fields on a ring mesh, for testing mesh models.
 
-CI uses a tiny generated mesh. This is not production GraphCast / ERA5
-training.
+The fields are independent noise without dynamics. No ERA5 data are included.
 """
 
 from __future__ import annotations
@@ -16,18 +15,18 @@ from koopman_graph.data import GraphSnapshotSequence
 
 @dataclass(frozen=True)
 class ERA5SliceCard:
-    """Fetch / checksum metadata for an ERA5 teaching slice.
+    """Name, source, and checksum of a weather data slice.
 
     Attributes
     ----------
     name : str
         Slice identifier.
     source_url : str
-        Documented fetch location (not downloaded in default CI).
+        Where ERA5 data are published. Nothing is downloaded from it.
     sha256 : str
-        Expected checksum when a real slice is fetched.
+        Checksum of the slice.
     num_nodes : int
-        Teaching mesh size.
+        Number of mesh nodes.
     """
 
     name: str
@@ -37,12 +36,12 @@ class ERA5SliceCard:
 
 
 def era5_slice_card() -> ERA5SliceCard:
-    """Return the documented ERA5 teaching-slice card.
+    """Return the entry of the small mesh, with a placeholder checksum.
 
     Returns
     -------
     ERA5SliceCard
-        Fetch/checksum metadata for the tiny mesh.
+        Entry whose ``sha256`` is all zeros, because no real slice exists.
     """
     return ERA5SliceCard(
         name="era5-tiny-mesh",
@@ -58,7 +57,7 @@ def generate_tiny_era5_mesh(
     num_timesteps: int = 6,
     seed: int = 0,
 ) -> GraphSnapshotSequence:
-    """Generate a ring-mesh teaching surrogate for ERA5 / GraphCast tests.
+    """Return random noise on a small ring mesh, to test shapes and code paths.
 
     Parameters
     ----------

@@ -21,6 +21,9 @@ _LOSS_TERM_KEYS: tuple[str, ...] = (
     "sparsity",
     "worst_case",
     "vamp2",
+    "topology",
+    "presence",
+    "autoencoding",
 )
 
 
@@ -35,14 +38,13 @@ def _require_summary_writer() -> Any:
     Raises
     ------
     ImportError
-        If the ``tensorboard`` peer package is not installed.
+        If ``tensorboard`` is not installed.
     """
     try:
         from torch.utils.tensorboard import SummaryWriter
     except ImportError as exc:
         msg = (
-            "TensorBoardFitLogger requires the tensorboard package "
-            "(peer install for torch.utils.tensorboard). "
+            "TensorBoardFitLogger requires the tensorboard package. "
             "Install with: pip install tensorboard"
         )
         raise ImportError(msg) from exc
@@ -75,10 +77,9 @@ def _log_breakdown(
 
 
 class TensorBoardFitLogger:
-    """Log per-epoch train/val loss terms with TensorBoard ``SummaryWriter``.
+    """Log every loss term of every epoch to TensorBoard.
 
-    Implements :class:`~koopman_graph.training.FitCallback`. Requires the
-    peer ``tensorboard`` package (not pinned in this library; Q10). Observe-only.
+    Needs the ``tensorboard`` package (``pip install tensorboard``).
 
     Parameters
     ----------
@@ -91,12 +92,12 @@ class TensorBoardFitLogger:
     Raises
     ------
     ImportError
-        If ``tensorboard`` / ``SummaryWriter`` is not importable. The message
-        includes an install hint.
+        If ``tensorboard`` is not installed. Raised when training starts, not when the
+        logger is created.
     """
 
     def __init__(self, log_dir: str | Path, **writer_kwargs: Any) -> None:
-        """Store log directory and SummaryWriter kwargs.
+        """Store the log directory and the writer options.
 
         Parameters
         ----------
@@ -118,6 +119,11 @@ class TensorBoardFitLogger:
             Unused model reference (observe-only).
         fit_kwargs : Mapping[str, Any]
             Unused fit keyword arguments.
+
+        Raises
+        ------
+        ImportError
+            If ``tensorboard`` is not installed.
         """
         del model, fit_kwargs
         summary_writer_cls = _require_summary_writer()
@@ -147,6 +153,11 @@ class TensorBoardFitLogger:
             Mean validation loss terms when validation is enabled.
         history_so_far : FitHistory or None
             Unused partial history.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`on_fit_start` has not been called yet.
         """
         del history_so_far
         if self._writer is None:

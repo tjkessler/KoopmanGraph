@@ -1,26 +1,20 @@
-"""Combinatorial Hodge split of Koopman mode shapes.
+"""Split Koopman modes into gradient, curl, and harmonic parts.
 
-:func:`hodge_decompose_modes` projects eigenvector columns onto the
-gradient / curl / harmonic subspaces of a static signed incidence
-:math:`B_1` (``Lim2020Hodge``):
+A signal on the edges of a graph splits into a part that is the difference of node
+potentials (gradient), a part that circulates around faces (curl), and a remainder that
+circulates around cycles (harmonic).
+:func:`~koopman_graph.analysis.hodge_decompose_modes` applies this Hodge decomposition
+(``Lim2020Hodge``)
 
 .. math::
 
-    z_k = d_{k-1}\\alpha + \\delta_{k+1}\\beta + \\gamma.
+    z_k = d_{k-1}\\alpha + \\delta_{k+1}\\beta + \\gamma
 
-For :math:`k=0`, :math:`d_{-1}=0` so the gradient block is zero and
-``curl`` is the image of :math:`\\delta_1=B_1`. For :math:`k=1`
-without faces, :math:`\\delta_2=0` so the curl block is zero and
-``gradient`` is the image of :math:`d_0=B_1^{\\top}`. A consistently
-oriented cycle has a one-dimensional harmonic 1-cochain (circulation).
-That algebraic kernel is **not** a physical current or validated
-circulation.
-
-This helper is analysis-only. It does not change the factory default,
-is **not** :class:`~koopman_graph.operators.HodgeKoopmanOperator`, and
-is **not** TopologicX / sheaf parity (``TopoX2024``).
-
-This module must not import :mod:`koopman_graph.model`.
+to eigenvectors on nodes (:math:`k=0`) or edges (:math:`k=1`), using the signed
+node-edge incidence matrix :math:`B_1`. On nodes the gradient part is zero and ``curl``
+is the image of :math:`\\delta_1=B_1`. On edges faces are not used, so ``curl`` is zero
+and ``gradient`` is the image of :math:`d_0=B_1^{\\top}`. A cycle with consistent
+orientation has one harmonic edge signal: the constant circulation.
 """
 
 from __future__ import annotations
@@ -30,6 +24,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.observables import boundary_incidence_b1
 from koopman_graph.spectrum_types import KoopmanSpectrum
 
@@ -44,20 +39,19 @@ __all__ = [
 
 @dataclass(frozen=True)
 class HodgeModeComponents:
-    """Gradient / curl / harmonic parts of stored mode-shape columns.
+    """Gradient, curl, and harmonic parts of a set of modes.
 
     Attributes
     ----------
     gradient : Tensor
-        Image of :math:`d_{k-1}`. Shape ``(n_cells, n_modes)``. Same
-        units as the eigenvector entries (dimensionless mode
-        coordinates). Zero for :math:`k=0`.
+        Image of :math:`d_{k-1}`, shape ``(n_cells, n_modes)``, in the units of the
+        eigenvectors. Zero for :math:`k=0`.
     curl : Tensor
-        Image of :math:`\\delta_{k+1}`. Shape ``(n_cells, n_modes)``.
-        Zero for :math:`k=1` when no faces are supplied.
+        Image of :math:`\\delta_{k+1}`, shape ``(n_cells, n_modes)``. Zero for
+        :math:`k=1`, because faces are not used.
     harmonic : Tensor
-        Component in :math:`\\ker L_k`. Shape ``(n_cells, n_modes)``.
-        Not a physical circulation certificate.
+        Part in :math:`\\ker L_k`, shape ``(n_cells, n_modes)``. For edge modes it
+        measures circulation around cycles.
     """
 
     gradient: Tensor
@@ -65,12 +59,12 @@ class HodgeModeComponents:
     harmonic: Tensor
 
     def __post_init__(self) -> None:
-        """Validate matching column layouts.
+        """Check that the three parts share one two-dimensional shape.
 
         Raises
         ------
         ValueError
-            If the three blocks do not share a 2-D shape.
+            If the shapes differ or are not two-dimensional.
         """
         shape = tuple(self.gradient.shape)
         if self.gradient.ndim != 2 or int(self.gradient.shape[1]) < 1:
@@ -114,18 +108,18 @@ def _resolve_degree(
     num_edges: int,
     degree: int | None,
 ) -> int:
-    """Infer or validate the cochain degree from eigenvector length.
+    """Choose nodes or edges from the eigenvector length, or check the choice.
 
     Parameters
     ----------
     n_rows : int
-        Eigenvector row count.
+        Number of rows of the eigenvector matrix.
     num_nodes : int
-        Number of 0-cells.
+        Number of nodes.
     num_edges : int
-        Number of 1-cells.
+        Number of edges.
     degree : int or None
-        Caller degree, or ``None`` to infer.
+        ``0`` for nodes, ``1`` for edges, or ``None`` to infer it.
 
     Returns
     -------
@@ -135,7 +129,7 @@ def _resolve_degree(
     Raises
     ------
     ValueError
-        If the degree is unsupported or the row count does not match.
+        If the degree is not 0 or 1, or the row count does not match it.
     """
     if degree is None:
         if n_rows == int(num_nodes):
@@ -150,7 +144,7 @@ def _resolve_degree(
     if isinstance(degree, bool) or not isinstance(degree, int):
         raise ValueError(f"degree must be 0 or 1, got {degree!r}")
     if int(degree) not in {0, 1}:
-        msg = f"degree must be 0 or 1, got {degree}; k=2 curl is not shipped"
+        msg = f"degree must be 0 (nodes) or 1 (edges), got {degree}"
         raise ValueError(msg)
     expected = int(num_nodes) if int(degree) == 0 else int(num_edges)
     if n_rows != expected:
@@ -170,52 +164,45 @@ def hodge_decompose_modes(
     num_nodes: int,
     degree: int | None = None,
 ) -> HodgeModeComponents:
-    """Split stored eigenvectors into gradient / curl / harmonic parts.
+    """Split eigenvectors into gradient, curl, and harmonic parts.
 
-    Eigenvector columns are treated as real or complex cochains on the
-    oriented 1-skeleton. Complex columns are split into real and
-    imaginary parts, projected, and reassembled. The split is the
-    linear algebra of :math:`B_1`, not a physical circulation and not
-    a sheaf Laplacian (``Lim2020Hodge``, ``TopoX2024``).
+    Each eigenvector column is a signal on the nodes or on the oriented edges of the
+    graph. The real and imaginary parts of complex columns are projected separately. The
+    result depends only on the graph and the eigenvectors; whether an edge signal is a
+    physical flow depends on what your edge data measure.
 
     Parameters
     ----------
     spectrum : KoopmanSpectrum
-        Stored eigenpairs. Eigenvector rows must equal ``num_nodes``
-        (:math:`k=0`) or the number of ``edge_index`` columns
-        (:math:`k=1`).
+        Spectrum whose eigenvectors have ``num_nodes`` rows (:math:`k=0`) or one row per
+        column of ``edge_index`` (:math:`k=1`).
     edge_index : Tensor
-        Oriented 1-cells ``(2, E)``. One column per undirected edge.
+        Oriented edges with shape ``(2, E)``, one column per undirected edge.
     num_nodes : int
-        Number of 0-cells :math:`N`.
+        Number of nodes :math:`N`.
     degree : int or None, optional
-        Cochain degree ``0`` or ``1``. Default infers from the
-        eigenvector row count. When ``num_nodes == num_edges``,
-        that inference is ``0``; pass ``degree=1`` for a
-        1-cochain on a cycle.
+        ``0`` for node signals or ``1`` for edge signals. ``None`` infers it from the
+        number of rows and picks ``0`` when ``num_nodes == num_edges``, so pass
+        ``degree=1`` for edge signals on a cycle graph.
 
     Returns
     -------
     HodgeModeComponents
-        Three blocks with shape ``(n_cells, n_modes)``. Reconstruction
-        is ``gradient + curl + harmonic``.
+        Three parts with shape ``(n_cells, n_modes)`` that sum to the eigenvectors.
 
     Raises
     ------
     TypeError
-        If ``spectrum`` is not a :class:`KoopmanSpectrum`.
+        If ``spectrum`` is not a :class:`~koopman_graph.spectrum_types.KoopmanSpectrum`.
     ValueError
-        If ``num_nodes``, ``edge_index``, ``degree``, or eigenvector
-        shape is invalid.
+        If ``num_nodes``, ``edge_index``, ``degree``, or the eigenvector shape is
+        invalid.
 
     Notes
     -----
-    Face-based :math:`k=1` curl (:math:`\\operatorname{im} B_2`) is
-    not implemented. Isolated-node graphs have :math:`L_0=0`, so every
-    0-cochain is harmonic. On a consistently oriented cycle the
-    constant 1-cochain spans :math:`\\ker L_1`. When
-    ``num_nodes == num_edges`` and ``degree`` is omitted, inference
-    returns ``0``.
+    Without edges :math:`L_0=0`, so every node signal is harmonic. The curl of edge
+    signals around faces (:math:`\\operatorname{im} B_2`) is not computed and stays in
+    ``harmonic``.
 
     References
     ----------
@@ -248,7 +235,7 @@ def hodge_decompose_modes(
         num_edges=int(incidence.shape[1]),
         degree=degree,
     )
-    working = vectors.detach().to(dtype=torch.complex128)
+    working = _linalg.on_solver_device(vectors.detach()).to(dtype=torch.complex128)
     real = working.real.to(dtype=torch.float64)
     imag = working.imag.to(dtype=torch.float64)
     incidence64 = incidence.to(dtype=torch.float64, device=working.device)

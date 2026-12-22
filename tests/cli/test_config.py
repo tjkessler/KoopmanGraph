@@ -88,6 +88,14 @@ def test_config_load_yaml_import_and_parse_errors(tmp_path: Path) -> None:
             },
             "checkpoint.path",
         ),
+        (
+            {
+                "model": {},
+                "data": {"kind": "synthetic_path"},
+                "checkpoint": {"path": "model.kgckpt", "format": "pickle"},
+            },
+            "Unsupported checkpoint.format 'pickle'",
+        ),
     ],
 )
 def test_config_validate_required_data_and_checkpoint_fields(

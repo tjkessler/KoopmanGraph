@@ -1,11 +1,7 @@
-"""Van Loan block-matrix helpers for continuous-time Koopman control.
+"""Conversion between a continuous generator and its discrete step.
 
-Owned by the continuous capability surface: import via
-``koopman_graph.operators.continuous`` (re-exports) or
-``koopman_graph.operators``. This module holds cohesive matrix-log / Van Loan
-factor construction;
-:class:`~koopman_graph.operators.continuous.ContinuousKoopmanOperator`
-remains the string-mode orchestrator.
+:func:`van_loan_factors` turns ``(L, B)`` into the matrices of one step.
+:func:`van_loan_generator_from_discrete` goes back, using :func:`matrix_log`.
 """
 
 from __future__ import annotations
@@ -16,13 +12,14 @@ from typing import Literal
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.spectrum_types import (
     DefectiveSpectrumError,
     _column_normalized_condition,
 )
 
-# Default absolute tolerance for Van Loan discrete↔generator round-trips in tests
-# and documented adaptation fidelity checks (float32 matrix-exp / logm residual).
+# Absolute error to expect from a round trip between discrete and continuous form in
+# single precision.
 VAN_LOAN_WRITEBACK_ATOL = 1e-5
 
 DefectiveLogMode = Literal["error", "schur"]
@@ -37,25 +34,24 @@ _DEFECTIVE_LOG_MESSAGE = (
 
 
 def _resolve_log_rcond(matrix: Tensor, rcond: float | None) -> float:
-    """Return a positive reciprocal-condition cutoff for the eigenbasis.
+    """Return the reciprocal condition number below which eigenvectors are dependent.
 
     Parameters
     ----------
     matrix : Tensor
         Square matrix whose logarithm is requested.
     rcond : float or None
-        Caller cutoff, or ``None`` for ``n * eps`` of the real dtype.
+        Value to use, or ``None`` for ``d`` times the floating-point epsilon.
 
     Returns
     -------
     float
-        Positive cutoff. The eigendecomposition path treats
-        :math:`\\kappa(V) > 1/\\texttt{rcond}` as defective.
+        Positive number.
 
     Raises
     ------
     ValueError
-        If ``rcond`` is set but is not a finite value > 0.
+        If ``rcond`` is not a finite positive number.
     """
     if rcond is None:
         real_dtype = matrix.real.dtype if matrix.is_complex() else matrix.dtype
@@ -68,7 +64,7 @@ def _resolve_log_rcond(matrix: Tensor, rcond: float | None) -> float:
 
 
 def _matrix_log_schur(matrix: Tensor) -> Tensor:
-    """Principal matrix logarithm via SciPy Schur-Pade ``logm`` (CPU).
+    """Return the principal logarithm computed by SciPy's ``logm`` on the CPU.
 
     Parameters
     ----------
@@ -78,8 +74,7 @@ def _matrix_log_schur(matrix: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        Matrix logarithm on ``matrix.device``. Real inputs return the
-        real part, matching the eigendecomposition path.
+        Logarithm on the device of ``matrix``, real for a real ``matrix``.
 
     Raises
     ------
@@ -109,60 +104,45 @@ def matrix_log(
     defective: DefectiveLogMode = "error",
     rcond: float | None = None,
 ) -> Tensor:
-    """Return the principal matrix logarithm of a square matrix.
+    """Return the principal logarithm of a square matrix.
 
-    For diagonalizable ``M = V \\operatorname{diag}(\\lambda) V^{-1}``,
+    Computed from the eigendecomposition ``M = V diag(λ) V^{-1}`` as
 
     .. math::
 
-        \\log M = V \\operatorname{diag}(\\log \\lambda_i) V^{-1}
+        \\log M = V \\operatorname{diag}(\\log \\lambda_i) V^{-1}.
 
-    with the principal branch of the scalar logarithm. Real inputs return
-    ``result.real`` (callers should keep spectra away from the negative-real
-    branch cut when a real logarithm is required).
+    A matrix without a full set of eigenvectors has no such form. The default raises
+    :class:`~koopman_graph.analysis.DefectiveSpectrumError` in that case;
+    ``defective="schur"`` uses SciPy's ``logm``, which handles it.
 
-    When the eigenbasis is numerically singular, the default
-    ``defective="error"`` raises
-    :class:`~koopman_graph.spectrum_types.DefectiveSpectrumError` rather
-    than inverting :math:`V`. Opt-in ``defective="schur"`` uses SciPy
-    ``logm`` (Al-Mohy–Higham inverse scaling and squaring / Padé on a
-    Schur form; CPU NumPy round-trip). That path is **not** a claim that
-    defectivity marks every critical regime.
-
-    Limitations
-    -----------
-    - Eigenvalues on or near the negative real axis can make the principal
-      log complex; discarding the imaginary part is then approximate.
-    - ``defective="schur"`` requires SciPy and runs on CPU.
-    - Used by Van Loan inversion and continuous RLS write-back; prefer
-      well-conditioned generators with moderate ``Δt``.
+    Eigenvalues on the negative real axis have no real logarithm. For a real matrix the
+    imaginary part is dropped, so the result is then wrong. Sample often enough that no
+    mode turns by half a period or more per step.
 
     Parameters
     ----------
     matrix : Tensor
         Square matrix with shape ``(d, d)``.
     defective : {"error", "schur"}, optional
-        ``"error"`` (default) raises when :math:`V` is singular beyond
-        ``rcond``. ``"schur"`` delegates to SciPy ``logm``.
+        What to do when the eigenvectors are nearly dependent. ``"error"`` (default)
+        raises. ``"schur"`` uses SciPy on the CPU, without gradients.
     rcond : float or None, optional
-        Reciprocal-condition cutoff. ``None`` (default) uses
-        ``n * eps`` of the real working dtype. Ignored when
+        Eigenvectors count as dependent when their condition number exceeds
+        ``1 / rcond``. Default is ``d`` times the floating-point epsilon. Ignored with
         ``defective="schur"``.
 
     Returns
     -------
     Tensor
-        Matrix logarithm. Real for real ``matrix`` when the imaginary part
-        of the eigendecomposition path is negligible.
+        Matrix logarithm with shape ``(d, d)``, real for a real ``matrix``.
 
     Raises
     ------
     ValueError
-        If ``defective`` is not ``"error"`` or ``"schur"``, or if
-        ``rcond`` is set but is not a finite value > 0.
+        If ``defective`` is unknown, or ``rcond`` is not a finite positive number.
     DefectiveSpectrumError
-        If ``defective="error"`` and the eigenbasis is singular or
-        ill-conditioned beyond ``rcond``.
+        If ``defective="error"`` and the eigenvectors are nearly dependent.
     ImportError
         If ``defective="schur"`` and SciPy is not installed.
 
@@ -172,8 +152,7 @@ def matrix_log(
     and squaring algorithms for the matrix logarithm. *SIAM Journal on
     Scientific Computing*, 34(4), C153–C169.
     https://doi.org/10.1137/110852553
-    (``AlMohyHigham2012``; SciPy ``logm`` implements this family of
-    methods. This helper does not re-implement the Padé coefficients.)
+    (``AlMohyHigham2012``), the method behind SciPy's ``logm``.
     """
     if defective == "schur":
         return _matrix_log_schur(matrix)
@@ -181,7 +160,7 @@ def matrix_log(
         msg = f"defective must be 'error' or 'schur', got {defective!r}"
         raise ValueError(msg)
 
-    eigenvalues, eigenvectors = torch.linalg.eig(matrix)
+    eigenvalues, eigenvectors = _linalg.eig(matrix)
     rcond_value = _resolve_log_rcond(matrix, rcond)
     kappa = _column_normalized_condition(eigenvectors)
     if (not math.isfinite(kappa)) or kappa > (1.0 / rcond_value):
@@ -202,27 +181,22 @@ def van_loan_factors(
     control_matrix: Tensor,
     delta_t: float | Tensor,
 ) -> tuple[Tensor, Tensor]:
-    """Return Van Loan factors ``Phi11`` and ``Phi12`` for interval ``Δt``.
+    """Return the matrices of one step of length ``Δt`` with constant control.
 
-    Matches uncontrolled advance ``z @ exp(L · Δt).T`` and the discrete
-    row convention ``z @ K.T + u @ B``. Column form is
-    ``ẋ = L x + B^T u`` with Van Loan block::
+    The step is ``z(t + Δt) = z @ Phi11.T + u @ Phi12.T``. Both matrices come from one
+    exponential (Van Loan's method)::
 
         block = [[L, B.T], [0, 0]]
-        exp(block · Δt) = [[Phi11, Phi12], [0, I]]
-
-    so ``Phi11 = exp(L · Δt)`` and
-    ``z_{t+Δt} = z @ Phi11.T + u @ Phi12.T``.
+        expm(block Δt) = [[Phi11, Phi12], [0, I]]
 
     Parameters
     ----------
     generator : Tensor
-        Continuous generator ``L`` with shape ``(latent_dim, latent_dim)``.
+        Generator ``L`` with shape ``(latent_dim, latent_dim)``.
     control_matrix : Tensor
-        Continuous control matrix ``B`` with shape
-        ``(control_dim, latent_dim)``.
+        Control matrix ``B`` with shape ``(control_dim, latent_dim)``.
     delta_t : float or Tensor
-        Integration interval.
+        Length of the interval.
 
     Returns
     -------
@@ -240,7 +214,7 @@ def van_loan_factors(
     )
     block[:latent_dim, :latent_dim] = generator
     block[:latent_dim, latent_dim:] = control_matrix.T
-    exponential = torch.linalg.matrix_exp(block * delta)
+    exponential = _linalg.matrix_exp(block * delta)
     phi11 = exponential[:latent_dim, :latent_dim]
     phi12 = exponential[:latent_dim, latent_dim:]
     return phi11, phi12
@@ -251,44 +225,42 @@ def van_loan_generator_from_discrete(
     discrete_b: Tensor,
     delta_t: float | Tensor,
 ) -> tuple[Tensor, Tensor]:
-    """Recover continuous ``(L, B)`` from discrete Van Loan propagator blocks.
+    """Return the generator ``L`` and control matrix ``B`` of a discrete step.
 
-    Inverts::
+    Inverse of :func:`van_loan_factors`. It solves::
 
-        [[K, Phi12], [0, I]] = exp([[L, B.T], [0, 0]] · Δt)
+        [[K, B_disc.T], [0, I]] = expm([[L, B.T], [0, 0]] Δt)
 
-    where ``K = Phi11 = exp(L · Δt)`` and ``B_disc = Phi12.T`` (library row
-    convention ``z @ K.T + u @ B_disc``).
+    for a step ``z @ K.T + u @ B_disc``.
 
     Parameters
     ----------
     discrete_k : Tensor
-        Discrete Koopman block ``K = exp(L · Δt)``.
+        Matrix ``K`` with shape ``(latent_dim, latent_dim)``.
     discrete_b : Tensor
-        Discrete control block in the library row convention.
+        Matrix ``B_disc`` with shape ``(control_dim, latent_dim)``.
     delta_t : float or Tensor
-        Integration interval.
+        Length of the interval.
 
     Returns
     -------
     tuple[Tensor, Tensor]
-        Continuous generator ``L`` and control ``B``.
+        ``(L, B)`` with shapes ``(latent_dim, latent_dim)`` and
+        ``(control_dim, latent_dim)``.
 
     Raises
     ------
     ValueError
         If ``delta_t`` is not positive.
     DefectiveSpectrumError
-        If the Van Loan block is non-diagonalizable under the default
-        ``matrix_log(..., defective="error")``.
+        If the block matrix has no full set of eigenvectors, for example when ``K`` has
+        an eigenvalue of exactly one and the control acts on that mode.
 
     Notes
     -----
-    Round-trip fidelity is typically within :data:`VAN_LOAN_WRITEBACK_ATOL`
-    for moderate ``Δt`` when ``K(Δt)`` stays away from matrix-logarithm branch
-    cuts. Large or highly oscillatory intervals can degrade recovery.
-    ``matrix_log`` uses ``defective="error"`` by default: Jordan /
-    singular eigenbases raise rather than silently inverting :math:`V`.
+    A round trip is accurate to about ``1e-5`` in single precision for moderate ``Δt``.
+    The result is wrong when a mode turns by half a period or more within ``Δt``; see
+    :func:`matrix_log`.
     """
     latent_dim = discrete_k.shape[0]
     control_dim = discrete_b.shape[0]

@@ -1,12 +1,10 @@
-"""HAVOK teaching baseline on delay-embedded flattened snapshots.
+"""Hankel alternative view of Koopman (HAVOK) for chaotic measurements.
 
 Brunton et al. (2017) form a Hankel matrix of a measurement, take an SVD,
 and fit a linear model on the leading time coordinates forced by the last
-retained mode. This teaching path uses the same vector delay rows as
-:class:`~koopman_graph.baselines.HankelDMDBaseline` (topology-blind). It is
-**not** :class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder` and **not**
-a Mori–Zwanzig memory kernel. Autonomous ``predict`` sets the forcing
-coordinate to zero.
+retained mode. The delay rows are the ones of
+:class:`~koopman_graph.baselines.HankelDMDBaseline`. The forcing is unknown in the
+future, so ``predict`` sets it to zero.
 
 References
 ----------
@@ -26,6 +24,7 @@ from torch_geometric.data import Data
 
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
+    check_training_data,
     copy_topology,
     flatten_snapshots,
     require_static_topology,
@@ -40,12 +39,12 @@ __all__ = [
 
 
 class HAVOKBaseline(ClassicalBaseline):
-    """Hankel alternative view of Koopman (teaching-thin SVD + forced linear map).
+    """HAVOK: a linear model on delay coordinates, driven by the last retained mode.
 
-    Distinct from :class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder`.
-    ``K`` stores the autonomous factor :math:`A` on the first
-    ``havok_rank - 1`` time coordinates. ``predict`` without ``history``
-    zero-pads older delays and uses forcing :math:`u=0`.
+    Use it to split a chaotic signal into a nearly linear part and intermittent forcing.
+    ``K`` holds the linear part :math:`A` on the first ``havok_rank - 1`` coordinates.
+    :meth:`predict` assumes zero forcing, and fills missing history with zeros, so
+    forecasts are useful only while the forcing is small.
 
     Parameters
     ----------
@@ -128,6 +127,7 @@ class HAVOKBaseline(ClassicalBaseline):
             ``havok_rank``, or ``T < n_delays + 1``.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         min_steps = self.n_delays + 1
         if resolved.num_timesteps < min_steps:

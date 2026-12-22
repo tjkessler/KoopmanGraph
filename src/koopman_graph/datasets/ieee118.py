@@ -1,20 +1,14 @@
-"""IEEE 118-bus MATPOWER benchmark for tutorials and tests.
+"""IEEE 118-bus test case with simulated bus quantities.
 
-Homogeneous entry points (``load_topology`` / ``generate``) keep the historical
-``Data`` sequence API. Typed helpers (``load_typed_topology`` /
-``generate_typed``) partition buses by MATPOWER ``BUS_TYPE`` into
-``generator`` / ``load`` / ``slack`` node types for hetero demos.
+``load_topology`` and ``generate`` treat all buses alike. ``load_typed_topology`` and
+``generate_typed`` separate them into ``generator``, ``load``, and ``slack`` nodes,
+following the MATPOWER ``BUS_TYPE``.
 
-Honesty
--------
-The transmission **topology** and bus roles come from the public MATPOWER
-``case118`` artifact. Feature trajectories from ``generate`` /
-``generate_typed`` are **simulated** (Laplacian diffusion on voltages/angles
-plus a sinusoidal load ramp) — they are **not** real grid telemetry or OPF
-solutions, and they are **not** AC power-flow snapshots. Constraint-preserving
-decoder heads act after decode and do not create AC power-flow consistency
-on these trajectories. Do not cite this benchmark as measured power-system
-dynamics.
+The transmission graph and the bus roles are those of the MATPOWER case ``case118``. The
+trajectories are simulated: voltages and angles diffuse on the graph, and loads follow a
+sinusoidal ramp. They do not solve the power-flow equations and are not measurements.
+The loads do not act on ``Vm`` or ``Va``, so controlling the load ramp cannot regulate
+voltage here.
 """
 
 from __future__ import annotations
@@ -167,6 +161,11 @@ def parse_matpower_case(text: str) -> dict[str, Any]:
     -------
     dict
         Parsed fields including ``baseMVA``, ``bus``, and ``branch`` matrices.
+
+    Raises
+    ------
+    ValueError
+        If ``text`` has no base power, no buses, or no branches.
     """
     base_match = re.search(r"mpc\.baseMVA\s*=\s*([0-9.+-eE]+)\s*;", text)
     if base_match is None:
@@ -331,10 +330,18 @@ def topology_from_matpower_text(
 def download_matpower_case118() -> str:
     """Download the MATPOWER IEEE 118-bus case file text.
 
+    The file is the current version in the MATPOWER repository and is not checked
+    against a hash.
+
     Returns
     -------
     str
         Raw ``case118.m`` file contents.
+
+    Raises
+    ------
+    OSError
+        If the download fails.
     """
     return download_url_text(
         MATPOWER_CASE118_URL,
@@ -358,12 +365,18 @@ def ensure_topology_cache(
     force : bool, optional
         Rebuild the cache even when it already exists.
     dtype : torch.dtype, optional
-        Floating dtype stored in the cache. Default is ``torch.float32``.
+        Floating dtype stored in the cache. Default is ``torch.float32``. Has no effect
+        when an existing file is kept.
 
     Returns
     -------
     Path
         Path to the cached ``topology.pt`` file.
+
+    Raises
+    ------
+    OSError
+        If the download fails.
     """
     path = _default_topology_path(cache_dir)
     if path.exists() and not force:
@@ -399,16 +412,21 @@ def load_topology(
     TopologyPayload
         Frozen topology with ``edge_index`` and ``initial_features`` (also
         supports mapping-style ``payload["edge_index"]`` access).
+
+    Raises
+    ------
+    ValueError
+        If the cached file has no bus types or initial features after it was
+        rebuilt.
+    OSError
+        If the file has to be downloaded and the download fails.
     """
     path = ensure_topology_cache(cache_dir, dtype=dtype)
     raw = torch.load(path, weights_only=False)
     topology = TopologyPayload.from_mapping(raw)
-    if topology.initial_features is None:
-        msg = "IEEE 118 topology cache is missing initial_features"
-        raise ValueError(msg)
     bus_types = topology.bus_types
-    if bus_types is None:
-        # Upgrade legacy caches that predate the bus_types field.
+    if bus_types is None or topology.initial_features is None:
+        # Rebuild caches that were written without these fields.
         path = ensure_topology_cache(cache_dir, force=True, dtype=dtype)
         raw = torch.load(path, weights_only=False)
         topology = TopologyPayload.from_mapping(raw)
@@ -471,6 +489,11 @@ def partition_buses_by_type(bus_types: Tensor) -> dict[str, Tensor]:
     dict of str to Tensor
         Global bus indices for each name in :data:`TYPED_NODE_TYPE_ORDER`
         (empty tensors omitted).
+
+    Raises
+    ------
+    ValueError
+        If ``bus_types`` is not one-dimensional or contains an unknown code.
     """
     if bus_types.ndim != 1:
         msg = f"bus_types must be rank-1, got shape {tuple(bus_types.shape)}"
@@ -499,11 +522,10 @@ def homogeneous_features_to_typed_hetero(
     node_type_order: Sequence[str] = TYPED_NODE_TYPE_ORDER,
     relation: str = TYPED_RELATION_NAME,
 ) -> HeteroData:
-    """Convert homogeneous bus features into a typed ``HeteroData`` snapshot.
+    """Convert bus features into a ``HeteroData`` snapshot with three node types.
 
-    Every node type keeps the shared physical width ``F`` (IEEE default 4).
-    Branch edges become ``(src_type, relation, dst_type)`` stores with
-    **type-local** indices.
+    Every node type keeps all ``F`` features. Branches become ``(src_type, relation,
+    dst_type)`` edges, numbered within each type.
 
     Parameters
     ----------
@@ -523,6 +545,13 @@ def homogeneous_features_to_typed_hetero(
     -------
     HeteroData
         Typed snapshot with per-type ``x`` and per-relation ``edge_index``.
+
+    Raises
+    ------
+    ValueError
+        If ``features`` is not two-dimensional, ``bus_types`` has another length than
+        ``features`` or an unknown code, no bus has a type in ``node_type_order``, or an
+        edge uses a bus without such a type.
     """
     if features.ndim != 2:
         msg = f"features must have shape (num_buses, F), got {tuple(features.shape)}"
@@ -579,14 +608,10 @@ def homogeneous_features_to_typed_hetero(
 
 @dataclass(frozen=True)
 class TypedIEEE118Topology:
-    """Typed IEEE 118 topology for hetero demos (MATPOWER roles + simulated x).
+    """IEEE 118 graph with generator, load, and slack buses as node types.
 
-    Honesty
-    -------
-    Bus roles come from MATPOWER ``BUS_TYPE``. Feature values on
-    :attr:`snapshot` are the **cached / simulated** initial bus quantities —
-    not real-time grid measurements. See
-    :data:`SIMULATED_DYNAMICS_DISCLAIMER`.
+    The bus roles come from MATPOWER. The features in :attr:`snapshot` are the initial
+    values of the simulation.
 
     Attributes
     ----------
@@ -608,7 +633,7 @@ class TypedIEEE118Topology:
     source_url : str
         MATPOWER case URL.
     dynamics_disclaimer : str
-        Simulated-dynamics disclosure for notebooks and docs.
+        States that the trajectories are simulated.
     """
 
     node_type_names: tuple[str, ...]
@@ -643,6 +668,11 @@ def load_typed_topology(
     -------
     TypedIEEE118Topology
         Typed topology payload with an initial ``HeteroData`` snapshot.
+
+    Raises
+    ------
+    ValueError
+        If the cached file has no bus types or initial features.
     """
     topology = load_topology(cache_dir, dtype=dtype)
     if topology.bus_types is None or topology.initial_features is None:
@@ -670,24 +700,20 @@ def load_typed_topology(
 
 
 class IEEE118DynamicBenchmark:
-    """IEEE 118-bus spatiotemporal benchmark built from MATPOWER topology.
+    """IEEE 118-bus transmission grid with simulated voltages and loads.
 
-    Node features are bus quantities ``[Vm, Va, Pd, Qd]`` (per-unit loads).
-    Voltages and angles evolve via graph Laplacian diffusion on the real IEEE
-    118 transmission topology; loads follow a slow sinusoidal ramp to emulate
-    changing grid conditions over time. These trajectories are **simulated**
-    teaching dynamics, not measured grid telemetry, OPF solutions, or AC
-    power flow (:data:`SIMULATED_DYNAMICS_DISCLAIMER`). Constraint-preserving
-    decoder heads do not create power-flow consistency.
+    Features are ``[Vm, Va, Pd, Qd]``, with the angle ``Va`` in degrees and the others
+    in per unit. Voltages and angles diffuse on the transmission graph, and loads follow
+    a slow sinusoidal ramp. The trajectories do not solve the power-flow equations and
+    are not measurements, so use this dataset to try a method on a realistic graph, not
+    to draw conclusions about power systems.
 
-    Public entry points are the classmethods ``load_topology``, ``generate``,
-    ``load_typed_topology``, and ``generate_typed``. Prefer those over the
-    module-level free functions. Typed helpers partition buses by MATPOWER
-    ``BUS_TYPE`` (generator / load / slack) with a shared feature width
-    ``F = 4`` on every type.
+    :meth:`load_topology` and :meth:`generate` treat all buses alike.
+    :meth:`load_typed_topology` and :meth:`generate_typed` make generator, load, and
+    slack buses separate node types, each with the same four features.
 
-    For large-scale optimal power flow snapshots, see the PowerGraph dataset
-    (``https://arxiv.org/abs/2402.02827``).
+    For snapshots of optimal power flow, see the PowerGraph dataset
+    (https://arxiv.org/abs/2402.02827).
 
     Attributes
     ----------
@@ -768,7 +794,7 @@ class IEEE118DynamicBenchmark:
         cache_dir: Path | None = None,
         dtype: torch.dtype = torch.float32,
     ) -> GraphSnapshotSequence:
-        """Generate a dynamic IEEE 118-bus snapshot sequence.
+        """Simulate bus quantities on the IEEE 118 graph.
 
         Parameters
         ----------
@@ -848,7 +874,14 @@ class IEEE118DynamicBenchmark:
         base_loads = initial_features[:, 2:].clone()
         state = initial_features.clone()
         snapshots = [state.clone()]
-        ramp_controls: list[Tensor] = [torch.ones(1, dtype=dtype, device=state.device)]
+        # ``control_inputs[t]`` drives ``t -> t + 1``, so it holds the ramp that sets
+        # the loads at ``t + 1``.
+        ramps = [
+            1.0
+            + load_ramp_amplitude
+            * math.sin(2.0 * math.pi * (step + 1) / load_ramp_period)
+            for step in range(num_timesteps)
+        ]
 
         for step in range(num_timesteps - 1):
             voltage_state = apply_laplacian_diffusion_step(
@@ -856,14 +889,7 @@ class IEEE118DynamicBenchmark:
                 step_operator,
                 decay_rate,
             )
-            ramp = 1.0 + load_ramp_amplitude * math.sin(
-                2.0 * math.pi * (step + 1) / load_ramp_period
-            )
-            if expose_load_ramp_control:
-                ramp_controls.append(
-                    torch.tensor([ramp], dtype=dtype, device=state.device)
-                )
-            load_state = base_loads * ramp
+            load_state = base_loads * ramps[step]
             state = torch.cat([voltage_state, load_state], dim=1)
             state = add_gaussian_noise(
                 state,
@@ -878,7 +904,9 @@ class IEEE118DynamicBenchmark:
         if expose_load_ramp_control:
             return GraphSnapshotSequence(
                 sequence.snapshots,
-                control_inputs=torch.stack(ramp_controls, dim=0),
+                control_inputs=torch.tensor(
+                    ramps, dtype=dtype, device=state.device
+                ).unsqueeze(-1),
             )
         return sequence
 
@@ -932,6 +960,12 @@ class IEEE118DynamicBenchmark:
         HeteroGraphSnapshotSequence
             Typed snapshots with shared feature width ``F = 4`` on every
             node type and ``(src_type, "branch", dst_type)`` edge stores.
+
+        Raises
+        ------
+        ValueError
+            If the cached file has no bus types, or a generated snapshot has no
+            features.
         """
         homogeneous = cls.generate(
             num_timesteps=num_timesteps,

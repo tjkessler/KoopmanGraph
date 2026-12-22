@@ -1,21 +1,7 @@
-"""Loss functions for Koopman graph dynamics training.
+"""Loss functions for training Koopman models.
 
-Capability layout
------------------
-``consistency``
-    Forward / backward / Lie consistency losses.
-``regularization``
-    Eigenvalue hinge and Koopman sparsity penalties.
-``reconstruction``
-    Masked MSE helper and worst-case reconstruction loss.
-``physics``
-    PDE residual loss.
-``rollout``
-    Sequence / multi-start autoregressive rollout losses.
-
-Prefer ``from koopman_graph.losses import …``. Peer modules may be imported
-directly for power-user work; do not reach into leading-underscore helpers
-across module boundaries.
+``fit`` uses them through :class:`~koopman_graph.training.LossWeights`. Import them from
+here to build a training loop of your own.
 """
 
 from koopman_graph.losses.consistency import (
@@ -31,6 +17,7 @@ from koopman_graph.losses.reconstruction import (
 )
 from koopman_graph.losses.regularization import (
     MAX_ASSEMBLED_EIGREG_SIZE,
+    EigenvaluePenaltySkippedWarning,
     EigenvalueRegularizationLoss,
     KoopmanSparsityLoss,
 )
@@ -41,6 +28,7 @@ from koopman_graph.losses.rollout import (
 
 __all__ = [
     "BackwardConsistencyLoss",
+    "EigenvaluePenaltySkippedWarning",
     "EigenvalueRegularizationLoss",
     "ForwardConsistencyLoss",
     "KoopmanSparsityLoss",

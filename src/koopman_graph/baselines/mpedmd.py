@@ -1,11 +1,9 @@
-"""Measure-preserving EDMD (mpEDMD) via a Gram-weighted Procrustes polar factor.
+"""Measure-preserving extended DMD (mpEDMD).
 
 Colbrook (2023) replaces the unconstrained EDMD map with the orthogonal
 Procrustes solution in the dictionary Gram inner product, so the fitted
-matrix is similar to a unitary matrix. Convergence claims apply to
-measure-preserving systems in that Gram geometry. This baseline does
-**not** certify Euclidean spectral conditioning of a general directed
-:math:`K_{\\mathrm{eff}}`.
+matrix is similar to a unitary matrix. The convergence results of the paper hold for
+measure-preserving systems.
 
 References
 ----------
@@ -59,7 +57,7 @@ def _hermitian_sqrt_factors(
     eigenvalues, eigenvectors = torch.linalg.eigh(gram)
     eigenvalues = eigenvalues.real.clamp(min=0.0)
     peak = float(eigenvalues.max().item())
-    cutoff = _GRAM_EIG_RTOL * max(peak, 1.0)
+    cutoff = _GRAM_EIG_RTOL * peak
     mask = eigenvalues > cutoff
     if rank is not None:
         keep = torch.zeros_like(mask)
@@ -88,7 +86,7 @@ def fit_mpedmd_row_operator(
     right: Tensor,
     rank: int | None,
 ) -> Tensor:
-    """Fit a Gram-weighted mpEDMD operator in the package row convention.
+    """Fit a measure-preserving EDMD operator.
 
     Forms Galerkin Grams ``G=Ψ₀ᴴΨ₀`` and ``A=Ψ₀ᴴΨ₁`` (Colbrook
     Algorithm 4.1 with ``W = I``), takes the polar factor of
@@ -96,8 +94,7 @@ def fit_mpedmd_row_operator(
     ``G^{-1/2} A^{\\ast} G^{-1/2}``), and returns ``K`` so that
     ``psi_next = psi @ K.T``. Eigenvalues of ``K`` lie on the unit
     circle when ``G`` is full rank (``K`` is similar to a unitary
-    matrix). This is **not** a Euclidean certificate on a general
-    directed :math:`K_{\\mathrm{eff}}`.
+    matrix).
 
     Parameters
     ----------
@@ -136,16 +133,14 @@ def fit_mpedmd_row_operator(
 
 
 class MpEDMDBaseline(EDMDBaseline):
-    """Measure-preserving EDMD baseline (Gram-weighted Procrustes polar factor).
+    """Extended DMD for systems that neither grow nor decay.
 
-    Same topology-blind dictionaries and Data-only ``predict`` surface as
-    :class:`~koopman_graph.baselines.EDMDBaseline`. After the lift, the
-    observable map is the Colbrook mpEDMD polar factor in the dictionary
-    Gram inner product rather than unconstrained least squares. Fitted
-    eigenvalues lie on the unit circle when the Gram is full rank.
-    Convergence claims apply to measure-preserving systems in that Gram
-    geometry — **not** a Euclidean spectral-conditioning certificate for
-    a general directed graph :math:`K_{\\mathrm{eff}}`.
+    Use it when the dynamics preserve a measure, as in conservative or statistically
+    stationary systems. The dictionaries are those of
+    :class:`~koopman_graph.baselines.EDMDBaseline`, but the operator is restricted to
+    matrices that preserve the dictionary's Gram matrix (Colbrook, 2023). All
+    eigenvalues then lie on the unit circle when that matrix has full rank, so damping
+    cannot be represented.
 
     Notes
     -----

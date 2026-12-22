@@ -1,12 +1,9 @@
-"""Graph WaveNet–style dilated spatiotemporal forecaster baseline."""
+"""Graph WaveNet: dilated temporal convolution with diffusion convolution."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 import torch
 from torch import Tensor, nn
-from torch_geometric.data import Data
 
 from koopman_graph.baselines.gnn.base import (
     GNNForecasterBaseline,
@@ -14,8 +11,6 @@ from koopman_graph.baselines.gnn.base import (
     random_walk_normalize,
 )
 from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
-from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
-from koopman_graph.graph_utils import snapshot_edge_weight
 
 
 class _DilatedTemporalConv(nn.Module):
@@ -70,6 +65,10 @@ class _GraphWaveNetLayer(nn.Module):
 
     Notes
     -----
+    The skip connection taps the gated temporal output; graph mixing reaches
+    the readout through the residual stream of the following layers. A
+    single-layer stack is therefore purely temporal, as in the reference
+    architecture.
     Residual and skip projections are ``1x1`` convolutions. Adaptive adjacency
     embeddings are allocated lazily via :meth:`set_num_nodes` when enabled.
     """
@@ -162,16 +161,17 @@ class _GraphWaveNetLayer(nn.Module):
             mixed = mixed + self.spatial_adaptive(adaptive)
         mixed = mixed.permute(0, 3, 2, 1).contiguous()
         residual = x + self.residual(mixed)
-        skip = self.skip(mixed)
+        # Wu et al. read the skip path off the gated temporal output, before
+        # graph mixing, so each node keeps its own signal at the readout.
+        skip = self.skip(temporal)
         return residual, skip
 
 
 class GraphWaveNetBaseline(GNNForecasterBaseline):
-    """Lightweight Graph WaveNet–style forecaster (Wu et al., IJCAI 2019).
+    """Graph WaveNet forecaster (Wu et al., IJCAI 2019).
 
-    Dilated causal temporal convolutions with optional adaptive adjacency.
-    Reference-scale implementation for in-repo comparisons — not a substitute
-    for production traffic libraries.
+    A compact version: dilated causal convolutions in time, and mixing on the given
+    graph plus, optionally, a learned one.
 
     :meth:`spectrum` raises :class:`RuntimeError` (no linear Koopman operator).
 
@@ -212,6 +212,11 @@ class GraphWaveNetBaseline(GNNForecasterBaseline):
             Snapshot interval metadata. Default is ``1.0``.
         num_nodes : int or None, optional
             Optional node count to preallocate adaptive embeddings.
+
+        Raises
+        ------
+        ValueError
+            If ``num_layers`` is below 1.
         """
         super().__init__(
             in_channels,
@@ -242,81 +247,67 @@ class GraphWaveNetBaseline(GNNForecasterBaseline):
         self._cached_rw_adj: Tensor | None = None
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the Graph WaveNet teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Lookback, claimed evaluation horizon, split ratios, and deviations
-            versus Wu et al. / LibCity-style Graph WaveNet scripts.
+            Lookback, horizon, split, metric, and differences from Wu et al.
         """
         return self._teaching_protocol(
             name="graph_wavenet",
             deviations=(
-                "architecture: teaching-scale dilated stack / residual-skip "
-                "layout and optional adaptive adjacency; not Wu et al. "
-                "METR-LA Graph WaveNet capacity",
-                "architecture: no multi-horizon WaveNet training target at the "
-                "claimed evaluation horizon (next-frame fit only)",
+                "architecture: fewer and narrower dilated layers than Wu et al. "
+                "use on METR-LA; the adaptive adjacency is optional",
+                "architecture: graph mixing uses one forward random-walk hop "
+                "plus the adaptive adjacency; no backward transition, "
+                "second-order diffusion, or batch normalization",
+                "architecture: next-frame readout unrolled in time, not the "
+                "direct 12-step output head of Wu et al.",
             ),
         )
 
-    def fit(
-        self,
-        sequence: GraphSnapshotSequence | Sequence[Data],
-        *,
-        epochs: int = 40,
-        lr: float = 1e-3,
-        batch_size: int | None = None,
-        device: torch.device | str | None = None,
-    ) -> GraphWaveNetBaseline:
-        """Fit after allocating adaptive adjacency for the graph size.
+    def _allocate_nodes(self, num_nodes: int) -> None:
+        """Allocate adaptive adjacency embeddings for the training graph.
 
         Parameters
         ----------
-        sequence : GraphSnapshotSequence or sequence of Data
-            Training snapshots with fixed topology.
-        epochs : int, optional
-            Number of Adam epochs. Default is ``40``.
-        lr : float, optional
-            Adam learning rate. Default is ``1e-3``.
-        batch_size : int or None, optional
-            Mini-batch size over sliding windows.
-        device : torch.device, str, or None, optional
-            Training device.
-
-        Returns
-        -------
-        GraphWaveNetBaseline
-            ``self`` for sklearn-style chaining.
+        num_nodes : int
+            Node count of the training graph.
         """
-        resolved = resolve_sequence(sequence)
         if self.adaptive_adj:
             for layer in self.layers:
-                layer.set_num_nodes(resolved.num_nodes)
-        train_device = (
-            torch.device(device)
-            if device is not None
-            else next(self.parameters()).device
-        )
-        edge_index = resolved.edge_index.to(train_device)
-        edge_weight = snapshot_edge_weight(resolved[0])
-        if edge_weight is not None:
-            edge_weight = edge_weight.to(train_device)
-        # Cache fixed RW adjacency for the whole fit (topology is static).
+                layer.set_num_nodes(num_nodes)
+
+    def _bind_topology(
+        self,
+        edge_index: Tensor,
+        edge_weight: Tensor | None,
+        num_nodes: int,
+    ) -> None:
+        """Cache the random-walk adjacency of a static graph.
+
+        Parameters
+        ----------
+        edge_index : Tensor
+            Graph connectivity.
+        edge_weight : Tensor or None
+            Optional edge weights.
+        num_nodes : int
+            Node count.
+        """
         self._cached_rw_adj = random_walk_normalize(
-            dense_adjacency(edge_index, edge_weight, resolved.num_nodes)
+            dense_adjacency(edge_index, edge_weight, num_nodes)
         )
-        try:
-            return super().fit(
-                resolved,
-                epochs=epochs,
-                lr=lr,
-                batch_size=batch_size,
-                device=device,
-            )
-        finally:
-            self._cached_rw_adj = None
+
+    def _release_topology(self) -> None:
+        """Drop the cached adjacency.
+
+        Notes
+        -----
+        Called after every fit and forecast, so a stale graph is never reused.
+        """
+        self._cached_rw_adj = None
 
     def predict_next(
         self,
@@ -341,6 +332,11 @@ class GraphWaveNetBaseline(GNNForecasterBaseline):
         Tensor
             Next-step features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)`` when ``history`` is batched.
+
+        Raises
+        ------
+        ValueError
+            If ``history`` is not three- or four-dimensional.
         """
         squeeze = history.dim() == 3
         if squeeze:

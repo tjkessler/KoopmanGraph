@@ -1,13 +1,8 @@
 """Per-snapshot time, parameter, and control records.
 
-A :class:`ConditioningContext` is a data record for one timestep. It does
-not select a factory operator. ``koopman="switched"`` and
-``koopman="mixture"`` remain latent-gated or piecewise LTI maps, not a
-parameter interpolant :math:`K(\\mu)` (``Macesic2018Nonautonomous``).
-
-This module must not import :mod:`koopman_graph.nn`.
-``koopman="parametric"`` evaluates :math:`K(\\mu)` from the stored
-trajectory; this record does not select that factory kind.
+A :class:`ConditioningContext` collects what is known about one snapshot besides node
+features. ``koopman="parametric"`` uses the parameters to choose :math:`K(\\mu)`. For
+nonautonomous systems in general see ``Macesic2018Nonautonomous``.
 """
 
 from __future__ import annotations
@@ -29,7 +24,7 @@ __all__ = [
 
 @dataclass(frozen=True, eq=False)
 class ConditioningContext:
-    """Exogenous conditioning at one homogeneous snapshot.
+    """Time, parameters, and control input that belong to one snapshot.
 
     Attributes
     ----------
@@ -118,7 +113,7 @@ def conditioning_at(
     period: float | None = None,
     num_phases: int | None = None,
 ) -> ConditioningContext:
-    """Return the exogenous record at ``index``.
+    """Return the time, parameters, and control input of one snapshot.
 
     Parameters
     ----------

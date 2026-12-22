@@ -15,8 +15,6 @@ Everything here is derived from stoichiometry alone:
 * :func:`species_reaction_bipartite` builds a PyG
   :class:`~torch_geometric.data.HeteroData` graph with ``species`` and
   ``reaction`` nodes and stoichiometric coefficients as edge weights.
-
-Pure PyTorch / PyG; importing this module does not import scipy or cantera.
 """
 
 from __future__ import annotations
@@ -45,7 +43,7 @@ def species_influence_graph(
     *,
     self_loops: bool = False,
 ) -> tuple[Tensor, Tensor]:
-    """Return the directed species influence graph and its edge weights.
+    """Return the graph of which species influences which.
 
     Parameters
     ----------
@@ -84,7 +82,7 @@ def species_influence_graph(
 
 
 def reaction_hyperedge_index(system: ReactionSystem) -> Tensor:
-    """Return an undirected hyperedge per reaction over its participating species.
+    """Return each reaction as a hyperedge that joins its species.
 
     Parameters
     ----------
@@ -108,7 +106,7 @@ def reaction_hyperedge_index(system: ReactionSystem) -> Tensor:
 
 
 def reaction_directed_hyperedges(system: ReactionSystem) -> tuple[Tensor, Tensor]:
-    """Return directed-hypergraph tail (reactant) and head (product) incidences.
+    """Return each reaction as a directed hyperedge from reactants to products.
 
     Parameters
     ----------
@@ -137,7 +135,7 @@ def reaction_directed_hyperedges(system: ReactionSystem) -> tuple[Tensor, Tensor
 
 
 def species_reaction_bipartite(system: ReactionSystem) -> HeteroData:
-    """Return the bipartite species-reaction graph as PyG ``HeteroData``.
+    """Return a graph with species and reactions as two node types.
 
     Parameters
     ----------
@@ -180,11 +178,13 @@ def _incidence(mask: Tensor) -> Tensor:
 
     Parameters
     ----------
-    mask
-        See signature.
+    mask : Tensor
+        Boolean matrix that marks the participating species.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Species indices in row 0 and reaction indices in row 1.
+    """
     reaction, species = mask.nonzero(as_tuple=True)
     return torch.stack([species, reaction]).to(dtype=torch.long)

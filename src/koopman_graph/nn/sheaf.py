@@ -1,16 +1,8 @@
-"""Sheaf encoder / decoder peers (diagonal default; optional general maps).
+"""Encoder and decoder that learn how to compare the features of two neighbors.
 
-Implements a teaching sheaf Laplacian on oriented ``edge_index`` (same
-``B_1`` edge convention as the simplicial-1 peers). Restriction maps default
-to **diagonal** per feature channel (``O(C)`` params/layer). Opt-in
-``restriction_maps="general"`` learns dense ``C×C`` maps (``O(C^2)``
-params/layer) with a hard channel ceiling. Checkpoint type strings
-``sheaf_enc`` / ``sheaf_dec`` are registered in the format-1 schema. Factory
-kind ``encoder="sheaf"`` builds a matched peer pair via
-:func:`~koopman_graph.model.factory.build_encoder_peers`.
-
-Latent Koopman operators stay linear — sheaf nonlinearities live only in
-encode / decode.
+Instead of the difference ``x_i - x_j`` along an edge, a sheaf Laplacian uses ``S x_i -
+T x_j`` with learned maps ``S`` and ``T``. An undirected edge may be listed in one or
+both directions.
 """
 
 from __future__ import annotations
@@ -25,6 +17,8 @@ from torch_geometric.data import Data
 from koopman_graph.nn.gnn import (
     ActivationName,
     BaseGNNModule,
+    laplacian_scale,
+    layer_channels,
     validate_positive_dims,
 )
 from koopman_graph.observables import (
@@ -35,27 +29,27 @@ from koopman_graph.observables import (
 DecoderFn = Callable[[Tensor, Tensor, Tensor | None], Tensor]
 RestrictionMaps = Literal["diagonal", "general"]
 
-# Refuse general maps above this feature width (``2 C^2`` params/layer).
+# Full maps cost 2 C² parameters per layer, so C is limited.
 MAX_GENERAL_SHEAF_CHANNELS = 32
 
 
 def _validate_restriction_maps(restriction_maps: str) -> RestrictionMaps:
-    """Normalize and validate the restriction-map kind string.
+    """Check the name of a map type.
 
     Parameters
     ----------
     restriction_maps : str
-        Requested restriction-map mode.
+        Requested map type.
 
     Returns
     -------
     RestrictionMaps
-        Validated ``\"diagonal\"`` or ``\"general\"`` literal.
+        ``\"diagonal\"`` or ``\"general\"``.
 
     Raises
     ------
     ValueError
-        If ``restriction_maps`` is not supported.
+        If the name is unknown.
     """
     if restriction_maps not in ("diagonal", "general"):
         msg = (
@@ -67,12 +61,18 @@ def _validate_restriction_maps(restriction_maps: str) -> RestrictionMaps:
 
 
 def _check_general_channel_ceiling(channels: int) -> None:
-    """Raise if general restriction maps exceed the documented size ceiling.
+    """Raise an error if full maps are requested for too many features.
 
     Parameters
     ----------
-    channels
-        See signature."""
+    channels : int
+        Number of features per node. The limit is :data:`MAX_GENERAL_SHEAF_CHANNELS`.
+
+    Raises
+    ------
+    ValueError
+        If ``channels`` is above ``MAX_GENERAL_SHEAF_CHANNELS``.
+    """
     if channels > MAX_GENERAL_SHEAF_CHANNELS:
         msg = (
             f"restriction_maps='general' requires channels ≤ "
@@ -84,21 +84,23 @@ def _check_general_channel_ceiling(channels: int) -> None:
 
 
 class SheafConv(nn.Module):
-    """One sheaf mixing layer: ``Linear(L_F @ x)``.
+    """Graph layer ``Linear(L_F x)`` with a sheaf Laplacian ``L_F``.
 
     Parameters
     ----------
     in_channels : int
-        Input feature width.
+        Number of input features per node.
     out_channels : int
-        Output feature width.
+        Number of output features per node.
     residual : bool, optional
-        Add a residual skip when ``in_channels == out_channels``. Default
-        is ``False``.
+        Add the input to the output if both have the same width. Default is ``False``.
+    normalized : bool, optional
+        Divide by an upper bound on the largest eigenvalue of the graph Laplacian, so
+        that stacked layers do not amplify the signal. Default is ``False``.
     restriction_maps : {"diagonal", "general"}, optional
-        ``\"diagonal\"`` (default) uses ``O(C)`` diagonal maps;
-        ``\"general\"`` uses dense ``C×C`` maps (``O(C^2)``) with ceiling
-        :data:`MAX_GENERAL_SHEAF_CHANNELS`.
+        ``\"diagonal\"`` (default) learns one factor per feature at each end of an edge.
+        ``\"general\"`` learns full matrices, for at most 32 features
+        (:data:`MAX_GENERAL_SHEAF_CHANNELS`).
     """
 
     def __init__(
@@ -107,29 +109,33 @@ class SheafConv(nn.Module):
         out_channels: int,
         *,
         residual: bool = False,
+        normalized: bool = False,
         restriction_maps: RestrictionMaps = "diagonal",
     ) -> None:
-        """Initialize restriction maps and the post-mix linear map.
+        """Create the layer.
 
         Parameters
         ----------
         in_channels : int
-            Input feature width.
+            Number of input features per node.
         out_channels : int
-            Output feature width.
+            Number of output features per node.
         residual : bool, optional
-            Residual skip when widths match.
+            Add the input to the output if both have the same width.
+        normalized : bool, optional
+            Divide by an upper bound on the largest eigenvalue of the graph Laplacian.
         restriction_maps : {"diagonal", "general"}, optional
-            Restriction-map parameterization.
+            Type of the learned maps.
         """
         super().__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.residual = bool(residual) and in_channels == out_channels
+        self.normalized = normalized
         self.restriction_maps = _validate_restriction_maps(restriction_maps)
         if self.restriction_maps == "general":
             _check_general_channel_ceiling(in_channels)
-            # Identity init → L_F matches combinatorial L_1 at step 0.
+            # Starts as the ordinary graph Laplacian.
             self.source_map = nn.Parameter(torch.eye(in_channels))
             self.target_map = nn.Parameter(torch.eye(in_channels))
             self.source_diag = None
@@ -141,20 +147,30 @@ class SheafConv(nn.Module):
             self.target_map = None
         self.lin = nn.Linear(in_channels, out_channels)
 
+    def reset_parameters(self) -> None:
+        """Return to the ordinary graph Laplacian and draw new weights."""
+        for matrix in (self.source_map, self.target_map):
+            if matrix is not None:
+                nn.init.eye_(matrix)
+        for diagonal in (self.source_diag, self.target_diag):
+            if diagonal is not None:
+                nn.init.ones_(diagonal)
+        self.lin.reset_parameters()
+
     def forward(self, x: Tensor, edge_index: Tensor) -> Tensor:
-        """Apply sheaf ``L_F`` then a learned linear map.
+        """Apply the sheaf Laplacian and the linear map.
 
         Parameters
         ----------
         x : Tensor
             Node features ``(num_nodes, in_channels)``.
         edge_index : Tensor
-            Oriented edges ``(2, num_edges)``.
+            Edges ``(2, num_edges)``.
 
         Returns
         -------
         Tensor
-            Mixed features ``(num_nodes, out_channels)``.
+            Node features ``(num_nodes, out_channels)``.
         """
         if self.restriction_maps == "general":
             assert self.source_map is not None and self.target_map is not None
@@ -174,6 +190,8 @@ class SheafConv(nn.Module):
                 self.target_diag,
                 num_nodes=int(x.size(0)),
             )
+        if self.normalized:
+            mixed = mixed / laplacian_scale(edge_index)
         out = self.lin(mixed)
         if self.residual:
             out = out + x
@@ -187,29 +205,33 @@ def build_sheaf_convs(
     num_layers: int,
     *,
     residual: bool = False,
+    normalized: bool = False,
     restriction_maps: RestrictionMaps = "diagonal",
 ) -> nn.ModuleList:
-    """Build a stack of :class:`SheafConv` layers.
+    """Create a stack of :class:`SheafConv` layers.
 
     Parameters
     ----------
     in_channels : int
-        Input width.
+        Number of input features per node.
     hidden_channels : int
-        Hidden width.
+        Width between layers.
     out_channels : int
-        Output width.
+        Number of output features per node.
     num_layers : int
-        Stack depth.
+        Number of layers.
     residual : bool, optional
-        Residual skips on hidden layers when widths match.
+        Add the input of a layer to its output where the widths match.
+    normalized : bool, optional
+        Divide each Laplacian by an upper bound on its largest eigenvalue. Default is
+        ``False``.
     restriction_maps : {"diagonal", "general"}, optional
-        Restriction-map parameterization for every layer.
+        Type of the learned maps.
 
     Returns
     -------
     nn.ModuleList
-        Ordered sheaf convolution stack.
+        The layers, in order.
     """
     kind = _validate_restriction_maps(restriction_maps)
     if num_layers == 1:
@@ -219,6 +241,7 @@ def build_sheaf_convs(
                     in_channels,
                     out_channels,
                     residual=residual,
+                    normalized=normalized,
                     restriction_maps=kind,
                 )
             ]
@@ -228,6 +251,7 @@ def build_sheaf_convs(
             in_channels,
             hidden_channels,
             residual=residual,
+            normalized=normalized,
             restriction_maps=kind,
         )
     ]
@@ -237,6 +261,7 @@ def build_sheaf_convs(
                 hidden_channels,
                 hidden_channels,
                 residual=residual,
+                normalized=normalized,
                 restriction_maps=kind,
             )
         )
@@ -245,6 +270,7 @@ def build_sheaf_convs(
             hidden_channels,
             out_channels,
             residual=False,
+            normalized=normalized,
             restriction_maps=kind,
         )
     )
@@ -256,21 +282,28 @@ def _resolve_sheaf_forward_inputs(
     edge_index: Tensor | None,
     edge_weight: Tensor | None,
 ) -> tuple[Tensor, Tensor]:
-    """Resolve node features and oriented edges for sheaf peers.
+    """Return node features and edges.
 
     Parameters
     ----------
-    x_or_data
-        See signature.
-    edge_index
-        See signature.
-    edge_weight
-        See signature.
+    x_or_data : Tensor or Data
+        Snapshot or node features.
+    edge_index : Tensor or None
+        Edges, for tensor input.
+    edge_weight : Tensor or None
+        Ignored.
 
     Returns
     -------
-        See signature."""
-    del edge_weight  # unused — combinatorial / sheaf L_F on topology only
+    tuple of Tensor
+        Node features and edges.
+
+    Raises
+    ------
+    ValueError
+        If the node features or the edges are missing.
+    """
+    del edge_weight  # The learned maps take the place of weights.
     if isinstance(x_or_data, Data):
         if x_or_data.x is None:
             msg = "data.x is required for SheafGNNEncoder / SheafGNNDecoder"
@@ -293,20 +326,30 @@ def _sheaf_message_passing(
     x: Tensor,
     edge_index: Tensor,
 ) -> Tensor:
-    """Run stacked :class:`SheafConv` layers with hidden activations.
+    """Apply the sheaf layers of an encoder or decoder.
 
     Parameters
     ----------
-    module
-        See signature.
-    x
-        See signature.
-    edge_index
-        See signature.
+    module : BaseGNNModule
+        Encoder or decoder that owns the layers.
+    x : Tensor
+        Node features ``(num_nodes, channels)``.
+    edge_index : Tensor
+        Edges ``(2, num_edges)``.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Node features after the last layer.
+
+    Raises
+    ------
+    ValueError
+        If ``x`` is not two-dimensional, or does not have the number of columns that
+        ``module`` expects.
+    TypeError
+        If ``module`` contains another kind of layer.
+    """
     if x.ndim != 2:
         msg = (
             f"Expected x with shape (num_nodes, {module.input_dim_name}), "
@@ -323,29 +366,29 @@ def _sheaf_message_passing(
         if not isinstance(conv, SheafConv):
             msg = f"expected SheafConv in sheaf stack, got {type(conv).__name__}"
             raise TypeError(msg)
-        x = conv(x, edge_index)
+        x = module.add_root_term(layer_idx, x, conv(x, edge_index))
         if layer_idx < len(module.convs) - 1:
             x = module.activation(x)
     return x
 
 
 class SheafGNNEncoder(BaseGNNModule):
-    """Sheaf encoder with diagonal (default) or general restriction maps.
+    """Encoder with sheaf Laplacian layers.
 
-    Diagonal maps cost ``2 C`` parameters per :class:`SheafConv` layer; general
-    maps cost ``2 C²`` and are refused when any layer input width exceeds
-    :data:`MAX_GENERAL_SHEAF_CHANNELS`.
+    Along each edge a layer compares ``S x_i`` with ``T x_j``, where ``S`` and ``T`` are
+    learned and shared by all edges. Use it when features of neighbors are not directly
+    comparable, for example when one side has to be rescaled. Edge weights are ignored.
 
     Attributes
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of features per node.
     hidden_channels : int
-        Hidden channel width.
+        Width between layers.
     latent_dim : int
-        Output latent dimension per node.
+        Number of latent coordinates per node.
     restriction_maps : {"diagonal", "general"}
-        Restriction-map parameterization.
+        Type of the learned maps.
     """
 
     def __init__(
@@ -358,25 +401,35 @@ class SheafGNNEncoder(BaseGNNModule):
         activation: ActivationName = "relu",
         residual: bool = False,
         restriction_maps: RestrictionMaps = "diagonal",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the sheaf encoder stack.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels : int
-            Input node feature dimension.
+            Number of features per node.
         hidden_channels : int
-            Hidden channel width.
+            Width between layers.
         latent_dim : int
-            Output latent dimension per node.
+            Number of latent coordinates per node.
         num_layers : int, optional
-            Stack depth. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : str, optional
-            Hidden activation name. Default is ``\"relu\"``.
+            Activation between layers. Default is ``\"relu\"``.
         residual : bool, optional
-            Residual skips when widths match. Default is ``False``.
+            Add the input of a layer to its output where the widths match, except on the
+            last of several layers. Default is ``False``.
         restriction_maps : {"diagonal", "general"}, optional
-            Restriction-map parameterization. Default is ``\"diagonal\"``.
+            ``\"diagonal\"`` (default) learns one factor per feature at each end of an
+            edge. ``\"general\"`` learns full matrices and allows at most 32 features in
+            every layer.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features and
+            divides the Laplacian by a bound on its largest eigenvalue. Default is
+            ``True``. The Laplacian alone maps constant signals to zero, so the mean of
+            the state would be lost; ``False`` rebuilds models trained with release 0.16
+            or earlier.
         """
         validate_positive_dims(
             in_channels=in_channels,
@@ -386,6 +439,7 @@ class SheafGNNEncoder(BaseGNNModule):
         )
         kind = _validate_restriction_maps(restriction_maps)
         self.in_channels = in_channels
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.latent_dim = latent_dim
         self.residual = bool(residual)
@@ -401,7 +455,13 @@ class SheafGNNEncoder(BaseGNNModule):
                 latent_dim,
                 num_layers,
                 residual=residual,
+                normalized=root_weight,
                 restriction_maps=kind,
+            ),
+            root_channels=(
+                layer_channels(in_channels, hidden_channels, latent_dim, num_layers)
+                if root_weight
+                else None
             ),
         )
 
@@ -411,21 +471,21 @@ class SheafGNNEncoder(BaseGNNModule):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Encode node features with a sheaf Laplacian mix.
+        """Map node features to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Node features or a PyG ``Data`` graph.
+            Snapshot, or node features ``(num_nodes, in_channels)``.
         edge_index : Tensor or None, optional
-            Oriented edges when ``x_or_data`` is a tensor.
+            Edges ``(2, num_edges)``. Required for tensor input.
         edge_weight : Tensor or None, optional
-            Ignored (topology-only sheaf mix).
+            Ignored.
 
         Returns
         -------
         Tensor
-            Latents with shape ``(num_nodes, latent_dim)``.
+            Latent coordinates ``(num_nodes, latent_dim)``.
         """
         x, resolved_edges = _resolve_sheaf_forward_inputs(
             x_or_data,
@@ -436,18 +496,20 @@ class SheafGNNEncoder(BaseGNNModule):
 
 
 class SheafGNNDecoder(BaseGNNModule):
-    """Sheaf decoder with diagonal (default) or general restriction maps.
+    """Decoder with sheaf Laplacian layers.
+
+    Counterpart of :class:`~koopman_graph.nn.SheafGNNEncoder`.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent dimension per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden channel width.
+        Width between layers.
     out_channels : int
-        Output physical feature dimension per node.
+        Number of features per node.
     restriction_maps : {"diagonal", "general"}
-        Restriction-map parameterization.
+        Type of the learned maps.
     """
 
     def __init__(
@@ -460,25 +522,35 @@ class SheafGNNDecoder(BaseGNNModule):
         activation: ActivationName = "relu",
         residual: bool = False,
         restriction_maps: RestrictionMaps = "diagonal",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the sheaf decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Input latent dimension per node.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden channel width.
+            Width between layers.
         out_channels : int
-            Output feature dimension.
+            Number of features per node.
         num_layers : int, optional
-            Stack depth. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : str, optional
-            Hidden activation name. Default is ``\"relu\"``.
+            Activation between layers. Default is ``\"relu\"``.
         residual : bool, optional
-            Residual skips when widths match. Default is ``False``.
+            Add the input of a layer to its output where the widths match, except on the
+            last of several layers. Default is ``False``.
         restriction_maps : {"diagonal", "general"}, optional
-            Restriction-map parameterization. Default is ``\"diagonal\"``.
+            ``\"diagonal\"`` (default) learns one factor per feature at each end of an
+            edge. ``\"general\"`` learns full matrices and allows at most 32 features in
+            every layer.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features and
+            divides the Laplacian by a bound on its largest eigenvalue. Default is
+            ``True``. The Laplacian alone maps constant signals to zero, so the mean of
+            the state would be lost; ``False`` rebuilds models trained with release 0.16
+            or earlier.
         """
         validate_positive_dims(
             latent_dim=latent_dim,
@@ -488,6 +560,7 @@ class SheafGNNDecoder(BaseGNNModule):
         )
         kind = _validate_restriction_maps(restriction_maps)
         self.latent_dim = latent_dim
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.out_channels = out_channels
         self.residual = bool(residual)
@@ -503,7 +576,13 @@ class SheafGNNDecoder(BaseGNNModule):
                 out_channels,
                 num_layers,
                 residual=residual,
+                normalized=root_weight,
                 restriction_maps=kind,
+            ),
+            root_channels=(
+                layer_channels(latent_dim, hidden_channels, out_channels, num_layers)
+                if root_weight
+                else None
             ),
         )
 
@@ -513,21 +592,22 @@ class SheafGNNDecoder(BaseGNNModule):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Decode latent features with a sheaf Laplacian mix.
+        """Map latent coordinates back to node features.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Latents or a PyG ``Data`` graph.
+            Latent coordinates ``(num_nodes, latent_dim)``, or a snapshot that holds
+            them in ``x``.
         edge_index : Tensor or None, optional
-            Oriented edges when ``x_or_data`` is a tensor.
+            Edges ``(2, num_edges)``. Required for tensor input.
         edge_weight : Tensor or None, optional
-            Ignored (topology-only sheaf mix).
+            Ignored.
 
         Returns
         -------
         Tensor
-            Reconstructions with shape ``(num_nodes, out_channels)``.
+            Node features ``(num_nodes, out_channels)``.
         """
         x, resolved_edges = _resolve_sheaf_forward_inputs(
             x_or_data,
@@ -541,19 +621,18 @@ def bind_sheaf_decoder(
     decoder: SheafGNNDecoder,
     edge_index: Tensor,
 ) -> DecoderFn:
-    """Bind static oriented edges into a decoder closure.
+    """Return a decoder function with fixed edges.
 
     Parameters
     ----------
     decoder : SheafGNNDecoder
-        Sheaf decoder instance.
+        The decoder.
     edge_index : Tensor
-        Static oriented edges ``(2, num_edges)``.
+        Edges ``(2, num_edges)``.
 
     Returns
     -------
     callable
-        ``decoder(z, edge_index, edge_weight) -> Tensor`` compatible with
-        autoregressive rollout helpers.
+        ``decode(z, edge_index, edge_weight) -> Tensor``, for forecasts.
     """
     return lambda z, _edge_index, _edge_weight: decoder(z, edge_index, None)

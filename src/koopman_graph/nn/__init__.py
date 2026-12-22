@@ -1,99 +1,27 @@
-"""Neural network capability package (encoders, decoders, GNN primitives).
+"""Graph neural networks that map node features to latent coordinates and back.
 
-Capability layout
------------------
-``gnn``
-    Shared :class:`~koopman_graph.nn.gnn.BaseGNNModule`, activation typing,
-    validators, and GCN/GAT/SAGE/DiffConv/Transformer/Hypergraph convolution
-    builders (power-user).
-``encoder``
-    :class:`~koopman_graph.nn.encoder.GNNEncoder` /
-    :class:`~koopman_graph.nn.encoder.GATEncoder` /
-    :class:`~koopman_graph.nn.encoder.SAGEEncoder` /
-    :class:`~koopman_graph.nn.encoder.DiffConvEncoder` /
-    :class:`~koopman_graph.nn.encoder.GraphTransformerEncoder`.
-``decoder``
-    :class:`~koopman_graph.nn.decoder.GNNDecoder` /
-    :class:`~koopman_graph.nn.decoder.GATDecoder` /
-    :class:`~koopman_graph.nn.decoder.SAGEDecoder` /
-    :class:`~koopman_graph.nn.decoder.DiffConvDecoder` /
-    :class:`~koopman_graph.nn.decoder.GraphTransformerDecoder`.
-``constraint_decoders``
-    :class:`~koopman_graph.nn.MassConservingDecoder` /
-    :class:`~koopman_graph.nn.PositivityDecoder` /
-    :class:`~koopman_graph.nn.LinearConservingDecoder`
-    (opt-in decoded-space simplex / positivity / linear conservation;
-    not a factory kind; must not import ``model``).
-``hypergraph``
-    :class:`~koopman_graph.nn.hypergraph.HypergraphEncoder` /
-    :class:`~koopman_graph.nn.hypergraph.HypergraphDecoder`.
-``simplicial``
-    :class:`~koopman_graph.nn.simplicial.SimplicialEncoder` /
-    :class:`~koopman_graph.nn.simplicial.SimplicialDecoder`
-    (combinatorial ``L_1`` mixing; not sheaf/cell).
-``sheaf``
-    :class:`~koopman_graph.nn.sheaf.SheafGNNEncoder` /
-    :class:`~koopman_graph.nn.sheaf.SheafGNNDecoder`
-    (diagonal restriction maps by default; opt-in general maps).
-``cell_complex``
-    :class:`~koopman_graph.nn.cell_complex.CellComplex` with boundary /
-    Hodge helpers ``B_k`` / ``L_k`` for ``k ∈ {0, 1, 2, 3}``, plus
-    :class:`~koopman_graph.nn.cell_complex.CellComplexGNNEncoder` /
-    :class:`~koopman_graph.nn.cell_complex.CellComplexGNNDecoder`
-    (factory ``encoder="cell_complex"``). Order-2 teaching
-    (:func:`~koopman_graph.nn.order2_cochain_teaching`) binds
-    :class:`~koopman_graph.operators.CochainKoopmanOperator` to a
-    filled triangle. Degree 3 is the teaching ceiling — **not**
-    TopologicX parity.
-``equivariant``
-    :class:`~koopman_graph.nn.equivariant.InvariantGeometryEncoder`
-    (Tier A invariant distance/angle features from ``Data.pos``) and optional
-    :class:`~koopman_graph.nn.equivariant.E3EquivariantEncoder` (Tier B
-    ``e3nn`` / ``[equivariance]``; default projects to invariant latents;
-    ``project_invariants=False`` keeps steerable vector channels for an
-    equivariant ``K``).
-``neural_operator``
-    :class:`~koopman_graph.nn.neural_operator.FourierNeuralOperatorEncoder`
-    (mesh-index Fourier lift; shared ``K`` across discretizations is a
-    teaching MVP).
-``predicted_topology``
-    :class:`~koopman_graph.nn.predicted_topology.SparseCandidateTopologyHead`
-    (default graph-state path; at most ``candidate_k`` destinations per
-    node), power-user
-    :class:`~koopman_graph.nn.predicted_topology.PredictedTopologyHead`
-    (dense :math:`N\\times N` logits with an :math:`N` ceiling), and
-    :class:`~koopman_graph.nn.predicted_topology.PresenceHead`. Distinct
-    from static AdaptiveAdjacency.
-``heterogeneous``
-    :class:`~koopman_graph.nn.heterogeneous.RelGraphEncoder` /
-    :class:`~koopman_graph.nn.heterogeneous.RelGraphDecoder`
-    (multiplex / typed R-GCN-lite peers; factory-supported for
-    ``koopman="hetero_graph"``) and optional
-    :class:`~koopman_graph.nn.heterogeneous.HGTEncoder` /
-    :class:`~koopman_graph.nn.heterogeneous.HGTDecoder` (typed PyG
-    ``HGTConv`` peers; not required for hetero support).
-``delay``
-    :class:`~koopman_graph.nn.delay.DelayEmbeddingEncoder` Takens-style
-    channel stacking (not
-    :class:`~koopman_graph.baselines.HankelDMDBaseline` /
-    :class:`~koopman_graph.baselines.HAVOKBaseline`) and delay-window
-    helpers.
-``receptive_field``
-    Encoder vs discrete-graph-operator hop check
-    (:func:`~koopman_graph.nn.receptive_field.check_encoder_operator_receptive_field`;
-    warn-only; not in root ``__all__``).
-``separable``
-    :class:`~koopman_graph.nn.SeparableDictionaryEncoder` /
-    :class:`~koopman_graph.nn.SeparableDictionaryDecoder` node-wise
-    lifts (homomorphism precondition; not a GNN).
-``adaptive_topology``
-    :class:`~koopman_graph.nn.adaptive_topology.AdaptiveAdjacency` self-adaptive
-    pairwise adjacency (Graph WaveNet construction; power-user).
+Each encoder has a decoder of the same kind, which
+:class:`~koopman_graph.model.GraphKoopmanModel` combines with a linear operator. Start
+with :class:`~koopman_graph.nn.GNNEncoder` and :class:`~koopman_graph.nn.GNNDecoder`.
+Other pairs suit other data:
 
-The package itself is power-user; encoder/decoder classes remain in the root
-``koopman_graph.__all__`` façade. Prefer
-``from koopman_graph import GNNEncoder, …`` for application code, or
-``from koopman_graph.nn import …`` for power-user imports.
+* :class:`~koopman_graph.nn.GATEncoder` learns how much each neighbor counts;
+* :class:`~koopman_graph.nn.DiffConvEncoder` treats the two directions of an edge
+  separately, for example on roads;
+* :class:`~koopman_graph.nn.RelGraphEncoder` handles several node and edge types;
+* :class:`~koopman_graph.nn.HypergraphEncoder` handles edges that join many nodes;
+* :class:`~koopman_graph.nn.SimplicialEncoder` uses differences between neighbors
+  instead of averages, and :class:`~koopman_graph.nn.SheafGNNEncoder` learns how
+  to compare them;
+* :class:`~koopman_graph.nn.InvariantGeometryEncoder` uses node positions in space;
+* :class:`~koopman_graph.nn.SeparableDictionaryEncoder` looks at each node alone.
+
+:class:`~koopman_graph.nn.DelayEmbeddingEncoder` feeds several past snapshots to an
+encoder. :class:`~koopman_graph.nn.MassConservingDecoder`,
+:class:`~koopman_graph.nn.LinearConservingDecoder`, and
+:class:`~koopman_graph.nn.PositivityDecoder` make forecasts respect a constraint.
+:class:`~koopman_graph.nn.AdaptiveAdjacency` and
+:class:`~koopman_graph.nn.SparseCandidateTopologyHead` learn or predict edges.
 """
 
 from koopman_graph.nn.adaptive_topology import (

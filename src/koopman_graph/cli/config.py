@@ -6,10 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-# Top-level sections for train configs (Appendix B).
+# Top-level sections of a training config.
 _TRAIN_TOP_LEVEL = frozenset({"model", "data", "fit", "checkpoint"})
 
-# MVP allowlists — extend in code + docs when new CLI surfaces ship.
+# Accepted keys. Unknown keys are an error, so typing mistakes do not pass silently.
 _MODEL_KEYS = frozenset(
     {
         "encoder",
@@ -46,6 +46,7 @@ _DATA_KEYS = frozenset(
 
 _FIT_KEYS = frozenset(
     {
+        "seed",
         "epochs",
         "lr",
         "device",
@@ -63,7 +64,7 @@ _CHECKPOINT_KEYS = frozenset({"path", "format"})
 
 
 class ConfigError(ValueError):
-    """Invalid CLI config (unknown key, bad type, or missing required field).
+    """Raised when a configuration file has an unknown key or an invalid value.
 
     Notes
     -----
@@ -133,7 +134,7 @@ def _reject_unknown_keys(
 
 
 def load_config(path: str | Path) -> dict[str, Any]:
-    """Load a JSON or YAML config file into a plain ``dict``.
+    """Read a JSON or YAML configuration file into a dictionary.
 
     Parameters
     ----------
@@ -191,8 +192,40 @@ def load_config(path: str | Path) -> dict[str, Any]:
     return _require_mapping(payload, path="config")
 
 
+def validate_data_config(data: Any) -> dict[str, Any]:
+    """Check the ``data`` section of a configuration.
+
+    Parameters
+    ----------
+    data : Any
+        The section.
+
+    Returns
+    -------
+    dict
+        The same section.
+
+    Raises
+    ------
+    ConfigError
+        If it is not a mapping, has unknown keys, or lacks ``kind`` or ``path``.
+    """
+    data = _require_mapping(data, path="data")
+    _reject_unknown_keys(data, allowed=_DATA_KEYS, path="data")
+    kind = data.get("kind")
+    if kind is None:
+        raise ConfigError("Missing required key: data.kind")
+    if kind not in _DATA_KINDS:
+        allowed = ", ".join(sorted(_DATA_KINDS))
+        msg = f"Unsupported data.kind {kind!r}; allowed: {allowed}"
+        raise ConfigError(msg)
+    if kind == "cached_sequence" and "path" not in data:
+        raise ConfigError("data.kind='cached_sequence' requires data.path")
+    return data
+
+
 def validate_train_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Validate a train config against the MVP allowlisted schema.
+    """Check a training config and return it.
 
     Parameters
     ----------
@@ -208,7 +241,8 @@ def validate_train_config(config: dict[str, Any]) -> dict[str, Any]:
     Raises
     ------
     ConfigError
-        On unknown keys, missing required sections, or invalid ``data.kind``.
+        On unknown keys, missing required sections, or an invalid ``data.kind`` or
+        ``checkpoint.format``.
     """
     _reject_unknown_keys(config, allowed=_TRAIN_TOP_LEVEL, path="config")
 
@@ -220,17 +254,7 @@ def validate_train_config(config: dict[str, Any]) -> dict[str, Any]:
     model = _require_mapping(config["model"], path="model")
     _reject_unknown_keys(model, allowed=_MODEL_KEYS, path="model")
 
-    data = _require_mapping(config["data"], path="data")
-    _reject_unknown_keys(data, allowed=_DATA_KEYS, path="data")
-    kind = data.get("kind")
-    if kind is None:
-        raise ConfigError("Missing required key: data.kind")
-    if kind not in _DATA_KINDS:
-        allowed = ", ".join(sorted(_DATA_KINDS))
-        msg = f"Unsupported data.kind {kind!r}; allowed: {allowed}"
-        raise ConfigError(msg)
-    if kind == "cached_sequence" and "path" not in data:
-        raise ConfigError("data.kind='cached_sequence' requires data.path")
+    validate_data_config(config["data"])
 
     if "fit" in config:
         fit = _require_mapping(config["fit"], path="fit")
@@ -241,12 +265,15 @@ def validate_train_config(config: dict[str, Any]) -> dict[str, Any]:
         _reject_unknown_keys(checkpoint, allowed=_CHECKPOINT_KEYS, path="checkpoint")
         if "path" not in checkpoint:
             raise ConfigError("checkpoint section requires checkpoint.path")
+        fmt = checkpoint.get("format", "safetensors_v1")
+        if fmt not in ("safetensors_v1", "legacy_pt"):
+            raise ConfigError(f"Unsupported checkpoint.format {fmt!r}")
 
     return config
 
 
 def load_train_config(path: str | Path) -> dict[str, Any]:
-    """Load and validate a train config file.
+    """Read a training configuration file and check it.
 
     Parameters
     ----------
@@ -257,5 +284,13 @@ def load_train_config(path: str | Path) -> dict[str, Any]:
     -------
     dict
         Validated train config.
+
+    Raises
+    ------
+    ConfigError
+        If the file is missing or cannot be parsed, or the config has an unknown key, a
+        missing section, or an unsupported ``data.kind`` or ``checkpoint.format``.
+    ImportError
+        If the file is YAML and PyYAML is not installed.
     """
     return validate_train_config(load_config(path))

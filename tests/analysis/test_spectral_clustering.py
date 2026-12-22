@@ -235,20 +235,20 @@ def test_embedding_from_effective_eigenvectors_validation() -> None:
 
 
 def test_embedding_from_mode_shapes_validation_and_reduction() -> None:
-    """Mode-shape reduction validates rank and averages signed channels."""
+    """Mode shapes reduce to the node factor of their best rank-one fit."""
     with pytest.raises(ValueError, match="mode_shapes must have shape"):
         _embedding_from_mode_shapes(torch.ones(2, 3), 2)
     with pytest.raises(ValueError, match="provides 1 modes"):
         _embedding_from_mode_shapes(torch.ones(1, 4, 2), n_modes=2)
-    shapes = torch.tensor(
-        [
-            [[1.0, -1.0], [2.0, 0.0], [3.0, 1.0]],
-            [[-0.5, 0.5], [1.0, 1.0], [0.0, 2.0]],
-        ]
-    )
+    # Outer products u wᵀ. The channel mean of the first one is zero at every
+    # node, so a signed average would discard the mode.
+    nodes = torch.tensor([[1.0, 2.0, -3.0], [0.5, -1.0, 0.25]])
+    channels = torch.tensor([[1.0, -1.0], [0.6, 0.8]])
+    shapes = nodes.unsqueeze(-1) * channels.unsqueeze(1)
     embedding = _embedding_from_mode_shapes(shapes, n_modes=2)
     assert embedding.shape == (3, 2)
-    assert embedding[0, 0].item() == pytest.approx(0.0)
+    expected = torch.stack([-nodes[0] * 2.0**0.5, -nodes[1]], dim=-1)
+    assert torch.allclose(embedding, expected, atol=1e-6)
 
 
 def test_relabel_by_embedding_mean_skips_empty_clusters() -> None:

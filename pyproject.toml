@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "koopman-graph"
 dynamic = ["version"]
-description = "Topology-aware Koopman autoencoders for forecasting and analyzing networked dynamics"
+description = "Interpretable linear models of dynamics on networks: graph Koopman operators fitted by least squares or learned with graph neural networks"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -14,12 +14,16 @@ authors = [
     { name = "Travis Kessler", email = "travis.j.kessler@gmail.com" },
 ]
 keywords = [
-    "koopman",
+    "koopman-operator",
+    "dynamic-mode-decomposition",
+    "network-dynamics",
+    "dynamical-systems",
+    "spectral-analysis",
+    "forecasting",
     "graph-neural-networks",
     "pytorch-geometric",
-    "spatiotemporal",
-    "topological",
-    "dynamics",
+    "complex-networks",
+    "power-systems",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -28,7 +32,10 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
     "torch>=2.8.0",
@@ -37,6 +44,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# What the notebooks in examples/ import. Notebook 31 also needs the mpc extra, and
+# notebook 15 skips its reinforcement-learning part without the rl extra.
+examples = [
+    "gymnasium>=1.0.0",
+    "ipykernel>=6.29.0",
+    "matplotlib>=3.8.0",
+    "networkx>=3.0",
+    "pandas>=2.0.0",
+    "pyyaml>=6",
+    "scipy>=1.11.0",
+]
 cli = [
     "pyyaml>=6",
 ]
@@ -74,9 +92,8 @@ mpc = [
     "osqp>=0.6.0",
     "scipy>=1.11.0",
 ]
-# Optional distributed-training adapters (0.8.0). Native DDP uses torch only;
-# these extras gate Lightning Fabric / Trainer, Ray jobs / Ray Train, and
-# optional Dask prep. ``[ray]`` pins ``ray[train]`` for the Train backend.
+# Distributed-training adapters. Native DDP needs only torch; these extras add
+# Lightning Fabric / Trainer, Ray jobs / Ray Train, and Dask data preparation.
 # Exclude Lightning 2.6.2 / 2.6.3 (compromised releases on PyPI).
 lightning = [
     "lightning>=2.4.0,!=2.6.2,!=2.6.3",
@@ -87,12 +104,11 @@ ray = [
 dask = [
     "dask[distributed]>=2024.1.0",
 ]
-# Optional MD trajectory I/O for the GraphVAMP / molecular toolchain (mdtraj MVP).
+# Molecular dynamics trajectory I/O (mdtraj).
 md = [
     "mdtraj>=1.9.9",
 ]
-# Optional MSM / VAMP toolchain (deeptime). Covers VAMP-2 oracle tests and the
-# GraphVAMP / implied-timescale helpers — not a PyEMMA replacement.
+# Markov state models and VAMP scores (deeptime).
 msm = [
     "deeptime>=0.4",
 ]
@@ -109,14 +125,13 @@ reaction = [
 cantera = [
     "cantera>=3.2,<3.3",
 ]
-# Optional torchdiffeq for the STGODE teaching traffic baseline.
+# ODE solver for the STGODE baseline.
 baselines-ode = [
     "torchdiffeq>=0.2.3",
 ]
-# Reserved for future mesh/weather helper deps. GraphCastBaseline teaching
-# path is pure PyTorch (no JAX / DeepMind graphcast / eccodes); extra is a no-op.
+# Reserved: GraphCastBaseline is pure PyTorch and needs nothing extra.
 baselines-graphcast = []
-# Optional e3nn for Tier-B steerable encode and equivariant-K rotation tests.
+# Steerable (E(3)-equivariant) encoder.
 equivariance = [
     "e3nn>=0.5.1",
 ]
@@ -136,8 +151,7 @@ control-lmi = [
     "cvxpy>=1.4.0",
 ]
 probabilistic = []
-# Protocol-locked experiment manifests (schema/load). YAML still needs PyYAML
-# via ``[cli]``; JSON loads without extras. Runner CLI is a later increment.
+# Reserved: JSON manifests need nothing extra, YAML manifests need the cli extra.
 benchmark = []
 
 [project.scripts]
@@ -146,6 +160,8 @@ koopman-graph = "koopman_graph.cli:main"
 [project.urls]
 Homepage = "https://github.com/tjkessler/KoopmanGraph"
 Documentation = "https://koopmangraph.readthedocs.io/"
+Tutorials = "https://koopmangraph.readthedocs.io/en/latest/tutorials.html"
+Changelog = "https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md"
 Repository = "https://github.com/tjkessler/KoopmanGraph"
 Issues = "https://github.com/tjkessler/KoopmanGraph/issues"
 
@@ -194,8 +210,12 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
+# Tutorials import where they need something and keep output lines whole.
+"*.ipynb" = ["B007", "B023", "B905", "E402", "E501", "I001"]
 
 [tool.ruff.format]
+# Tutorials keep short calls and tables on one line for reading.
+exclude = ["*.ipynb"]
 quote-style = "double"
 indent-style = "space"
 

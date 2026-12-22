@@ -1,7 +1,6 @@
-r"""Deep probabilistic Koopman VAE MVP (encoder weights, linear \(K\)).
+r"""A variational encoder with a linear operator.
 
-Distinct from :class:`~koopman_graph.uq.BayesianKoopmanUQ` (Laplace on
-linear factors only).
+For uncertainty intervals of a trained model, see :mod:`koopman_graph.uq`.
 """
 
 from __future__ import annotations
@@ -18,14 +17,16 @@ from koopman_graph.operators.discrete import KoopmanOperator
 
 @dataclass(frozen=True)
 class VAELatent:
-    """Reparameterized latent draw.
+    """A random latent state and its distance from the prior.
 
     Attributes
     ----------
     z : Tensor
-        Sampled latents.
+        The latent state.
     kl : Tensor
-        Scalar KL to a standard normal.
+        Kullback-Leibler divergence to a standard normal distribution, averaged over
+        nodes and latent coordinates. Multiply by their number for the sum used in the
+        evidence lower bound.
     """
 
     z: Tensor
@@ -33,16 +34,16 @@ class VAELatent:
 
 
 class KoopmanVAEEncoder(nn.Module):
-    """GCN encoder emitting ``μ`` / ``log σ²`` then a linear Koopman map.
+    """Encoder that returns a random latent state, with a linear operator.
+
+    A :class:`~koopman_graph.nn.GNNEncoder` predicts the mean and the variance of each
+    latent coordinate. You supply the decoder and the training loop.
 
     Parameters
     ----------
     in_channels, hidden_channels, latent_dim : int
-        Feature widths.
-
-    Notes
-    -----
-    Distinct from Laplace factor UQ.
+        Number of features per node, width between layers, and number of latent
+        coordinates per node.
     """
 
     def __init__(
@@ -51,12 +52,13 @@ class KoopmanVAEEncoder(nn.Module):
         hidden_channels: int,
         latent_dim: int,
     ) -> None:
-        """Initialize the variational encoder and linear ``K``.
+        """Create the encoder and the operator.
 
         Parameters
         ----------
         in_channels, hidden_channels, latent_dim : int
-            Feature widths.
+            Number of features per node, width between layers, and number of latent
+            coordinates per node.
         """
         super().__init__()
         self.encoder = GNNEncoder(in_channels, hidden_channels, 2 * latent_dim)
@@ -64,17 +66,17 @@ class KoopmanVAEEncoder(nn.Module):
         self.koopman = KoopmanOperator(latent_dim, init_mode="identity")
 
     def encode(self, data: Data) -> VAELatent:
-        """Reparameterize node latents.
+        """Draw a latent state for a snapshot.
 
         Parameters
         ----------
         data : Data
-            Snapshot with ``x`` / ``edge_index``.
+            Snapshot with ``x`` and ``edge_index``.
 
         Returns
         -------
         VAELatent
-            Reparameterized draw and KL term.
+            The latent state and its divergence from the prior.
         """
         stats = self.encoder(data)
         mu, logvar = stats.split(self.latent_dim, dim=-1)
@@ -85,16 +87,16 @@ class KoopmanVAEEncoder(nn.Module):
         return VAELatent(z=z, kl=kl)
 
     def advance(self, z: Tensor) -> Tensor:
-        """Linear latent advance.
+        """Advance a latent state by one linear step.
 
         Parameters
         ----------
         z : Tensor
-            Latent sample.
+            Latent state.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            The next latent state.
         """
         return self.koopman.advance(z)

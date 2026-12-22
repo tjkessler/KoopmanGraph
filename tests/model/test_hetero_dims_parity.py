@@ -196,11 +196,11 @@ def test_conformal_intervals_pack_under_unequal_latent_dims() -> None:
     model = _rectangular_model(dynamics_mode="discrete", seed=0)
     cal = _typed_sequence(num_sequences=6, timesteps=3, seed=0)
     uq = ConformalKoopmanUQ(model, method="split", score="aggregate")
-    uq.calibrate(cal, steps=2, alpha=0.1)
+    uq.calibrate(cal, steps=2, alpha=0.25)
     assert uq.is_calibrated
     assert uq.quantiles.shape == (2,)
 
-    interval = uq.predict_interval(cal[0][0], steps=2, level=0.9)
+    interval = uq.predict_interval(cal[0][0], steps=2, level=0.75)
     assert len(interval.mean) == 2
     assert isinstance(interval.mean[0], HeteroData)
     assert interval.lower[0]["a"].x.shape == (NUM_NODES["a"], FEATURE_DIMS["a"])

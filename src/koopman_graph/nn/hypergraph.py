@@ -1,20 +1,4 @@
-"""Hypergraph encoder / decoder peers (PyG ``HypergraphConv``).
-
-Encoder and decoder import shared builders from :mod:`koopman_graph.nn.gnn`
-only; they do not import each other. Checkpoint type strings ``hyper_enc`` /
-``hyper_dec`` are registered in the format-1 schema.
-
-These stacks are **undirected**: message passing uses bipartite
-``hyperedge_index`` (and optional ``hyperedge_weight``) through
-:class:`~torch_geometric.nn.HypergraphConv`. They do not consume directed
-``tail_index`` / ``head_index``. Pairing them with a
-:class:`~koopman_graph.operators.HypergraphKoopmanOperator` that uses a
-directed ``incidence_mode`` is supported and intentional — encode and
-latent advance need not share an orientation. Directed operator modes
-implement one documented random-walk normalization; they are not claimed
-to be the unique literature choice, nor equivalent to simplicial or Hodge
-operators.
-"""
+"""Encoder and decoder for hypergraphs, where one edge can join many nodes."""
 
 from __future__ import annotations
 
@@ -32,6 +16,7 @@ from koopman_graph.nn.gnn import (
     ActivationName,
     BaseGNNModule,
     build_hypergraph_convs,
+    layer_channels,
     validate_positive_dims,
 )
 
@@ -43,33 +28,29 @@ def _resolve_hypergraph_forward_inputs(
     edge_index: Tensor | None,
     edge_weight: Tensor | None,
 ) -> tuple[Tensor, Tensor, Tensor | None]:
-    """Resolve node features and hyperedge incidence for a forward pass.
+    """Return node features, hyperedges, and hyperedge weights.
 
-    When ``x_or_data`` is a :class:`~torch_geometric.data.Data` snapshot, the
-    incidence is read from ``hyperedge_index`` / ``hyperedge_weight`` and any
-    positional topology arguments are ignored (call sites often pass pairwise
-    ``edge_index`` for API symmetry with GNN peers). When ``x_or_data`` is a
-    tensor, the positional arguments are the hyperedge incidence and optional
-    hyperedge weights.
+    A ``Data`` snapshot supplies all three, and the other arguments are ignored. With a
+    tensor, ``edge_index`` and ``edge_weight`` hold the hyperedges and their weights.
 
     Parameters
     ----------
     x_or_data : Tensor or Data
-        Node features or a PyG snapshot carrying ``hyperedge_index``.
+        Snapshot with ``hyperedge_index``, or node features.
     edge_index : Tensor or None
-        Hyperedge incidence for tensor input; ignored for ``Data`` input.
+        Hyperedges, for tensor input.
     edge_weight : Tensor or None
-        Optional hyperedge weights for tensor input; ignored for ``Data``.
+        Hyperedge weights, for tensor input.
 
     Returns
     -------
-    tuple of (Tensor, Tensor, Tensor or None)
-        Node features, hyperedge incidence, and optional hyperedge weights.
+    tuple
+        Node features, hyperedges, and weights or ``None``.
 
     Raises
     ------
     ValueError
-        If hyperedge incidence is missing for the given input form.
+        If the hyperedges are missing.
     """
     if isinstance(x_or_data, Data):
         hyperedge_index = snapshot_hyperedge_index(x_or_data)
@@ -99,30 +80,30 @@ def _hypergraph_message_passing(
     hyperedge_index: Tensor,
     hyperedge_weight: Tensor | None,
 ) -> Tensor:
-    """Run stacked :class:`~torch_geometric.nn.HypergraphConv` layers.
+    """Apply the hypergraph layers of an encoder or decoder.
 
     Parameters
     ----------
     module : BaseGNNModule
-        Hypergraph encoder or decoder owning ``convs`` and activation.
+        Encoder or decoder that owns the layers.
     x : Tensor
         Node features with shape ``(num_nodes, channels)``.
     hyperedge_index : Tensor
-        Bipartite incidence with shape ``(2, nnz)``.
+        Pairs ``(node, hyperedge)`` with shape ``(2, nnz)``.
     hyperedge_weight : Tensor or None
-        Optional hyperedge weights with shape ``(num_hyperedges,)``.
+        Hyperedge weights with shape ``(num_hyperedges,)``.
 
     Returns
     -------
     Tensor
-        Transformed node features after the stack.
+        Node features after the last layer.
 
     Raises
     ------
     ValueError
-        If ``x`` has the wrong rank or channel dimension.
+        If ``x`` has the wrong shape.
     TypeError
-        If ``module.convs`` contains a non-``HypergraphConv`` layer.
+        If a layer is not a ``HypergraphConv``.
     """
     if x.ndim != 2:
         msg = (
@@ -143,32 +124,30 @@ def _hypergraph_message_passing(
                 f"got {type(conv).__name__}"
             )
             raise TypeError(msg)
-        x = conv(x, hyperedge_index, hyperedge_weight=hyperedge_weight)
+        mixed = conv(x, hyperedge_index, hyperedge_weight=hyperedge_weight)
+        x = module.add_root_term(layer_idx, x, mixed)
         if layer_idx < len(module.convs) - 1:
             x = module.activation(x)
     return x
 
 
 class HypergraphEncoder(BaseGNNModule):
-    """Hypergraph encoder that lifts node features into a latent space.
+    """Encoder for hypergraphs.
 
-    Applies stacked :class:`~torch_geometric.nn.HypergraphConv` layers with a
-    configurable hidden activation. The final layer maps to ``latent_dim``
-    without an activation. Pairwise ``edge_index`` on ``Data`` inputs is
-    ignored; incidence comes from undirected ``hyperedge_index`` /
-    ``hyperedge_weight`` only (directed ``tail_index`` / ``head_index`` are
-    not used here). When the paired Koopman operator uses a directed
-    ``incidence_mode``, encode and advance orientations may differ; see
-    :class:`~koopman_graph.operators.HypergraphKoopmanOperator`.
+    Each layer averages over the members of a hyperedge and then over the hyperedges of
+    a node (:class:`~torch_geometric.nn.HypergraphConv`), and adds a linear map of the
+    node's own features. Snapshots must have ``hyperedge_index``; pairwise
+    ``edge_index`` is ignored. Hyperedges are treated as undirected here, also when the
+    operator uses directed ones.
 
     Attributes
     ----------
     in_channels : int
-        Input node feature dimension.
+        Number of features per node.
     hidden_channels : int
-        Hidden hypergraph channel width.
+        Width between layers.
     latent_dim : int
-        Output latent dimension per node.
+        Number of latent coordinates per node.
     """
 
     def __init__(
@@ -179,26 +158,32 @@ class HypergraphEncoder(BaseGNNModule):
         *,
         num_layers: int = 2,
         activation: ActivationName = "relu",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the hypergraph encoder stack.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels : int
-            Input node feature dimension.
+            Number of features per node.
         hidden_channels : int
-            Hidden channel width for intermediate layers.
+            Width between layers.
         latent_dim : int
-            Output latent dimension per node.
+            Number of latent coordinates per node.
         num_layers : int, optional
-            Number of hypergraph convolution layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features.
+            Default is ``True``. Without it, the layers only average and cannot pass on
+            every node signal; ``False`` rebuilds models trained with release 0.16 or
+            earlier.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive.
+            If a size is not positive.
         """
         validate_positive_dims(
             in_channels=in_channels,
@@ -208,6 +193,7 @@ class HypergraphEncoder(BaseGNNModule):
         )
 
         self.in_channels = in_channels
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.latent_dim = latent_dim
 
@@ -222,6 +208,11 @@ class HypergraphEncoder(BaseGNNModule):
                 latent_dim,
                 num_layers,
             ),
+            root_channels=(
+                layer_channels(in_channels, hidden_channels, latent_dim, num_layers)
+                if root_weight
+                else None
+            ),
         )
 
     def forward(
@@ -230,23 +221,23 @@ class HypergraphEncoder(BaseGNNModule):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Encode node features with hyperedge-mediated message passing.
+        """Map node features to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Node features or a PyG ``Data`` carrying ``hyperedge_index``.
+            Snapshot with ``hyperedge_index``, or node features.
         edge_index : Tensor or None, optional
-            Hyperedge incidence ``(2, nnz)`` when ``x_or_data`` is a tensor.
-            Ignored for ``Data`` input (use ``Data.hyperedge_index``).
+            Hyperedges as pairs ``(node, hyperedge)`` with shape ``(2, nnz)``, for
+            tensor input. Ignored for ``Data``.
         edge_weight : Tensor or None, optional
-            Hyperedge weights ``(num_hyperedges,)`` for tensor input; ignored
-            for ``Data`` input (use ``Data.hyperedge_weight``).
+            Hyperedge weights ``(num_hyperedges,)``, for tensor input. Ignored for
+            ``Data``.
 
         Returns
         -------
         Tensor
-            Latent node features with shape ``(num_nodes, latent_dim)``.
+            Latent coordinates with shape ``(num_nodes, latent_dim)``.
         """
         x, hyperedge_index, hyperedge_weight = _resolve_hypergraph_forward_inputs(
             x_or_data,
@@ -262,23 +253,18 @@ class HypergraphEncoder(BaseGNNModule):
 
 
 class HypergraphDecoder(BaseGNNModule):
-    """Hypergraph decoder that maps latent node features to physical space.
+    """Decoder for hypergraphs.
 
-    Applies stacked :class:`~torch_geometric.nn.HypergraphConv` layers with a
-    configurable hidden activation. The final layer maps to ``out_channels``
-    without an activation. Like the encoder, decoding uses undirected
-    ``hyperedge_index`` / ``hyperedge_weight`` only; it does not consume
-    directed incidence. Orientation asymmetry relative to a directed
-    Koopman ``incidence_mode`` is therefore possible and intentional.
+    Counterpart of :class:`~koopman_graph.nn.HypergraphEncoder`, with the same layers.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent dimension per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden hypergraph channel width.
+        Width between layers.
     out_channels : int
-        Output physical feature dimension per node.
+        Number of features per node.
     """
 
     def __init__(
@@ -289,26 +275,32 @@ class HypergraphDecoder(BaseGNNModule):
         *,
         num_layers: int = 2,
         activation: ActivationName = "relu",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the hypergraph decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Input latent dimension per node.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden channel width for intermediate layers.
+            Width between layers.
         out_channels : int
-            Output physical feature dimension per node.
+            Number of features per node.
         num_layers : int, optional
-            Number of hypergraph convolution layers. Default is ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default is ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features.
+            Default is ``True``. Without it, the layers only average and cannot pass on
+            every node signal; ``False`` rebuilds models trained with release 0.16 or
+            earlier.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive.
+            If a size is not positive.
         """
         validate_positive_dims(
             latent_dim=latent_dim,
@@ -318,6 +310,7 @@ class HypergraphDecoder(BaseGNNModule):
         )
 
         self.latent_dim = latent_dim
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.out_channels = out_channels
 
@@ -332,6 +325,11 @@ class HypergraphDecoder(BaseGNNModule):
                 out_channels,
                 num_layers,
             ),
+            root_channels=(
+                layer_channels(latent_dim, hidden_channels, out_channels, num_layers)
+                if root_weight
+                else None
+            ),
         )
 
     def forward(
@@ -340,22 +338,22 @@ class HypergraphDecoder(BaseGNNModule):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Decode latent features with hyperedge-mediated message passing.
+        """Map latent coordinates back to node features.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Latent node features or a ``Data`` carrying ``hyperedge_index``.
+            Latent coordinates, or a snapshot that holds them in ``x`` and has
+            ``hyperedge_index``.
         edge_index : Tensor or None, optional
-            Hyperedge incidence ``(2, nnz)`` when ``x_or_data`` is a tensor.
-            Ignored for ``Data`` input.
+            Hyperedges with shape ``(2, nnz)``, for tensor input. Ignored for ``Data``.
         edge_weight : Tensor or None, optional
-            Hyperedge weights for tensor input; ignored for ``Data`` input.
+            Hyperedge weights, for tensor input. Ignored for ``Data``.
 
         Returns
         -------
         Tensor
-            Physical node features with shape ``(num_nodes, out_channels)``.
+            Node features with shape ``(num_nodes, out_channels)``.
         """
         x, hyperedge_index, hyperedge_weight = _resolve_hypergraph_forward_inputs(
             x_or_data,
@@ -375,26 +373,24 @@ def bind_hypergraph_decoder(
     hyperedge_index: Tensor,
     hyperedge_weight: Tensor | None = None,
 ) -> DecoderFn:
-    """Bind static hyperedge incidence into a ``DecoderFn`` closure.
+    """Return a decoder function with fixed hyperedges.
 
-    Autoregressive helpers pass pairwise ``(edge_index, edge_weight)`` to
-    decoders; hypergraph peers ignore those pairwise args and use the bound
-    incidence instead.
+    Forecast helpers call decoders with pairwise edges. The returned function ignores
+    those and uses the given hyperedges.
 
     Parameters
     ----------
     decoder : HypergraphDecoder
-        Hypergraph decoder instance.
+        The decoder.
     hyperedge_index : Tensor
-        Static bipartite incidence with shape ``(2, nnz)``.
+        Hyperedges with shape ``(2, nnz)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights with shape ``(num_hyperedges,)``.
+        Hyperedge weights with shape ``(num_hyperedges,)``.
 
     Returns
     -------
     callable
-        ``decoder(z, edge_index, edge_weight) -> Tensor`` compatible with
-        :func:`~koopman_graph.graph_utils.autoregressive_latent_rollout`.
+        ``decode(z, edge_index, edge_weight) -> Tensor``.
     """
 
     return lambda z, _edge_index, _edge_weight: decoder(

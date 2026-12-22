@@ -1,17 +1,14 @@
-"""Physics-informed observable lifting for hybrid Koopman latents.
+"""Known observables computed from a snapshot, to combine with learned ones.
 
-The ``graph_laplacian`` preset applies a **sparse** ``L_sym @ x`` matvec using
-the shared pseudoinverse-normalized Laplacian in :mod:`koopman_graph.graph_utils`.
-Benchmark diffusion in :mod:`koopman_graph.datasets.dynamics` uses the same
-``L_sym`` definition but a dense one-step operator for offline rollouts. Both
-paths accumulate duplicate edges.
+Pass one of these functions, its preset name, or your own function to
+:class:`~koopman_graph.model.GraphKoopmanModel` as ``physics_lifting_fn`` or
+``physics_preset``. Presets are ``"graph_laplacian"``, ``"graph_gradient"``,
+``"graph_curvature"``, ``"hodge_gradient"``, ``"simplicial_one_laplacian"``, and
+``"polynomial(n)"`` for a number ``n``.
 
-Simplicial-1 / Hodge helpers (``hodge_gradient``, ``simplicial_one_laplacian``)
-use the combinatorial 1-Laplacian ``L_1 = B_1 B_1^T`` from a signed edge
-incidence ``B_1``. They are **not** sheaf or cell-complex operators and are
-distinct from ``L_sym``. Optional ``face_index`` on ``Data`` is validated for
-downstream simplicial encoders but does not change ``B_1`` (which comes from
-``edge_index``).
+The first three use the adjacency matrix normalized by node degree and expect every edge
+in both directions. The two simplicial ones use the plain graph Laplacian and expect
+every edge once.
 """
 
 from __future__ import annotations
@@ -48,40 +45,31 @@ _POLYNOMIAL_PRESET = re.compile(r"polynomial\(([1-9][0-9]*)\)")
 
 
 def graph_laplacian_features(data: Data) -> Tensor:
-    """Return normalized Laplacian features ``L_sym @ x`` for each node.
+    """Apply the normalized graph Laplacian to the node features.
 
-    The symmetrically normalized graph Laplacian (Chung / Wikipedia) is
+    The result measures how much a node differs from its neighbors. The matrix is
 
     .. math::
 
-        L_{\\mathrm{sym}}
-        = (D^{+})^{1/2} (D - A) (D^{+})^{1/2}
-        = P - \\widehat{A},
+        L_{\\mathrm{sym}} = I - D^{-1/2} A D^{-1/2},
 
-    where ``Â = D_0^{-1/2} A D_0^{-1/2}``, ``D^+`` is the Moore–Penrose
-    pseudoinverse of the diagonal degree matrix, and
-    ``P = diag(1_{d_i > 0})`` projects onto non-isolated nodes. When every node
-    has positive degree, ``P = I`` and this reduces to ``I - Â``. Isolated nodes
-    map to **zeros** (not identity passthrough of ``x_i``).
-
-    Applied to node features ``x`` via a sparse matvec (see
-    :func:`~koopman_graph.graph_utils.symmetric_normalized_laplacian_matvec`).
-    Dense benchmark diffusion operators in
-    :mod:`koopman_graph.datasets.dynamics` share the same ``L_sym`` definition.
-    The contract assumes an undirected, symmetrically represented adjacency.
-    The output has shape ``(num_nodes, in_channels)``, so ``physics_dim`` must
-    equal ``data.x.size(-1)`` when this preset is used.
+    with the adjacency matrix ``A`` and the diagonal matrix ``D`` of node degrees. Nodes
+    without neighbors get zeros. Set ``physics_dim`` to the number of node features.
 
     Parameters
     ----------
     data : Data
-        Graph snapshot with ``x`` and ``edge_index``. Optional ``edge_weight`` is
-        respected when present.
+        Snapshot with ``x`` and ``edge_index``. Edge weights are used if present.
 
     Returns
     -------
     Tensor
-        Physics-informed node features with shape ``(num_nodes, in_channels)``.
+        Array with the shape of ``data.x``.
+
+    Raises
+    ------
+    ValueError
+        If ``data.x`` is missing or not two-dimensional.
     """
     if data.x is None:
         msg = "data.x is required for graph_laplacian_features"
@@ -97,28 +85,32 @@ def graph_laplacian_features(data: Data) -> Tensor:
 
 
 def graph_gradient_features(data: Data) -> Tensor:
-    r"""Return nodewise normalized graph-gradient magnitudes.
+    r"""Return how strongly each feature changes from a node to its neighbors.
 
-    For each node and feature channel this computes
+    For each node and feature this is
 
     .. math::
 
         g_i(x) = \left(\sum_j \widehat{A}_{ij}
         (x_j - x_i)^2\right)^{1/2},
 
-    using the shared symmetric normalization and duplicate-edge accumulation
-    conventions. Isolated nodes map to zero. The graph must be undirected and
-    symmetrically represented, and edge weights must be non-negative.
+    with the adjacency matrix normalized by node degree. Nodes without neighbors get
+    zeros. Edge weights must not be negative.
 
     Parameters
     ----------
     data : Data
-        Graph snapshot with two-dimensional ``x`` and ``edge_index``.
+        Snapshot with ``x`` and ``edge_index``.
 
     Returns
     -------
     Tensor
-        Non-negative node features with the same shape as ``data.x``.
+        Values of at least zero, with the shape of ``data.x``.
+
+    Raises
+    ------
+    ValueError
+        If ``data.x`` is missing or not two-dimensional.
     """
     if data.x is None:
         msg = "data.x is required for graph_gradient_features"
@@ -143,22 +135,24 @@ def graph_gradient_features(data: Data) -> Tensor:
 
 
 def graph_curvature_features(data: Data) -> Tensor:
-    """Return biharmonic graph-curvature features ``L_sym² @ x``.
+    """Apply the normalized graph Laplacian twice to the node features.
 
-    Both sparse matvecs use the shared pseudoinverse-normalized
-    ``L_sym = P - Â`` contract, so isolated nodes map to zero. The graph must
-    be undirected and symmetrically represented.
+    Nodes without neighbors get zeros.
 
     Parameters
     ----------
     data : Data
-        Graph snapshot with ``x``, ``edge_index``, and optional
-        ``edge_weight``.
+        Snapshot with ``x`` and ``edge_index``. Edge weights are used if present.
 
     Returns
     -------
     Tensor
-        Curvature features with the same shape as ``data.x``.
+        Array with the shape of ``data.x``.
+
+    Raises
+    ------
+    ValueError
+        If ``data.x`` is missing or not two-dimensional.
     """
     laplacian = graph_laplacian_features(data)
     return symmetric_normalized_laplacian_matvec(
@@ -170,24 +164,24 @@ def graph_curvature_features(data: Data) -> Tensor:
 
 
 def polynomial_features(data: Data, *, degree: int) -> Tensor:
-    """Concatenate elementwise powers ``[x, x², ..., x^degree]``.
+    """Return the powers ``x, x², …, x^degree`` of each node feature.
 
     Parameters
     ----------
     data : Data
-        Graph snapshot with two-dimensional node features ``x``.
+        Snapshot with ``x``.
     degree : int
-        Highest positive integer power.
+        Highest power, at least 1.
 
     Returns
     -------
     Tensor
-        Features with shape ``(num_nodes, in_channels * degree)``.
+        Array with shape ``(num_nodes, in_channels * degree)``.
 
     Raises
     ------
     ValueError
-        If ``degree < 1`` or ``data.x`` is absent/not two-dimensional.
+        If ``degree < 1`` or ``data.x`` is missing or not a matrix.
     """
     if degree < 1:
         msg = f"degree must be >= 1, got {degree}"
@@ -202,34 +196,39 @@ def polynomial_features(data: Data, *, degree: int) -> Tensor:
 
 
 def make_polynomial_features(degree: int) -> PhysicsLiftingFn:
-    """Return a physics-lifting callable for elementwise polynomial features.
+    """Return a function that computes powers of the node features.
 
     Parameters
     ----------
     degree : int
-        Highest positive integer power.
+        Highest power, at least 1.
 
     Returns
     -------
     callable
-        Function mapping a graph snapshot to concatenated polynomial features.
+        Function from a snapshot to :func:`polynomial_features`.
+
+    Raises
+    ------
+    ValueError
+        If ``degree`` is below 1.
     """
     if degree < 1:
         msg = f"degree must be >= 1, got {degree}"
         raise ValueError(msg)
 
     def lift(data: Data) -> Tensor:
-        """Evaluate the configured polynomial lifting.
+        """Compute the powers for a snapshot.
 
         Parameters
         ----------
         data : Data
-            Graph snapshot containing node features.
+            Snapshot with ``x``.
 
         Returns
         -------
         Tensor
-            Concatenated elementwise powers through the configured degree.
+            The powers up to the chosen degree.
         """
         return polynomial_features(data, degree=degree)
 
@@ -238,29 +237,24 @@ def make_polynomial_features(degree: int) -> PhysicsLiftingFn:
 
 
 def coerce_face_index(face_index: Tensor, *, num_nodes: int) -> Tensor:
-    """Validate triangular ``face_index`` with shape ``(3, num_faces)``.
-
-    Each column is one 2-simplex (triangle) whose entries are node ids in
-    ``[0, num_nodes)``. Used by simplicial-1 pipelines and by
-    :mod:`koopman_graph.nn.cell_complex` 2-cell incidence.
+    """Check a tensor of triangles and return a copy.
 
     Parameters
     ----------
     face_index : Tensor
-        Candidate face incidence with shape ``(3, num_faces)``.
+        Triangles with shape ``(3, num_faces)``. Each column holds three nodes.
     num_nodes : int
-        Number of nodes in the complex.
+        Number of nodes.
 
     Returns
     -------
     Tensor
-        Cloned ``long`` tensor with the same shape.
+        Copy with integer entries.
 
     Raises
     ------
     ValueError
-        If rank/shape is wrong, ``num_nodes`` is invalid, or any node id is
-        out of range.
+        If the shape is wrong, the entries are not integers, or a node does not exist.
     """
     if num_nodes < 1:
         msg = f"num_nodes must be >= 1, got {num_nodes}"
@@ -287,30 +281,28 @@ def coerce_face_index(face_index: Tensor, *, num_nodes: int) -> Tensor:
 
 
 def boundary_incidence_b1(edge_index: Tensor, *, num_nodes: int) -> Tensor:
-    """Build the signed boundary incidence ``B_1`` with shape ``(N, E)``.
+    """Return the matrix ``B_1`` that maps edges to their end nodes.
 
-    Column ``e`` corresponding to oriented edge ``(i → j)`` has ``+1`` at the
-    tail ``i`` and ``-1`` at the head ``j``. Pass **one oriented column per
-    undirected edge** (not a doubled symmetric ``edge_index``) so
-    ``L_1 = B_1 B_1^T`` matches the combinatorial graph Laplacian on that
-    undirected graph.
+    The column of edge ``(i, j)`` has ``+1`` at ``i`` and ``-1`` at ``j``. If every
+    undirected edge is listed once, ``B_1 B_1^T`` is the graph Laplacian. The column of
+    a self-loop is zero.
 
     Parameters
     ----------
     edge_index : Tensor
-        Oriented edges with shape ``(2, num_edges)``.
+        Edges with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of nodes ``N``.
+        Number of nodes.
 
     Returns
     -------
     Tensor
-        Dense signed incidence of shape ``(num_nodes, num_edges)``.
+        Dense ``float32`` matrix with shape ``(num_nodes, num_edges)``.
 
     Raises
     ------
     ValueError
-        If ``edge_index`` shape or node ids are invalid.
+        If the shape is wrong or a node does not exist.
     """
     if num_nodes < 1:
         msg = f"num_nodes must be >= 1, got {num_nodes}"
@@ -343,7 +335,7 @@ def boundary_incidence_b1(edge_index: Tensor, *, num_nodes: int) -> Tensor:
     edge_ids = torch.arange(num_edges, device=edges.device)
     incidence[tails, edge_ids] = 1.0
     incidence[heads, edge_ids] = -1.0
-    # Self-loops cancel to zero in the signed incidence.
+    # The two entries of a self-loop cancel.
     self_loop = tails == heads
     if bool(self_loop.any()):
         incidence[:, self_loop] = 0.0
@@ -351,14 +343,14 @@ def boundary_incidence_b1(edge_index: Tensor, *, num_nodes: int) -> Tensor:
 
 
 def _maybe_validate_face_index(data: Data, *, num_nodes: int) -> None:
-    """Validate optional ``data.face_index`` when present.
+    """Check ``data.face_index`` if the snapshot has one.
 
     Parameters
     ----------
-    data
-        Value for ``data``.
-    num_nodes
-        Value for ``num_nodes``.
+    data : Data
+        The snapshot.
+    num_nodes : int
+        Number of nodes.
     """
     face_index = getattr(data, "face_index", None)
     if face_index is None:
@@ -374,45 +366,38 @@ def diagonal_sheaf_laplacian_matvec(
     *,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply a sheaf Laplacian with **diagonal** restriction maps.
+    """Apply a sheaf Laplacian whose maps scale each feature.
 
-    Uses the same oriented-edge convention as
-    :func:`simplicial_one_laplacian_matvec` / ``B_1``: one column per undirected
-    edge. With identity diagonals this reduces to combinatorial
-    ``L_1 = B_1 B_1^T``. General (non-diagonal) restriction maps are
-    available via :func:`general_sheaf_laplacian_matvec` (channel ceiling
-    documented on the sheaf encoder).
-
-    Coboundary on edge ``e = (s → t)``::
+    For an edge from ``s`` to ``t`` with learned vectors ``r_s`` and ``r_t``, the
+    difference is::
 
         (δx)_e = r_t ⊙ x_t - r_s ⊙ x_s
 
-    then ``L_F x = δ* δ x`` with the adjoint that scatters ``r ⊙ (δx)`` back
-    to endpoints. For dense linear maps see
-    :func:`general_sheaf_laplacian_matvec`.
+    and the Laplacian is ``δᵀ δ``. With vectors of ones it is the graph Laplacian. List
+    every undirected edge once.
 
     Parameters
     ----------
     edge_index : Tensor
-        Oriented edges ``(2, E)``.
+        Edges ``(2, E)``.
     x : Tensor
         Node features ``(num_nodes, channels)``.
     source_diag : Tensor
-        Diagonal restriction at edge sources, shape ``(channels,)``.
+        Scale ``r_s`` of each feature at the source, with shape ``(channels,)``.
     target_diag : Tensor
-        Diagonal restriction at edge targets, shape ``(channels,)``.
+        Scale ``r_t`` of each feature at the target, with shape ``(channels,)``.
     num_nodes : int or None, optional
-        Node count. Defaults to ``x.size(0)``.
+        Number of nodes. Defaults to ``x.size(0)``.
 
     Returns
     -------
     Tensor
-        Features ``L_F @ x`` with the same shape as ``x``.
+        Array with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If shapes of ``x`` / diagonals are incompatible.
+        If the shapes do not match.
     """
     if x.ndim != 2:
         msg = f"x must be 2D, got shape {tuple(x.shape)}"
@@ -438,7 +423,7 @@ def diagonal_sheaf_laplacian_matvec(
     tgt = edge_index[1].to(dtype=torch.long)
     source_diag = source_diag.to(dtype=x.dtype, device=x.device)
     target_diag = target_diag.to(dtype=x.dtype, device=x.device)
-    # δx on edges, then δ* back to nodes (diagonal real maps: R^T = R).
+    # From nodes to edges, and back with the transposed maps.
     edge_signal = target_diag * x[tgt] - source_diag * x[src]
     out = torch.zeros_like(x)
     out.index_add_(0, tgt, target_diag * edge_signal)
@@ -454,43 +439,38 @@ def general_sheaf_laplacian_matvec(
     *,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply a sheaf Laplacian with general linear restriction maps.
+    """Apply a sheaf Laplacian whose maps are full matrices.
 
-    Uses the same oriented-edge convention as
-    :func:`diagonal_sheaf_laplacian_matvec`. Coboundary on edge
-    ``e = (s → t)``::
+    For an edge from ``s`` to ``t`` with matrices ``R_s`` and ``R_t``, the difference
+    is::
 
         (δx)_e = R_t x_t - R_s x_s
 
-    then ``L_F x = δ* δ x`` with adjoints ``R^T`` scattering edge signals
-    back to endpoints. Identity maps recover combinatorial ``L_1``.
-
-    Parameter cost is ``O(C^2)`` per endpoint map (vs ``O(C)`` for the
-    diagonal MVP). Callers should enforce a channel ceiling before allocating
-    learned maps.
+    and the Laplacian is ``δᵀ δ``. With identity matrices it is the graph Laplacian.
+    List every undirected edge once.
 
     Parameters
     ----------
     edge_index : Tensor
-        Oriented edges ``(2, E)``.
+        Edges ``(2, E)``.
     x : Tensor
         Node features ``(num_nodes, channels)``.
     source_map : Tensor
-        Restriction at edge sources, shape ``(channels, channels)``.
+        Matrix ``R_s`` at the source, with shape ``(channels, channels)``.
     target_map : Tensor
-        Restriction at edge targets, shape ``(channels, channels)``.
+        Matrix ``R_t`` at the target, with shape ``(channels, channels)``.
     num_nodes : int or None, optional
-        Node count. Defaults to ``x.size(0)``.
+        Number of nodes. Defaults to ``x.size(0)``.
 
     Returns
     -------
     Tensor
-        Features ``L_F @ x`` with the same shape as ``x``.
+        Array with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If shapes of ``x`` / maps are incompatible.
+        If the shapes do not match.
     """
     if x.ndim != 2:
         msg = f"x must be 2D, got shape {tuple(x.shape)}"
@@ -517,7 +497,7 @@ def general_sheaf_laplacian_matvec(
     tgt = edge_index[1].to(dtype=torch.long)
     source_map = source_map.to(dtype=x.dtype, device=x.device)
     target_map = target_map.to(dtype=x.dtype, device=x.device)
-    # Batched R @ x_i  ==  x_batch @ R.T ; adjoint R.T @ s  ==  s @ R.
+    # Rows are nodes: R @ x_i becomes x @ R.T.
     edge_signal = x[tgt] @ target_map.transpose(0, 1) - x[src] @ source_map.transpose(
         0, 1
     )
@@ -533,26 +513,30 @@ def simplicial_one_laplacian_matvec(
     *,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply combinatorial ``L_1 = B_1 B_1^T`` as ``B_1 @ (B_1.T @ x)``.
+    """Apply the graph Laplacian ``B_1 B_1^T``, without normalization.
 
-    This is the simplicial-1 / combinatorial graph Laplacian associated with
-    the oriented edges — **not** the symmetrically normalized ``L_sym`` used by
-    :func:`graph_laplacian_features`, and not a sheaf Laplacian (see
-    :func:`diagonal_sheaf_laplacian_matvec` for the diagonal-restriction MVP).
+    This is the Laplacian of degree 0 of a simplicial complex. Its size grows with the
+    node degree. For the normalized one use :func:`graph_laplacian_features`.
 
     Parameters
     ----------
     edge_index : Tensor
-        Oriented edges ``(2, E)`` (one column per undirected edge).
+        Edges ``(2, E)``, each undirected edge listed once.
     x : Tensor
         Node features with shape ``(num_nodes, in_channels)``.
     num_nodes : int or None, optional
-        Node count. Defaults to ``x.size(0)``.
+        Number of nodes. Defaults to ``x.size(0)``.
 
     Returns
     -------
     Tensor
-        Features ``L_1 @ x`` with the same shape as ``x``.
+        Array with the shape of ``x``.
+
+    Raises
+    ------
+    ValueError
+        If ``x`` is not two-dimensional or does not have ``num_nodes`` rows, or if
+        ``edge_index`` has the wrong shape or names a node that does not exist.
     """
     if x.ndim != 2:
         msg = f"x must be 2D, got shape {tuple(x.shape)}"
@@ -570,21 +554,26 @@ def simplicial_one_laplacian_matvec(
 
 
 def simplicial_one_laplacian_features(data: Data) -> Tensor:
-    """Return combinatorial 1-Laplacian features ``L_1 @ x``.
+    """Apply the graph Laplacian ``B_1 B_1^T`` to the node features.
 
-    Requires ``data.x`` and oriented ``data.edge_index``. Optional
-    ``data.face_index`` is validated when present. Output shape is
-    ``(num_nodes, in_channels)`` so ``physics_dim`` equals ``in_channels``.
+    Set ``physics_dim`` to the number of node features. Triangles in ``data.face_index``
+    are checked but not used.
 
     Parameters
     ----------
     data : Data
-        Graph snapshot with node features and oriented edges.
+        Snapshot with ``x`` and ``edge_index``, each undirected edge listed once.
 
     Returns
     -------
     Tensor
-        Simplicial-1 Laplacian features with the same shape as ``data.x``.
+        Array with the shape of ``data.x``.
+
+    Raises
+    ------
+    ValueError
+        If ``data.x`` is missing or not two-dimensional, or ``data.edge_index`` is
+        missing.
     """
     if data.x is None:
         msg = "data.x is required for simplicial_one_laplacian_features"
@@ -604,23 +593,27 @@ def simplicial_one_laplacian_features(data: Data) -> Tensor:
 
 
 def hodge_gradient_features(data: Data) -> Tensor:
-    r"""Return nodewise Hodge-gradient magnitudes from oriented edges.
+    r"""Return the size of the differences along the edges of each node.
 
-    Computes the edge signal ``y = B_1^\top x`` and aggregates the RMS of
-    incident edge values onto each node (via ``|B_1|``). Isolated nodes map to
-    zero. This is a simplicial-1 Hodge-style gradient energy — not a sheaf
-    operator and not :func:`graph_gradient_features`.
+    This is the square root of the sum of ``(x_i - x_j)^2`` over the edges at a node. It
+    is not divided by the number of edges, so it grows with the node degree. Nodes
+    without edges get zeros.
 
     Parameters
     ----------
     data : Data
-        Graph snapshot with two-dimensional ``x`` and oriented ``edge_index``.
-        Optional ``face_index`` is validated when present.
+        Snapshot with ``x`` and ``edge_index``, each undirected edge listed once.
 
     Returns
     -------
     Tensor
-        Non-negative node features with shape ``(num_nodes, in_channels)``.
+        Values of at least zero, with the shape of ``data.x``.
+
+    Raises
+    ------
+    ValueError
+        If ``data.x`` is missing or not two-dimensional, or ``data.edge_index`` is
+        missing.
     """
     if data.x is None:
         msg = "data.x is required for hodge_gradient_features"
@@ -655,28 +648,25 @@ def resolve_physics_lifting_fn(
     physics_preset: str | None = None,
     physics_lifting_fn: PhysicsLiftingFn | None = None,
 ) -> PhysicsLiftingFn | None:
-    """Resolve a physics lifting callable from a preset name and/or custom function.
+    """Return the lifting function for a preset name or a custom function.
 
     Parameters
     ----------
     physics_preset : str or None, optional
-        Registered preset name such as ``"graph_laplacian"``,
-        ``"graph_gradient"``, ``"graph_curvature"``, ``"hodge_gradient"``,
-        or ``"simplicial_one_laplacian"``. Dynamic polynomial presets use
-        ``"polynomial(degree)"``, for example ``"polynomial(3)"``.
+        Name of a preset, for example ``"graph_laplacian"`` or ``"polynomial(3)"``. The
+        module docstring lists them all.
     physics_lifting_fn : callable or None, optional
-        Custom lifting function. When both a preset and a custom function are
-        provided, the custom function takes precedence.
+        Custom function. It takes precedence over a preset.
 
     Returns
     -------
     callable or None
-        Resolved physics lifting function, or ``None`` when neither input is set.
+        The function, or ``None`` if neither is given.
 
     Raises
     ------
     ValueError
-        If ``physics_preset`` is not registered.
+        If the preset does not exist.
     """
     if physics_lifting_fn is not None:
         return physics_lifting_fn
@@ -698,26 +688,22 @@ def resolve_physics_lifting_fn(
 def resolve_physics_position(
     position: str | None = None,
 ) -> PhysicsPosition:
-    """Validate and normalize hybrid physics concatenation position.
-
-    Used by model construction and checkpoint reconstruct so save/load share
-    one allowed-value set. ``None`` resolves to :data:`PHYSICS_POSITION`
-    (``"prepend"``). Only ``"prepend"`` is supported today.
+    """Check where physics observables are placed in the latent vector.
 
     Parameters
     ----------
     position : str or None, optional
-        Checkpoint or constructor value. ``None`` uses the default.
+        Requested place. ``None`` means ``"prepend"``.
 
     Returns
     -------
     {"prepend"}
-        Validated concatenation position.
+        The place.
 
     Raises
     ------
     ValueError
-        If ``position`` is not in the supported :data:`PhysicsPosition` set.
+        If it is not ``"prepend"``.
     """
     resolved = PHYSICS_POSITION if position is None else position
     if resolved not in _ALLOWED_PHYSICS_POSITIONS:
@@ -733,21 +719,27 @@ def concatenate_observables(
     *,
     position: PhysicsPosition = PHYSICS_POSITION,
 ) -> Tensor:
-    """Concatenate physics and GNN latent features along the feature dimension.
+    """Join physics observables and learned coordinates.
 
     Parameters
     ----------
     physics_features : Tensor
-        Physics-informed features with shape ``(num_nodes, physics_dim)``.
+        Physics observables with shape ``(num_nodes, physics_dim)``.
     gnn_features : Tensor
-        GNN-encoded features with shape ``(num_nodes, gnn_dim)``.
+        Learned coordinates with shape ``(num_nodes, gnn_dim)``.
     position : {"prepend"}, optional
-        Concatenation order. ``"prepend"`` yields ``[physics || gnn]``.
+        ``"prepend"`` puts the physics observables first.
 
     Returns
     -------
     Tensor
-        Combined latent features with shape ``(num_nodes, physics_dim + gnn_dim)``.
+        Array with shape ``(num_nodes, physics_dim + gnn_dim)``.
+
+    Raises
+    ------
+    ValueError
+        If ``physics_features`` and ``gnn_features`` have different numbers of rows, or
+        ``position`` is not ``"prepend"``.
     """
     resolve_physics_position(position)
     if physics_features.size(0) != gnn_features.size(0):
@@ -765,21 +757,21 @@ def validate_physics_output(
     physics_dim: int,
     num_nodes: int,
 ) -> None:
-    """Validate physics lifting output shape against the declared dimension.
+    """Check the shape of the output of a lifting function.
 
     Parameters
     ----------
     physics_features : Tensor
-        Output of a physics lifting function.
+        Output of the function.
     physics_dim : int
-        Declared physics feature dimension per node.
+        Expected number of observables per node.
     num_nodes : int
-        Expected number of graph nodes.
+        Number of nodes.
 
     Raises
     ------
     ValueError
-        If the tensor rank or trailing dimensions are incorrect.
+        If the shape does not match.
     """
     expected_shape = (num_nodes, physics_dim)
     if physics_features.shape != expected_shape:

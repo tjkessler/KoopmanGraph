@@ -1,33 +1,7 @@
-"""Optional Ray Train backend for multi-GPU **model** DDP fits.
+"""Train a model in several processes with Ray Train.
 
-Provides :func:`run_ray_train_fit_loop`, a **separate** entry point from
-:func:`~koopman_graph.distributed.run_ddp_fit_loop` (Q4) that wraps Ray
-Train ``TorchTrainer`` around the shared
-:func:`~koopman_graph.distributed._fit_epochs.fit_epochs_distributed`
-scientific driver.
-
-Trainer taxonomy (do not conflate)
----------------------------------
-* **Recommended default** for multi-GPU *model* training:
-  :func:`~koopman_graph.distributed.run_ddp_fit_loop` (native
-  ``torchrun``) or :func:`~koopman_graph.distributed.fit_with_fabric`.
-* **This module:** Ray Train orchestration of the *same* scientific epoch
-  driver for a single model (optional ``[ray]`` / ``ray[train]`` extra).
-* **Not this module:** :func:`~koopman_graph.distributed.fit_ensemble_with_ray`
-  parallelizes independent ensemble *members*, each with single-process
-  ``fit`` — it does not shard one model across GPUs.
-
-Scope and limits
-----------------
-CI gates world-size-1 parity only. A single-node multi-GPU manual smoke
-(for example ``num_workers=2``, ``use_gpu=True`` on a two-GPU host) is
-maintainer-run and is **not** a CI gate. This path is **not** a supported
-multi-node production trainer, and it does **not** shrink dense
-:math:`N\\cdot d` operator ceilings.
-
-Ray is not imported at module load time, so
-:mod:`koopman_graph.distributed` stays importable without the ``[ray]``
-extra until this submodule is exercised.
+Ray Train starts the workers. The loss, sampling, and early stopping are those of
+:func:`~koopman_graph.distributed.run_ddp_fit_loop`.
 """
 
 from __future__ import annotations
@@ -84,15 +58,14 @@ __all__ = ["run_ray_train_fit_loop", "multinode_recipe_enabled"]
 
 
 def multinode_recipe_enabled() -> bool:
-    """Return whether opt-in multi-node smoke is requested.
+    """Return whether the multi-node test recipe is turned on.
 
-    Default CI stays single-process. Set ``KOOPMAN_GRAPH_MULTINODE=1`` to
-    enable the documented ``torchrun`` / Ray Train multi-node recipe.
+    Set the environment variable ``KOOPMAN_GRAPH_MULTINODE=1`` to turn it on.
 
     Returns
     -------
     bool
-        ``True`` when the opt-in flag is set.
+        ``True`` when the variable is set.
     """
     return os.environ.get("KOOPMAN_GRAPH_MULTINODE") == "1"
 
@@ -102,41 +75,39 @@ _RESULT_FILENAME = "ray_train_result.pt"
 
 
 def _unwrapped_state_dict(train_module: nn.Module) -> dict[str, Any]:
-    """Return a format-1-safe ``state_dict`` with no ``module.`` prefix.
+    """Return the weights of a model without a wrapper.
 
-    Reuses :func:`~koopman_graph.distributed.unwrap_model` (the 0.8.0 DDP
-    checkpoint lesson). Ray Train result payloads and driver restores must
-    use this path — never ``train_module.state_dict()`` on a wrapped module.
+    A wrapped model would add the prefix ``module.`` to every name, and the checkpoint
+    would not load.
 
     Parameters
     ----------
     train_module : nn.Module
-        Possibly DDP-wrapped trainable module.
+        Model, possibly inside a DDP wrapper.
 
     Returns
     -------
     dict of str to Tensor
-        Unwrapped ``state_dict`` keys matching single-process checkpoints.
+        Weights under the names used by the model itself.
     """
     return unwrap_model(train_module).state_dict()
 
 
 def _prefer_driver_interpreter_for_uv_run() -> None:
-    """Disable Ray's ``uv run`` worker rewrite when unset.
+    """Keep Ray workers on the Python interpreter of the driver.
 
-    Under ``uv run --no-sync`` after ``uv sync``, Ray's default UV runtime-env
-    hook can rewrite workers as ``uv run ... python`` and miss the synced
-    project environment. Prefer the driver interpreter instead.
+    Under ``uv run``, Ray restarts workers with ``uv run ... python``, which can miss
+    the installed environment. This turns that behavior off unless the user has set it.
 
     Notes
     -----
-    Must run before ``import ray`` so Ray reads the flag at import time.
+    Must run before ``import ray``, which reads the setting.
     """
     os.environ.setdefault("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")
 
 
 def _import_ray_train() -> Any:
-    """Import ``ray.train`` with an actionable install hint.
+    """Import ``ray.train`` or explain how to install it.
 
     Returns
     -------
@@ -146,7 +117,7 @@ def _import_ray_train() -> Any:
     Raises
     ------
     ImportError
-        If Ray / Ray Train is not installed (``[ray]`` extra missing).
+        If Ray Train is not installed.
     """
     _prefer_driver_interpreter_for_uv_run()
     try:
@@ -161,11 +132,12 @@ def _import_ray_train() -> Any:
 
 
 def _worker_device() -> torch.device:
-    """Resolve the local Ray Train torch device for this worker.
+    """Return the device that Ray assigned to this worker.
 
     Returns
     -------
-        See signature.
+    torch.device
+        Device for the model and data.
     """
     ray_torch = importlib.import_module("ray.train.torch")
     return torch.device(ray_torch.get_device())
@@ -206,70 +178,63 @@ def run_ray_train_fit_loop(
     find_unused_parameters: bool | None = None,
     **optimizer_kwargs: Any,
 ) -> FitHistory:
-    """Fit a Koopman model under Ray Train ``TorchTrainer`` orchestration.
+    """Train a model in several processes with Ray Train.
 
-    Reuses :func:`~koopman_graph.distributed._fit_epochs.fit_epochs_distributed`
-    (same scientific epoch driver as
-    :func:`~koopman_graph.distributed.run_ddp_fit_loop`). This is a **separate**
-    function from the native DDP entry point so the ``[ray]`` lazy-import
-    boundary stays explicit (Q4). Prefer native DDP / Fabric for routine
-    multi-GPU model training; use this entry when Ray Train orchestration is
-    required.
+    Use it when your jobs already run on Ray; otherwise
+    :func:`~koopman_graph.distributed.run_ddp_fit_loop` needs no extra package. The
+    training loop is the same, and two workers give the result of one.
+    Needs ``pip install "koopman-graph[ray]"``.
 
-    Workers use the package DDP attribute-forwarding wrapper rather than
-    stock ``ray.train.torch.prepare_model``, so façade attributes such as
-    ``.koopman`` remain reachable during training. Checkpoints (Train result
-    payload and optional ``checkpoint_path`` via the shared epoch driver)
-    always persist **unwrapped** state-dict keys through
-    :func:`~koopman_graph.distributed.unwrap_model` — no ``module.`` prefix
-    and no load-time prefix migration shim.
-
-    Notes
-    -----
-    Distinct from :func:`~koopman_graph.distributed.fit_ensemble_with_ray`,
-    which parallelizes ensemble *members*. World-size-1 CI parity is the
-    automated gate; a single-node multi-GPU smoke
-    (``num_workers>=2``, ``use_gpu=True``) is manual and not CI-gated. Not a
-    multi-node production path; does not reduce dense :math:`N\\cdot d`
-    memory ceilings.
+    The options without a description of their own work as in
+    :func:`~koopman_graph.distributed.run_ddp_fit_loop`. The model and all data are
+    copied to every worker, so they must fit in the memory of each. To train the members
+    of an ensemble in parallel, use
+    :func:`~koopman_graph.distributed.fit_ensemble_with_ray`.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Trainable Koopman façade. After a successful fit, parameters are
-        updated from the rank-0 worker checkpoint.
+        Model to train. After training it has the weights of the first worker.
     train_sequences : sequence of SnapshotSequence
-        Training trajectories (pickled into workers; intended for small /
-        single-node smokes — not a multi-node production path).
+        Training trajectories, copied to every worker.
     num_workers : int, optional
-        Ray Train worker count. Default is ``1``.
+        Number of workers. Default is ``1``.
     use_gpu : bool, optional
-        Forwarded to :class:`~ray.train.ScalingConfig`. Default is ``False``.
-    epochs, lr, optimizer, loss_weights, loss_weight_schedule, extra_losses,
-    rollout_horizon, rollout_start_indices, rollout_starts_per_epoch,
-    rollout_start_seed, lr_scheduler, window_length, batch_size,
-    windows_per_epoch, window_seed, sampler, max_grad_norm, use_amp,
-    amp_dtype, early_stopping_patience, early_stopping_min_delta,
-    early_stopping_monitor, val_sequences, restore_best_weights,
-    checkpoint_path, find_unused_parameters, optimizer_kwargs
-        Scientific / DDP-parallel kwargs with the same meaning as
-        :func:`~koopman_graph.distributed.run_ddp_fit_loop`.
+        Give each worker a GPU. Default is ``False``.
+    epochs, lr, optimizer, lr_scheduler, optimizer_kwargs
+        Optimizer settings.
+    loss_weights, loss_weight_schedule, extra_losses
+        Loss settings.
+    rollout_horizon, rollout_start_indices, rollout_starts_per_epoch, rollout_start_seed
+        Settings of the rollout term.
+    window_length, batch_size, windows_per_epoch, window_seed, sampler
+        Window settings.
+    max_grad_norm, use_amp, amp_dtype, find_unused_parameters
+        Gradient clipping, mixed precision, and DDP settings.
+    val_sequences, restore_best_weights, checkpoint_path
+        Validation and checkpoint settings.
+    early_stopping_patience, early_stopping_min_delta, early_stopping_monitor
+        Early-stopping settings.
     seed : int or None, optional
-        When set, seeds each worker with ``seed + world_rank``.
+        Random seed. Each worker uses ``seed`` plus its number.
 
     Returns
     -------
     FitHistory
-        Per-epoch losses and early-stop metadata from the rank-0 worker.
+        Loss per epoch and early-stopping information.
 
     Raises
     ------
     ImportError
-        If the ``[ray]`` extra (``ray[train]``) is not installed.
+        If Ray Train is not installed.
     ValueError
-        If ``num_workers < 1`` or monitor/sampler configuration is invalid.
+        If ``num_workers`` is below 1, or early stopping watches the validation loss
+        without ``val_sequences``.
+    ray.train.TrainingFailedError
+        If a worker fails, for example because options exclude each other or there are
+        fewer trajectories than workers. It shows the error of the worker.
     RuntimeError
-        If Ray Train finishes without a recoverable result checkpoint.
+        If Ray Train ends without a result.
     """
     _import_ray_train()
     if num_workers < 1:
@@ -285,28 +250,24 @@ def run_ray_train_fit_loop(
     Checkpoint = ray_train.Checkpoint
     report = ray_train.report
 
-    # Capture driver objects for worker pickling (tiny / single-node smoke).
-    """Ray Train worker: shared epoch driver + report FitHistory.
-
-Notes
------
-See signature.
-    """
+    # Create the matrices of node groups here, so that the result fits the model.
+    bind_pending_orbit_ties(cast(nn.Module, model), list(train_sequences))
+    # Workers receive copies of these objects.
     worker_model = cast(nn.Module, model)
     worker_train = list(train_sequences)
     worker_val = None if val_sequences is None else list(val_sequences)
 
     def train_loop_per_worker() -> None:
-        """Ray Train worker: shared epoch driver + report FitHistory.
+        """Train on one worker and report the result.
 
-        Notes
-        -----
-        See signature."""
+        Every worker reports the number of epochs and the final loss. The first one also
+        returns the training history and the weights.
+        """
         if seed is not None:
             rank = int(ray_train.get_context().get_world_rank())
-            seed_everything(seed + rank)
+            seed_everything(seed, rank=rank)
 
-        # TorchTrainer initializes the process group before the loop.
+        # TorchTrainer has started the process group already.
         init_process_group_from_env()
         train_device = _worker_device()
         local_model = worker_model
@@ -345,7 +306,7 @@ See signature.
             device=train_device,
             find_unused_parameters=find_unused_parameters,
         )
-        trainable = cast(TrainableKoopmanModel, train_module)
+        trainable = cast(TrainableKoopmanModel, unwrap_model(train_module))
         optim = optimizer(train_module.parameters(), lr=lr, **optimizer_kwargs)
         scheduler = resolve_lr_scheduler(lr_scheduler, optim)
         amp_enabled, resolved_amp_dtype, grad_scaler = prepare_training_amp(
@@ -363,6 +324,7 @@ See signature.
             trainable,
             train_module,
             train_shard=train_shard,
+            train_sequences=local_train,
             window_sampler=window_sampler,
             optim=optim,
             scheduler=scheduler,
@@ -397,6 +359,9 @@ See signature.
                     {
                         "fit_history": history,
                         "state_dict": _unwrapped_state_dict(train_module),
+                        "operator_identified": getattr(
+                            trainable, "operator_identified", None
+                        ),
                     },
                     ckpt_dir / _RESULT_FILENAME,
                 )
@@ -428,4 +393,5 @@ See signature.
         )
     history = cast(FitHistory, payload["fit_history"])
     cast(nn.Module, model).load_state_dict(payload["state_dict"])
+    model.operator_identified = payload["operator_identified"]  # type: ignore[attr-defined]
     return history

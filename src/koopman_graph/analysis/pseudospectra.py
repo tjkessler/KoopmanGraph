@@ -1,23 +1,22 @@
-"""Finite-matrix resolvent-norm grids and empirical spectral measures.
+"""Sensitivity of eigenvalues to perturbations, on a grid in the complex plane.
 
-Honesty contract
-----------------
-Helpers here evaluate the **2-norm resolvent** of a square assembled
-operator (EDMD dictionary matrix, dense ``K``, or ``K_eff``) on a complex
-plane grid, and form a discrete empirical spectral measure from eigenvalues.
-This is a **finite-matrix / finite-dictionary MVP**. It does **not** certify
-infinite-dimensional ResDMD pseudospectra or continuous spectral measures
-(Colbrook–Townsend). Cost scales as ``O(n_imag · n_real · m³)`` via SVD of
-``zI − A`` at each grid point.
+:func:`~koopman_graph.analysis.resolvent_norm_grid` evaluates the resolvent norm
+:math:`\\|(zI-A)^{-1}\\|` of a finite matrix. The set where it exceeds
+:math:`1/\\epsilon` is the :math:`\\epsilon`-pseudospectrum: the points that a
+perturbation of size :math:`\\epsilon` can turn into eigenvalues. Large values far from
+every eigenvalue mean that the eigenvalues are fragile. The result describes the finite
+matrix you pass. How well that matrix represents the infinite-dimensional Koopman
+operator is a separate question, which :func:`~koopman_graph.analysis.resdmd` addresses.
+
+Each grid point needs one singular value decomposition, so the cost is ``O(n_imag ·
+n_real · m³)``.
 
 References
 ----------
 Colbrook, M. J. and Townsend, A. (2023/2024). Rigorous data-driven computation
 of spectral properties of Koopman operators for dynamical systems.
 *Communications on Pure and Applied Mathematics*, 77(1), 221–283.
-https://doi.org/10.1002/cpa.22125 (``ColbrookTownsend2023ResDMD``) —
-context for ResDMD / pseudospectra; this module is the finite-matrix grid
-only.
+https://doi.org/10.1002/cpa.22125 (``ColbrookTownsend2023ResDMD``)
 
 Colbrook, M. J., Ayton, L. J., and Szőke, M. (2023). Residual dynamic mode
 decomposition: robust and verified Koopmanism. *Journal of Fluid Mechanics*,
@@ -32,6 +31,8 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
+
 _EPS = 1e-12
 
 __all__ = [
@@ -44,7 +45,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class ResolventNormGrid:
-    """Resolvent 2-norms on a rectangular complex-plane grid.
+    """Resolvent norms on a rectangular grid in the complex plane.
 
     Attributes
     ----------
@@ -53,8 +54,9 @@ class ResolventNormGrid:
     imag_grid : Tensor
         Imaginary parts with shape ``(n_imag,)``.
     resolvent_norms : Tensor
-        ``\\| (z I - A)^{-1} \\|_2`` with shape ``(n_imag, n_real)``, where
-        ``z = real_grid[j] + 1j * imag_grid[i]``. Non-negative ``float64``.
+        ``\\| (z I - A)^{-1} \\|`` with shape ``(n_imag, n_real)``, where ``z =
+        real_grid[j] + 1j * imag_grid[i]``. Non-negative ``float64``, in the Euclidean
+        norm or in the Gram norm when a Gram matrix was given.
     """
 
     real_grid: Tensor
@@ -64,15 +66,14 @@ class ResolventNormGrid:
 
 @dataclass(frozen=True)
 class EmpiricalSpectralMeasure:
-    """Discrete uniform spectral measure on eigenvalues of a finite matrix.
+    """Eigenvalues of a finite matrix with equal weights.
 
     Attributes
     ----------
     eigenvalues : Tensor
         Complex eigenvalues with shape ``(k,)``.
     weights : Tensor
-        Non-negative weights with shape ``(k,)`` summing to ``1``
-        (uniform ``1/k``). Not a certified continuous spectral measure.
+        Weights with shape ``(k,)``, each ``1/k``.
     """
 
     eigenvalues: Tensor
@@ -83,24 +84,34 @@ def resolvent_norm_grid(
     operator: Tensor,
     real_grid: Tensor,
     imag_grid: Tensor,
+    *,
+    gram: Tensor | None = None,
 ) -> ResolventNormGrid:
-    """Evaluate ``\\| (z I - A)^{-1} \\|_2`` on a complex-plane grid.
+    """Evaluate the resolvent norm ``\\| (z I - A)^{-1} \\|`` on a complex grid.
 
-    Honesty contract
-    ----------------
-    Finite-matrix numerical resolvent norms only. Near eigenvalues the norm
-    is large (``σ_min → 0``); values are capped via a floor on
-    ``σ_min``. This is **not** an infinite-dimensional ResDMD
-    pseudospectrum certificate.
+    Near an eigenvalue the norm is large, and it is capped at a finite value on an
+    eigenvalue. A normal matrix has norm one over the distance to the nearest
+    eigenvalue. Larger values show that small errors in the matrix move the eigenvalues
+    a lot.
+
+    For an EDMD matrix, pass the dictionary Gram matrix ``gram = G00``. The norm of an
+    observable is then the :math:`L^2` norm :math:`\\|g\\|_G^2=g^{H}Gg`, which does not
+    change when a dictionary entry is rescaled. The Euclidean norm of the coefficients
+    does.
 
     Parameters
     ----------
     operator : Tensor
-        Square assembled operator ``A`` with shape ``(m, m)``.
+        Square matrix ``A`` with shape ``(m, m)``, for example ``K`` or the assembled
+        network operator.
     real_grid : Tensor
-        1-D real parts with shape ``(n_real,)``, ``n_real ≥ 1``.
+        Real parts of the grid, shape ``(n_real,)``.
     imag_grid : Tensor
-        1-D imaginary parts with shape ``(n_imag,)``, ``n_imag ≥ 1``.
+        Imaginary parts of the grid, shape ``(n_imag,)``.
+    gram : Tensor or None, optional
+        Hermitian positive-definite Gram matrix ``Ψ₀ᴴΨ₀`` of the dictionary, shape ``(m,
+        m)``. ``None`` (default) uses the Euclidean norm, which suits an ``operator``
+        that acts on physical coordinates.
 
     Returns
     -------
@@ -110,9 +121,12 @@ def resolvent_norm_grid(
     Raises
     ------
     ValueError
-        If ``operator`` is not square 2-D or grids are not nonempty 1-D.
+        If ``operator`` is not square, a grid is empty or not one-dimensional, or
+        ``gram`` has the wrong shape or is not positive definite.
     """
     matrix = _require_square_operator(operator)
+    if gram is not None:
+        matrix = _gram_orthonormal_matrix(matrix, gram)
     real = _require_1d_grid(real_grid, name="real_grid")
     imag = _require_1d_grid(imag_grid, name="imag_grid")
 
@@ -142,34 +156,29 @@ def empirical_spectral_measure(
     *,
     eigenvalues: Tensor | None = None,
 ) -> EmpiricalSpectralMeasure:
-    """Build a discrete uniform measure on finite-matrix eigenvalues.
+    """Assign equal weights to the eigenvalues of a finite matrix.
 
-    Honesty contract
-    ----------------
-    Returns equal weights ``1/k`` on the ``k`` eigenvalues of a square
-    assembled operator (or on caller-supplied eigenvalues). This is an
-    empirical point measure for the **finite** matrix — **not** a certified
-    continuous spectral measure of an infinite-dimensional Koopman operator.
+    Use it to compare or plot spectra as distributions. The measure has one point of
+    weight ``1/k`` per eigenvalue, so it does not show a continuous spectrum.
 
     Parameters
     ----------
     operator : Tensor or None, optional
-        Square assembled operator. Mutually exclusive with
+        Square matrix whose eigenvalues are computed. Give either this or
         ``eigenvalues``.
     eigenvalues : Tensor or None, optional
-        Precomputed complex (or real) eigenvalues with shape ``(k,)``.
-        Mutually exclusive with ``operator``.
+        Eigenvalues with shape ``(k,)``, real or complex.
 
     Returns
     -------
     EmpiricalSpectralMeasure
-        Eigenvalues and uniform weights summing to ``1``.
+        Eigenvalues and their weights.
 
     Raises
     ------
     ValueError
-        If neither or both of ``operator`` / ``eigenvalues`` are given, or
-        inputs have invalid shape.
+        If both or neither of ``operator`` and ``eigenvalues`` are given, or a shape is
+        invalid.
     """
     if (operator is None) == (eigenvalues is None):
         msg = "provide exactly one of operator or eigenvalues"
@@ -178,7 +187,7 @@ def empirical_spectral_measure(
     if eigenvalues is None:
         assert operator is not None
         matrix = _require_square_operator(operator)
-        eigs = torch.linalg.eigvals(matrix)
+        eigs = _linalg.eigvals(matrix)
     else:
         if eigenvalues.ndim != 1 or eigenvalues.numel() < 1:
             msg = (
@@ -186,25 +195,69 @@ def empirical_spectral_measure(
                 f"got shape {tuple(eigenvalues.shape)}"
             )
             raise ValueError(msg)
-        eigs = eigenvalues.to(torch.complex128)
+        eigs = _linalg.on_solver_device(eigenvalues).to(torch.complex128)
 
     num = int(eigs.shape[0])
     weights = torch.full((num,), 1.0 / num, dtype=torch.float64, device=eigs.device)
     return EmpiricalSpectralMeasure(eigenvalues=eigs, weights=weights)
 
 
-def _require_square_operator(operator: Tensor) -> Tensor:
-    """Internal helper: require square operator.
+def _gram_orthonormal_matrix(matrix: Tensor, gram: Tensor) -> Tensor:
+    """Rewrite ``matrix`` in coordinates that are orthonormal under ``gram``.
+
+    With ``gram = LLᴴ`` and ``S = Lᴴ``, the Gram norm of ``A`` is the 2-norm of ``S A
+    S⁻¹``.
 
     Parameters
     ----------
-    operator
-        Value for ``operator``.
+    matrix : Tensor
+        Complex matrix with shape ``(m, m)``.
+    gram : Tensor
+        Gram matrix of the dictionary with shape ``(m, m)``.
 
     Returns
     -------
-    object
-        Function result.
+    Tensor
+        ``S A S⁻¹`` with shape ``(m, m)``.
+
+    Raises
+    ------
+    ValueError
+        If ``gram`` has the wrong shape or is not positive definite.
+    """
+    if tuple(gram.shape) != tuple(matrix.shape):
+        msg = (
+            f"gram must have shape {tuple(matrix.shape)}, got shape {tuple(gram.shape)}"
+        )
+        raise ValueError(msg)
+    factor, info = torch.linalg.cholesky_ex(gram.to(torch.complex128))
+    if int(info) != 0:
+        msg = (
+            "gram must be positive definite; drop dead or collinear "
+            "dictionary entries first"
+        )
+        raise ValueError(msg)
+    root = factor.mH
+    return torch.linalg.solve_triangular(root, root @ matrix, upper=True, left=False)
+
+
+def _require_square_operator(operator: Tensor) -> Tensor:
+    """Check that ``operator`` is square and convert it to ``complex128``.
+
+    Parameters
+    ----------
+    operator : Tensor
+        Matrix to check.
+
+    Returns
+    -------
+    Tensor
+        Matrix as ``complex128``, shape ``(m, m)``.
+
+    Raises
+    ------
+    ValueError
+        If ``operator`` is not a square matrix or is empty.
     """
     if operator.ndim != 2 or operator.shape[0] != operator.shape[1]:
         msg = f"operator must be a square 2-D tensor; got shape {tuple(operator.shape)}"
@@ -212,23 +265,28 @@ def _require_square_operator(operator: Tensor) -> Tensor:
     if operator.shape[0] < 1:
         msg = "operator dimension m must be ≥ 1"
         raise ValueError(msg)
-    return operator.to(torch.complex128)
+    return _linalg.on_solver_device(operator).to(torch.complex128)
 
 
 def _require_1d_grid(grid: Tensor, *, name: str) -> Tensor:
-    """Internal helper: require 1d grid.
+    """Check that a grid axis is non-empty and one-dimensional.
 
     Parameters
     ----------
-    grid
-        Value for ``grid``.
-    name
-        Value for ``name``.
+    grid : Tensor
+        Grid values.
+    name : str
+        Argument name used in the error message.
 
     Returns
     -------
-    object
-        Function result.
+    Tensor
+        Grid values with shape ``(n,)``.
+
+    Raises
+    ------
+    ValueError
+        If ``grid`` is not one-dimensional or is empty.
     """
     if grid.ndim != 1 or grid.numel() < 1:
         msg = f"{name} must be a nonempty 1-D tensor; got shape {tuple(grid.shape)}"

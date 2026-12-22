@@ -1,4 +1,4 @@
-"""Restricted portable inference export (fixed-topology homogeneous MVP)."""
+"""Export of a trained model for one fixed graph."""
 
 from __future__ import annotations
 
@@ -8,36 +8,54 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.data import Data
 
+from koopman_graph.graph_utils import snapshot_edge_weight
 from koopman_graph.model import GraphKoopmanModel
+from koopman_graph.model.validation import uses_hypergraph_modules
+from koopman_graph.nn.predicted_topology import recursive_training_enabled
+from koopman_graph.operators.stochastic import suspend_process_noise
 
 
 class _FixedTopologyModule(nn.Module):
-    """Traceable encode → advance → decode with frozen edge_index.
+    """One prediction step on a fixed graph, in a form that can be exported.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Homogeneous discrete model.
+        Discrete model.
     edge_index : Tensor
-        Static COO topology.
+        Edges.
+    edge_weight : Tensor or None, optional
+        Edge weights.
     """
 
-    def __init__(self, model: GraphKoopmanModel, edge_index: Tensor) -> None:
-        """Store the model and frozen topology.
+    edge_weight: Tensor | None
+
+    def __init__(
+        self,
+        model: GraphKoopmanModel,
+        edge_index: Tensor,
+        edge_weight: Tensor | None = None,
+    ) -> None:
+        """Store the model and the graph.
 
         Parameters
         ----------
         model : GraphKoopmanModel
-            Model to wrap.
+            Discrete model.
         edge_index : Tensor
-            Static edges.
+            Edges.
+        edge_weight : Tensor or None, optional
+            Edge weights.
         """
         super().__init__()
         self.model = model
         self.register_buffer("edge_index", edge_index.clone())
+        self.register_buffer(
+            "edge_weight", None if edge_weight is None else edge_weight.detach().clone()
+        )
 
     def forward(self, x: Tensor) -> Tensor:
-        """Encode, advance one step, and decode.
+        """Predict the node features after one step.
 
         Parameters
         ----------
@@ -47,39 +65,58 @@ class _FixedTopologyModule(nn.Module):
         Returns
         -------
         Tensor
-            Next-step reconstructed features.
+            Predicted node features.
         """
-        encoded = self.model.encoder(x, self.edge_index, None)
-        advanced = self.model.koopman.advance(
-            encoded,
-            edge_index=self.edge_index,
-        )
-        return self.model.decoder(advanced, self.edge_index, None)
+        encoded = self.model.encoder(x, self.edge_index, self.edge_weight)
+        # Like ``predict``, export the mean step of a stochastic operator.
+        with suspend_process_noise(self.model.koopman):
+            advanced = self.model.koopman.advance(
+                encoded,
+                edge_index=self.edge_index,
+                edge_weight=self.edge_weight,
+            )
+        return self.model.decoder(advanced, self.edge_index, self.edge_weight)
 
 
 def _reject_unsupported_export(model: GraphKoopmanModel) -> None:
-    """Refuse hetero/hypergraph/control/delay/adaptive/switched exports.
+    """Raise an error for models that cannot be exported.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Candidate model.
+        Model to check.
 
     Raises
     ------
     ValueError
-        If the model is outside the fixed-topology homogeneous MVP.
+        If the model has control inputs, delays, physics observables, continuous time,
+        hyperedges, several edge types, learned or predicted edges, or an operator that
+        depends on the state or on a parameter.
     """
     if int(getattr(model, "control_dim", 0) or 0) > 0:
         raise ValueError("export_inference_module refuses control_dim > 0")
+    if getattr(model, "is_continuous", False):
+        raise ValueError("export_inference_module refuses continuous dynamics")
+    if int(getattr(model, "physics_dim", 0) or 0) > 0:
+        raise ValueError("export_inference_module refuses physics observables")
     if getattr(model, "n_delays", 1) != 1:
         raise ValueError("export_inference_module requires n_delays=1")
     if getattr(model, "uses_hetero_koopman", False) or getattr(
         model, "uses_hypergraph_koopman", False
     ):
         raise ValueError("export_inference_module refuses hetero/hypergraph models")
+    if uses_hypergraph_modules(model.encoder, model.decoder):
+        raise ValueError(
+            "export_inference_module refuses hypergraph encoders and decoders"
+        )
     if getattr(model, "learns_pairwise_topology", False):
         raise ValueError("export_inference_module refuses adaptive topology")
+    if recursive_training_enabled(model):
+        raise ValueError(
+            "export_inference_module keeps the edges of the snapshot, but this model "
+            "predicts its edges at every step (graph_dynamics with "
+            "recursive_training=True), so the export would not match predict"
+        )
     kind = type(model.koopman).__name__
     if kind in {"SwitchedKoopmanOperator", "MixtureKoopmanOperator"}:
         raise ValueError("export_inference_module refuses switched/mixture operators")
@@ -93,55 +130,63 @@ def export_inference_module(
     model: GraphKoopmanModel,
     example_graph: Data,
 ) -> Callable[[Tensor], Tensor]:
-    """Export a fixed-topology encode-advance-decode module.
+    """Turn a model into a function from node features to the next node features.
 
-    Tries ``torch.export`` then TorchScript. Returns a callable on node
-    features.
+    The graph becomes part of the function, so it takes the same number of nodes each
+    time. The model is switched to evaluation mode. ``torch.export`` is tried first,
+    then TorchScript. For a forecast of several steps, the function decodes and encodes
+    again at every step, so results differ from
+    :meth:`~koopman_graph.model.GraphKoopmanModel.predict`, which stays in latent space.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Fitted homogeneous discrete model.
+        Trained discrete model without control inputs, delays, physics observables,
+        hyperedges, several edge types, or edges that it predicts itself.
     example_graph : Data
-        Snapshot providing ``x`` and static ``edge_index``.
+        Snapshot that supplies the graph and the shape of ``x``.
 
     Returns
     -------
     callable
-        Maps node features to one-step reconstructions.
+        Function from node features ``(N, F)`` to those one step later.
 
     Raises
     ------
     ValueError
-        If the model or example graph is outside the MVP.
+        If the model cannot be exported, or the snapshot has no ``x`` or ``edge_index``.
     """
     _reject_unsupported_export(model)
     if example_graph.x is None or example_graph.edge_index is None:
         raise ValueError("example_graph requires x and edge_index")
-    module = _FixedTopologyModule(model.eval(), example_graph.edge_index)
+    module = _FixedTopologyModule(
+        model.eval(), example_graph.edge_index, snapshot_edge_weight(example_graph)
+    )
     example = example_graph.x.detach()
-    try:
-        exported = torch.export.export(module, (example,))
-        return exported.module()
-    except Exception:
-        scripted = torch.jit.trace(module, example)
-        return scripted  # type: ignore[return-value]
+    # Tracing refuses constants that carry gradients, such as matrices with a bound.
+    with torch.no_grad():
+        try:
+            exported = torch.export.export(module, (example,))
+            return exported.module()
+        except Exception:
+            scripted = torch.jit.trace(module, example)
+            return scripted  # type: ignore[return-value]
 
 
 def compress_operator_svd(matrix: Tensor, rank: int) -> Tensor:
-    """Low-rank SVD truncation of an assembled operator.
+    """Approximate a matrix by one of lower rank.
 
     Parameters
     ----------
     matrix : Tensor
-        Square ``K``.
+        Matrix ``K``, for example the operator of a model.
     rank : int
-        Retained singular values.
+        Number of singular values to keep.
 
     Returns
     -------
     Tensor
-        Rank-``k`` reconstruction.
+        The best approximation of this rank, with the same shape.
 
     Raises
     ------
@@ -160,21 +205,31 @@ def export_onnx(
     example: Tensor,
     path: str,
 ) -> str:
-    """Export a traced module to ONNX (``[export]`` extra).
+    """Write a module to an ONNX file (``export`` extra).
+
+    Compare the output of the file with the module before you rely on it: the tests of
+    this package do not run ONNX files.
 
     Parameters
     ----------
     module : nn.Module
-        Traceable module (typically from :func:`export_inference_module`).
+        Module from :func:`export_inference_module`, or another one that can be traced.
     example : Tensor
-        Example node-feature input.
+        Example input, usually node features.
     path : str
-        Destination ``.onnx`` path.
+        File to write, ending in ``.onnx``.
 
     Returns
     -------
     str
-        The written path.
+        The path.
+
+    Raises
+    ------
+    ImportError
+        If the ONNX exporter of PyTorch cannot be imported.
+    torch.onnx.OnnxExporterError
+        If the ``onnx`` package is not installed.
     """
     try:
         import torch.onnx
@@ -183,5 +238,9 @@ def export_onnx(
             "ONNX export requires torch.onnx; install with: "
             "pip install 'koopman-graph[export]'"
         ) from exc
+    if not isinstance(module, torch.jit.ScriptModule):
+        # The exporter switches modes, which modules from ``torch.export`` refuse.
+        with torch.no_grad():
+            module = torch.jit.trace(module, example)
     torch.onnx.export(module, example, path, dynamo=False)
     return path

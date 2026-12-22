@@ -1,15 +1,15 @@
-"""Array and delay-window builders for graph snapshot sequences.
+"""Build snapshot sequences from arrays and delay windows.
 
-Power-user helpers that turn array / dynamic-array / Hankel inputs into
-validated ``Data`` lists and optional metadata. Prefer constructing sequences
-via :class:`~koopman_graph.data.GraphSnapshotSequence` classmethods; import
-these symbols only when building snapshots outside that path.
+The class methods of :class:`~koopman_graph.GraphSnapshotSequence`, such as
+``from_arrays``, call these functions and are the usual entry point.
 """
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor
@@ -22,6 +22,9 @@ from koopman_graph.data.validation import (
     coerce_hyperedge_index,
     coerce_hyperedge_weight,
 )
+
+if TYPE_CHECKING:
+    from koopman_graph.data.containers import GraphSnapshotSequence
 
 
 @dataclass(frozen=True)
@@ -102,8 +105,9 @@ def build_snapshots_from_arrays(
         Per-timestep entity presence mask with shape
         ``(num_timesteps, num_nodes)``.
     dtype : torch.dtype, optional
-        Floating dtype used when converting numpy inputs to torch tensors.
-        Default is ``torch.float32``.
+        Type to which features, weights, controls, and parameters are converted,
+        tensors included. Default is ``torch.float32``. Timestamps are stored in
+        ``torch.float64``.
 
     Returns
     -------
@@ -123,7 +127,8 @@ def build_snapshots_from_arrays(
     controls = (
         None if control_inputs is None else as_tensor(control_inputs, dtype=dtype)
     )
-    times = None if timestamps is None else as_tensor(timestamps, dtype=dtype)
+    # Differences of large times, such as Unix times, need double precision.
+    times = None if timestamps is None else as_tensor(timestamps, dtype=torch.float64)
     parameters = (
         None
         if parameter_trajectory is None
@@ -240,8 +245,9 @@ def build_snapshots_from_dynamic_arrays(
         Per-timestep entity presence mask with shape
         ``(num_timesteps, num_nodes)``.
     dtype : torch.dtype, optional
-        Floating dtype used when converting numpy inputs to torch tensors.
-        Default is ``torch.float32``.
+        Type to which features, weights, controls, and parameters are converted,
+        tensors included. Default is ``torch.float32``. Timestamps are stored in
+        ``torch.float64``.
 
     Returns
     -------
@@ -317,7 +323,8 @@ def build_snapshots_from_dynamic_arrays(
     controls = (
         None if control_inputs is None else as_tensor(control_inputs, dtype=dtype)
     )
-    times = None if timestamps is None else as_tensor(timestamps, dtype=dtype)
+    # Differences of large times, such as Unix times, need double precision.
+    times = None if timestamps is None else as_tensor(timestamps, dtype=torch.float64)
     parameters = (
         None
         if parameter_trajectory is None
@@ -445,3 +452,79 @@ def build_windowed_snapshots(
         presence_masks=presence_masks,
         allow_dynamic_topology=sequence.allow_dynamic_topology,
     )
+
+
+def use_learned_graph(
+    model: object, sequence: GraphSnapshotSequence
+) -> GraphSnapshotSequence:
+    """Replace the edges of a sequence by the graph that the model has learned.
+
+    Forecasts of a model with ``learn_topology`` use its own graph and ignore the edges
+    of the data. Training and state estimation have to do the same.
+
+    Parameters
+    ----------
+    model : GraphKoopmanModel
+        Model that may learn its graph.
+    sequence : GraphSnapshotSequence
+        Snapshots with the edges of the data.
+
+    Returns
+    -------
+    GraphSnapshotSequence
+        ``sequence`` itself if the model does not learn a graph, uses hyperedges, or the
+        sequence has the model's current graph already. Otherwise a sequence with the
+        learned edges, through which gradients reach the graph.
+    """
+    from koopman_graph.data.containers import GraphSnapshotSequence
+
+    if (
+        not getattr(model, "learns_pairwise_topology", False)
+        or not isinstance(sequence, GraphSnapshotSequence)
+        or model._uses_hypergraph_encode()  # type: ignore[attr-defined]
+    ):
+        return sequence
+    # The mark tells which model made the graph, and with which weights.
+    mark = _learned_graph_mark(model)
+    if mark is not None and getattr(sequence, "_learned_graph_mark", None) == mark:
+        return sequence
+    edges, weights = model.materialize_learned_topology(  # type: ignore[attr-defined]
+        sequence[0]
+    )
+    snapshots = []
+    for snapshot in sequence:
+        snapshot = copy.copy(snapshot)
+        snapshot.edge_index, snapshot.edge_weight = edges, weights
+        snapshots.append(snapshot)
+    learned = GraphSnapshotSequence(
+        snapshots,
+        control_inputs=sequence.control_inputs,
+        timestamps=sequence.timestamps,
+        parameter_trajectory=sequence.parameter_trajectory,
+        observation_masks=sequence.observation_masks,
+        presence_masks=sequence.presence_masks,
+        entity_ids=sequence.entity_ids,
+        allow_node_churn=sequence.allow_node_churn,
+    )
+    learned._learned_graph_mark = _learned_graph_mark(model)  # type: ignore[attr-defined]
+    return learned
+
+
+def _learned_graph_mark(model: object) -> tuple[int, ...] | None:
+    """Identify the current state of the graph that a model has learned.
+
+    Parameters
+    ----------
+    model : GraphKoopmanModel
+        Model with ``learn_topology``.
+
+    Returns
+    -------
+    tuple of int or None
+        Changes when the node vectors change. ``None`` if they do not exist yet.
+    """
+    learned = model.adaptive_topology  # type: ignore[attr-defined]
+    vectors = learned.source_embedding, learned.target_embedding
+    if any(vector is None for vector in vectors):
+        return None
+    return tuple(n for vector in vectors for n in (id(vector), vector._version))

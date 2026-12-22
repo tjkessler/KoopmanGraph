@@ -1,15 +1,9 @@
-"""Native DistributedDataParallel fit orchestration.
+"""Training in several processes with PyTorch DistributedDataParallel (DDP).
 
-Composes :mod:`koopman_graph.training` epoch helpers with rank-aware sampling.
-When no process group is active (``world_size == 1``), wrapping is skipped so
-single-process callers match :func:`~koopman_graph.training.run_fit_loop`.
-
-Q7 decision: epoch helpers train through a thin :class:`DistributedDataParallel`
-subclass that forwards unknown attributes (``koopman``, ``encode``, …) to
-``.module``. Stock PyTorch DDP (including 2.13) does **not** forward arbitrary
-attrs, and the training path uses those façades rather than ``forward()``.
-Checkpoints and ``state_dict`` snapshots always use the unwrapped module so
-format-1 payloads never contain a ``module.`` prefix.
+DDP averages gradients only when the loss is computed by calling the wrapped model. The
+Koopman losses call the encoder, operator, and decoder separately, so this module
+averages gradients itself after each backward pass. Checkpoints contain the model
+without the wrapper and load as usual.
 """
 
 from __future__ import annotations
@@ -36,6 +30,7 @@ from koopman_graph.distributed._fit_epochs import (
     resolve_distributed_window_sampler,
 )
 from koopman_graph.distributed.process import (
+    _env_world_size,
     get_rank,
     get_world_size,
     init_process_group_from_env,
@@ -67,33 +62,25 @@ __all__ = [
 
 
 class _AttributeForwardDDP(DistributedDataParallel):
-    """DDP wrapper that forwards unknown attributes to ``.module``.
+    """DDP wrapper that gives access to the attributes of the model.
 
-    Stock :class:`~torch.nn.parallel.DistributedDataParallel` only resolves
-    registered parameters / buffers / submodules. KoopmanGraph training
-    accesses façade attributes such as ``.koopman`` and ``.encode`` on the
-    trainable module, so this subclass restores the historical forwarding
-    pattern used by many application-level DDP helpers.
-
-    Notes
-    -----
-    Checkpoints and ``state_dict`` snapshots should use
-    :func:`unwrap_model` so format-1 payloads never include a ``module.``
-    prefix.
+    PyTorch's :class:`~torch.nn.parallel.DistributedDataParallel` hides attributes such
+    as ``koopman`` and ``encode``, which the training loop uses. For checkpoints, take
+    the model out with :func:`~koopman_graph.distributed.unwrap_model`.
     """
 
     def __getattr__(self, name: str) -> Any:
-        """Resolve ``name`` on the wrapper, then on the wrapped module.
+        """Look up an attribute on the wrapper, then on the model.
 
         Parameters
         ----------
         name : str
-            Attribute name requested on the DDP wrapper.
+            Name of the attribute.
 
         Returns
         -------
         object
-            Attribute from the wrapper or from ``self.module``.
+            The attribute.
         """
         try:
             return super().__getattr__(name)
@@ -102,18 +89,18 @@ class _AttributeForwardDDP(DistributedDataParallel):
 
 
 def unwrap_model(model: nn.Module) -> nn.Module:
-    """Return the underlying module when ``model`` is DDP-wrapped.
+    """Return the model inside a DDP wrapper.
 
     Parameters
     ----------
     model : nn.Module
-        Possibly :class:`~torch.nn.parallel.DistributedDataParallel`-wrapped
-        module.
+        Model, with or without a :class:`~torch.nn.parallel.DistributedDataParallel`
+        wrapper.
 
     Returns
     -------
     nn.Module
-        ``model.module`` when wrapped, otherwise ``model``.
+        The model without the wrapper.
     """
     if isinstance(model, DistributedDataParallel):
         return cast(nn.Module, model.module)
@@ -121,18 +108,17 @@ def unwrap_model(model: nn.Module) -> nn.Module:
 
 
 def all_reduce_mean(value: float) -> float:
-    """Average a scalar across ranks, or return it unchanged when inactive.
+    """Average a number over all processes.
 
     Parameters
     ----------
     value : float
-        Local rank scalar (typically an epoch loss).
+        Value of this process, for example its loss.
 
     Returns
     -------
     float
-        Mean over the process group, or ``value`` when distributed is
-        inactive / ``world_size == 1``.
+        The average, or ``value`` itself in a single process.
     """
     if not dist.is_available() or not dist.is_initialized() or get_world_size() == 1:
         return float(value)
@@ -146,22 +132,20 @@ def resolve_find_unused_parameters(
     model: TrainableKoopmanModel,
     find_unused_parameters: bool | None,
 ) -> bool:
-    """Resolve DDP ``find_unused_parameters`` with hetero-aware defaults.
+    """Choose the DDP option ``find_unused_parameters``.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model whose ``koopman_kind`` selects the default when the argument is
-        ``None``.
+        Model to train.
     find_unused_parameters : bool or None
-        Explicit override, or ``None`` for the kind-dependent default.
+        Your choice, or ``None`` for the default.
 
     Returns
     -------
     bool
-        ``True`` when ``koopman_kind == "hetero_graph"`` and the argument is
-        ``None``; otherwise ``False`` when ``None``; explicit booleans pass
-        through.
+        Your choice if given. Otherwise ``True`` for heterogeneous graph operators,
+        whose relations may be missing from a batch, and ``False`` for all others.
     """
     if find_unused_parameters is not None:
         return bool(find_unused_parameters)
@@ -174,40 +158,44 @@ def prepare_ddp_model(
     device: torch.device,
     find_unused_parameters: bool | None = None,
 ) -> nn.Module:
-    """Move ``model`` to ``device`` and wrap with DDP when a group is active.
+    """Move a model to a device and wrap it for training in several processes.
+
+    In a loop of your own, call
+    :func:`~koopman_graph.distributed.average_gradients` after ``backward`` if
+    you compute the loss with ``encode`` or ``compute_training_loss``. DDP averages
+    gradients only for losses computed by calling the wrapper.
+    :func:`~koopman_graph.distributed.run_ddp_fit_loop` does this for you.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Trainable Koopman façade (also an ``nn.Module``).
+        Model to train.
     device : torch.device
-        Target device for parameters.
+        Device of this process.
     find_unused_parameters : bool or None, optional
-        Forwarded to :class:`~torch.nn.parallel.DistributedDataParallel`.
-        ``None`` (default) resolves to ``True`` for
-        ``koopman_kind="hetero_graph"`` and ``False`` otherwise.
+        Passed to :class:`~torch.nn.parallel.DistributedDataParallel`. ``None``
+        (default) means ``True`` for ``koopman="hetero_graph"`` and ``False`` otherwise.
 
     Returns
     -------
     nn.Module
-        Unwrapped module when ``world_size == 1`` and no process group is
-        initialized; otherwise a DDP wrapper around the same module.
+        The wrapped model, or the model itself when no process group is running.
 
     Raises
     ------
     RuntimeError
-        If ``world_size > 1`` but the process group is not initialized.
+        If there are several processes but no process group.
     """
     resolved_unused = resolve_find_unused_parameters(model, find_unused_parameters)
     module = cast(nn.Module, model)
     module.to(device)
-    if get_world_size() == 1 and not (dist.is_available() and dist.is_initialized()):
-        return module
     if not (dist.is_available() and dist.is_initialized()):
+        world_size = _env_world_size() or 1
+        if world_size == 1:
+            return module
         msg = (
             "prepare_ddp_model requires an initialized process group when "
-            f"world_size={get_world_size()}; call init_process_group_from_env() "
-            "or launch with torchrun"
+            f"WORLD_SIZE={world_size}; call init_process_group_from_env() first"
         )
         raise RuntimeError(msg)
     local_rank = int(os.environ.get("LOCAL_RANK", get_rank()))
@@ -225,14 +213,14 @@ def prepare_ddp_model(
 
 
 def _broadcast_module_state(module: nn.Module, *, src: int = 0) -> None:
-    """Broadcast parameters and buffers from ``src`` to all ranks.
+    """Copy parameters and buffers from one process to all others.
 
     Parameters
     ----------
     module : nn.Module
-        Unwrapped module whose tensors are broadcast in-place.
+        Model without wrapper, changed in place.
     src : int, optional
-        Source rank. Default is ``0``.
+        Process to copy from. Default is ``0``.
     """
     if not dist.is_available() or not dist.is_initialized() or get_world_size() == 1:
         return
@@ -246,19 +234,19 @@ def _resolve_ddp_device(
     model: TrainableKoopmanModel,
     device: str | torch.device | None,
 ) -> torch.device:
-    """Resolve training device, honoring ``LOCAL_RANK`` on CUDA launches.
+    """Choose the training device of this process.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model used as fallback when ``device`` is ``None``.
+        Model whose device is used when ``device`` is ``None``.
     device : str, torch.device, or None
-        Explicit device override.
+        Requested device.
 
     Returns
     -------
     torch.device
-        Resolved training device.
+        The device, one GPU per process on CUDA machines.
     """
     if device is not None:
         return torch.device(device)
@@ -301,89 +289,99 @@ def run_ddp_fit_loop(
     find_unused_parameters: bool | None = None,
     **optimizer_kwargs: Any,
 ) -> FitHistory:
-    """Run a rank-aware multi-epoch fit using native PyTorch DDP.
+    """Train a model in several processes with PyTorch DDP.
 
-    Mirrors :func:`~koopman_graph.training.run_fit_loop` for scientific kwargs.
-    Shards training trajectories or windows across ranks; validation runs on
-    the full ``val_sequences`` on every rank (small held-out sets stay
-    comparable). Metrics are all-reduced before early stopping. Checkpoints
-    are written only on the main process from the unwrapped module.
+    Start the script with ``torchrun --nproc_per_node=<GPUs> script.py``. Every process
+    receives the same data and works on its own share, and gradients are averaged after
+    every step. On whole trajectories the result matches training in one process. With
+    windows, ``batch_size`` counts per process: two processes with ``batch_size=4`` take
+    the same steps as one with ``batch_size=8``. The options have the same meaning as in
+    :func:`~koopman_graph.training.run_fit_loop`.
+
+    Each process scores all of ``val_sequences``. Losses are averaged over the
+    processes, and only the main process writes checkpoints.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Trainable Koopman façade.
+        Model to train, changed in place in every process.
     train_sequences : sequence of SnapshotSequence
-        Already-validated training trajectories (all ranks receive the full
-        list; sharding happens inside this helper).
+        Training trajectories. Pass the full list in every process. Without windows, at
+        least one trajectory per process is needed.
     epochs : int, optional
-        Number of training epochs. Default is ``100``.
+        Number of epochs. Default is ``100``.
     lr : float, optional
         Learning rate. Default is ``1e-3``.
     optimizer : callable, optional
         Optimizer class. Default is :class:`torch.optim.Adam`.
     device : str, torch.device, or None, optional
-        Training device. Honors ``LOCAL_RANK`` when CUDA is available.
+        Device of this process. ``None`` (default) uses the GPU given by ``LOCAL_RANK``
+        if there is one, and the current device of the model otherwise.
     loss_weights : LossWeights or None, optional
-        Static loss weights.
+        Weights of the loss terms. ``None`` uses
+        :func:`~koopman_graph.training.default_loss_weights`.
     loss_weight_schedule : callable or None, optional
-        Per-epoch weight schedule.
+        Function from the epoch to loss weights. Replaces ``loss_weights``.
     extra_losses : ExtraLosses or None, optional
-        Fit-time Lie / PDE callables.
+        Known equations for the ``lie`` and ``pde`` loss terms.
     rollout_horizon : int or None, optional
-        Autoregressive rollout steps.
-    rollout_start_indices : sequence of int, ``"all"``, or None, optional
-        Rollout origins.
+        Steps per forecast in the rollout term.
+    rollout_start_indices : sequence of int, "all", or None, optional
+        Snapshots at which these forecasts start.
     rollout_starts_per_epoch : int or None, optional
-        Random rollout-origin sample size.
+        Draw this many random starting points in each epoch.
     rollout_start_seed : int or None, optional
-        Base seed for rollout-origin sampling.
+        Seed of these draws.
     lr_scheduler : LRScheduler or callable, optional
-        Scheduler or factory.
+        Function that builds a scheduler from the optimizer, for example
+        ``lambda opt: StepLR(opt, 30)``. An existing scheduler is refused, because
+        training creates its own optimizer.
     window_length : int or None, optional
-        Build a :class:`DistributedWindowSampler` when set.
+        Train on windows of this many snapshots. ``None`` (default) trains on whole
+        trajectories.
     batch_size : int, optional
-        Windows per optimizer step. Default is ``8``.
+        Windows per optimizer step in each process. Default is ``8``.
     windows_per_epoch : int or None, optional
-        Global window cap before sharding.
+        Largest number of windows per epoch, over all processes together.
     window_seed : int or None, optional
-        Base seed for window shuffling.
+        Seed for shuffling the windows. Required with windows and several processes.
     sampler : DistributedWindowSampler or None, optional
-        Pre-built rank-aware sampler. Non-distributed samplers are rejected.
+        A ready-made sampler, used instead of ``window_length``. Other samplers are
+        refused.
     max_grad_norm : float or None, optional
-        Gradient clipping threshold.
+        Clip the gradient norm to this value.
     use_amp : bool, optional
-        CUDA AMP flag. Default is ``False``.
+        Mixed precision on CUDA. Default is ``False``.
     amp_dtype : torch.dtype or None, optional
-        Autocast dtype.
+        Type used for mixed precision.
     early_stopping_patience : int or None, optional
-        Early-stopping patience.
+        Stop after this many epochs without improvement.
     early_stopping_min_delta : float, optional
-        Minimum improvement delta.
+        Smallest decrease that counts as an improvement. Default is ``0.0``.
     early_stopping_monitor : {"train", "val"}, optional
-        Resolved monitor (not ``"auto"``).
+        Loss to watch. Default is ``"train"``.
     val_sequences : sequence of SnapshotSequence or None, optional
-        Held-out homogeneous or multiplex trajectories (evaluated in full on
-        every rank).
+        Held-out trajectories.
     restore_best_weights : bool, optional
-        Restore best unwrapped weights at the end.
+        Return to the weights of the best epoch. Default is ``False``.
     checkpoint_path : str, Path, or None, optional
-        Rank-0 checkpoint destination.
+        File to which the main process writes the model with the best weights when
+        training ends.
     find_unused_parameters : bool or None, optional
-        DDP ``find_unused_parameters``. ``None`` (default) resolves to
-        ``True`` for ``koopman_kind="hetero_graph"`` and ``False`` otherwise.
+        Passed to DDP. ``None`` (default) means ``True`` for ``koopman="hetero_graph"``
+        and ``False`` otherwise.
     **optimizer_kwargs
-        Extra optimizer constructor kwargs.
+        More arguments for the optimizer.
 
     Returns
     -------
     FitHistory
-        Per-epoch losses (all-reduced totals) and early-stop metadata.
+        Loss per epoch, averaged over the processes, and early-stopping information.
 
     Raises
     ------
     ValueError
-        If monitor/sampler configuration is invalid.
+        If options exclude each other, or there are fewer trajectories than processes.
     """
     if early_stopping_monitor == "val" and val_sequences is None:
         msg = 'early_stopping_monitor="val" requires val_sequences'
@@ -431,7 +429,9 @@ def run_ddp_fit_loop(
         device=train_device,
         find_unused_parameters=find_unused_parameters,
     )
-    trainable = cast(TrainableKoopmanModel, train_module)
+    # Building the wrapper copies the weights of process 0 to all others. Training
+    # then uses the model itself and averages gradients explicitly.
+    trainable = cast(TrainableKoopmanModel, unwrapped)
 
     optim = optimizer(train_module.parameters(), lr=lr, **optimizer_kwargs)
     scheduler = resolve_lr_scheduler(lr_scheduler, optim)
@@ -450,6 +450,7 @@ def run_ddp_fit_loop(
         trainable,
         train_module,
         train_shard=train_shard,
+        train_sequences=train_sequences,
         window_sampler=window_sampler,
         optim=optim,
         scheduler=scheduler,

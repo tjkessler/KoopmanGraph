@@ -1,7 +1,6 @@
-"""Linear state-space / linear-attention teaching spatiotemporal baseline.
+"""Linear state-space model in time with graph convolution in space.
 
-A diagonal SSM mix along time plus GCN spatial mixing. Documented teaching
-deviations versus dedicated SSM traffic models.
+A diagonal state-space layer along time, followed by a GCN layer.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
 
 
 class SpatiotemporalSSMBaseline(GNNForecasterBaseline):
-    """Teaching diagonal SSM + GCN forecaster.
+    """Forecaster with a diagonal state-space layer and one graph convolution.
 
     Parameters
     ----------
@@ -36,7 +35,7 @@ class SpatiotemporalSSMBaseline(GNNForecasterBaseline):
         history_len: int = 4,
         time_step: float = 1.0,
     ) -> None:
-        """Initialize the teaching SSM baseline.
+        """Create the network.
 
         Parameters
         ----------
@@ -60,20 +59,20 @@ class SpatiotemporalSSMBaseline(GNNForecasterBaseline):
         self.readout = nn.Linear(hidden_channels, out_channels)
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from published models.
 
         Returns
         -------
         ForecasterProtocol
-            Named teaching protocol.
+            Lookback, horizon, split, metric, and the differences.
         """
         return self._teaching_protocol(
             name="st_ssm",
             deviations=(
                 "architecture: diagonal SSM recurrence + one GCN; not S4/Mamba "
                 "or linear-attention traffic papers",
-                "training: next-frame windowed fit, not paper multi-horizon "
-                "leaderboard schedules",
+                "training: next-frame map (optionally unrolled), not paper "
+                "multi-horizon leaderboard schedules",
             ),
         )
 
@@ -107,11 +106,7 @@ class SpatiotemporalSSMBaseline(GNNForecasterBaseline):
         state = torch.zeros_like(lifted[:, 0])
         for step in range(lifted.shape[1]):
             state = decay.squeeze(1) * state + lifted[:, step]
-        mixed = []
-        for index in range(state.shape[0]):
-            mixed.append(self.spatial(state[index], edge_index, edge_weight))
-        stacked = torch.stack(mixed, dim=0)
-        out = self.readout(stacked)
+        out = self.readout(self.spatial(state, edge_index, edge_weight))
         if not batched:
             return out.squeeze(0)
         return out

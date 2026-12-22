@@ -1,11 +1,8 @@
-"""Encode-path helpers for GraphKoopmanModel (physics / delay / origin).
-
-Shallow peer of :mod:`koopman_graph.model.estimator`. Prefer calling these through
-the model façade; peer imports are for power-user / package-internal use.
-"""
+"""Encoding of snapshots, with physics observables and delay windows."""
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Sequence
 
 from torch import Tensor
@@ -44,41 +41,40 @@ def encode_features(
     physics_position: PhysicsPosition,
     prefer_explicit_topology: bool = False,
 ) -> Tensor:
-    """Lift node features into the hybrid Koopman latent space.
+    """Map node features to latent coordinates, with physics observables if set.
 
     Parameters
     ----------
-    encoder
-        Topology-aware encoder callable ``(x, edge_index, edge_weight) -> z``.
+    encoder : callable
+        Encoder ``(x, edge_index, edge_weight) -> z``.
     x_or_data : Tensor, Data, or HeteroData
-        Node features, delay window, a homogeneous ``Data`` snapshot, or a
-        multiplex ``HeteroData`` snapshot (RelGraph peers).
+        Snapshot, node features, or a delay window.
     edge_index : Tensor or None, optional
-        Edge index required when ``x_or_data`` is a tensor. For RelGraph
-        tensor input, pass relation banks (sequence / mapping) instead.
+        Edges. Required for tensor input. A relational encoder takes one edge set per
+        relation.
     edge_weight : Tensor or None, optional
-        Optional scalar edge weights for tensor input.
+        Edge weights for tensor input.
     physics_lifting_fn : callable or None, optional
-        Optional physics feature map for hybrid observables.
+        Function that computes known observables from a snapshot.
     physics_dim : int, optional
-        Expected physics feature width when lifting is enabled.
+        Number of these observables per node.
     physics_position : {"prepend"}
-        Where physics features sit relative to GNN embeddings.
+        Place of the physics observables in the latent vector.
     prefer_explicit_topology : bool, optional
-        When ``True`` and ``edge_index`` is provided, use the explicit
-        pairwise topology even for ``Data`` input (learned-adjacency replace
-        path). Default ``False`` preserves ``Data.edge_index`` precedence.
+        Use ``edge_index`` even for ``Data`` input, as needed for a learned graph.
+        Default is ``False``, which reads the edges of the snapshot.
 
     Returns
     -------
     Tensor
-        Latent node features with shape ``(num_nodes, latent_dim)``.
+        Latent coordinates with shape ``(num_nodes, latent_dim)``.
 
     Raises
     ------
     ValueError
-        If delay-window tensor input lacks ``edge_index``, or physics lifting
-        is requested with a raw delay-window tensor or ``HeteroData``.
+        If node features or a delay window come without ``edge_index``, or physics
+        observables are requested for a raw delay window or for ``HeteroData``, or do
+        not have shape ``(num_nodes, physics_dim)``.
     """
     if isinstance(x_or_data, HeteroData):
         if physics_lifting_fn is not None:
@@ -165,28 +161,27 @@ def encode_rollout_origin(
     edge_weight: Tensor | None = None,
     history: Sequence[Data] | None = None,
 ) -> tuple[Tensor, Tensor, Tensor | None]:
-    """Encode the initial state for an autoregressive rollout.
+    """Encode the state from which a forecast starts.
 
     Parameters
     ----------
-    encode
-        Encode callable matching :meth:`GraphKoopmanModel.encode`.
+    encode : callable
+        Same signature as :meth:`~koopman_graph.model.GraphKoopmanModel.encode`.
     n_delays : int
-        Delay-embedding window length.
+        Number of snapshots the encoder sees.
     x_or_data : Tensor or Data
-        Initial node features or graph snapshot.
+        Snapshot or node features at the start.
     edge_index : Tensor or None, optional
-        Edge index when ``x_or_data`` is a tensor (or override).
+        Edges for tensor input.
     edge_weight : Tensor or None, optional
-        Optional edge weights.
+        Edge weights for tensor input.
     history : sequence of Data or None, optional
-        Past snapshots (oldest → newest) for delay embedding.
+        Earlier snapshots, oldest first. Missing ones are replaced by zeros.
 
     Returns
     -------
-    tuple of Tensor, Tensor, Tensor or None
-        Encoded latent ``z``, resolved ``edge_index``, and optional
-        ``edge_weight`` at the rollout origin.
+    tuple
+        Latent coordinates, ``edge_index``, and ``edge_weight`` or ``None``.
     """
     if n_delays > 1 and isinstance(x_or_data, Data):
         past = list(history) if history is not None else []
@@ -217,34 +212,37 @@ def encode_at_index(
     physics_dim: int = 0,
     physics_position: PhysicsPosition,
 ) -> Tensor:
-    """Encode the delay window of ``sequence`` ending at ``index``.
+    """Encode one snapshot of a sequence, together with the history it needs.
 
     Parameters
     ----------
-    encoder
-        Topology-aware encoder callable.
-    encode
-        Single-snapshot / stacked encode callable (used when ``n_delays == 1``).
+    encoder : callable
+        Encoder of the model, used for delay windows.
+    encode : callable
+        Full encoding of one snapshot, used when ``n_delays == 1``.
     sequence : GraphSnapshotSequence
         Source trajectory.
     index : int
-        Inclusive end index of the delay window.
+        Position of the snapshot, the last of the window.
     n_delays : int
-        Delay-embedding window length.
+        Number of snapshots the encoder sees.
     pad : bool, optional
-        Zero-pad missing history before the sequence start. Default is
-        ``True``.
+        Use zeros for history before the start of the sequence. Default is ``True``.
     zero_unobserved : bool, optional
-        Zero unobserved node features inside the window when masks are
-        present. Default is ``True``.
+        Set features that the observation masks mark as missing to zero. Default is
+        ``True``.
     physics_lifting_fn, physics_dim, physics_position
-        Hybrid observable configuration (newest snapshot only when
-        ``n_delays > 1``).
+        Settings of the physics observables. They are computed from the newest snapshot.
 
     Returns
     -------
     Tensor
-        Latent node features with shape ``(num_nodes, latent_dim)``.
+        Latent coordinates with shape ``(num_nodes, latent_dim)``.
+
+    Raises
+    ------
+    ValueError
+        If ``pad`` is ``False`` and there is not enough history.
     """
     if n_delays == 1:
         snapshot = sequence[index]
@@ -254,17 +252,9 @@ def encode_at_index(
                 x,
                 sequence.observation_mask_at(index),
             )
-            fields: dict[str, object] = {
-                "x": x,
-                "edge_index": snapshot.edge_index,
-            }
-            edge_weight = getattr(snapshot, "edge_weight", None)
-            if edge_weight is not None:
-                fields["edge_weight"] = edge_weight
-            face_index = getattr(snapshot, "face_index", None)
-            if face_index is not None:
-                fields["face_index"] = face_index
-            snapshot = Data(**fields)
+            # Keep the other fields: hyperedges, faces, and positions may be needed.
+            snapshot = copy.copy(snapshot)
+            snapshot.x = x
         return encode(snapshot, None, None)
 
     x_window, edge_index, edge_weight, _history_mask = stack_delay_features(
@@ -279,6 +269,11 @@ def encode_at_index(
         return z_gnn
 
     snapshot = sequence[index]
+    if zero_unobserved and sequence.has_observation_masks:
+        snapshot = copy.copy(snapshot)
+        snapshot.x = apply_observation_mask_to_features(
+            snapshot.x, sequence.observation_mask_at(index)
+        )
     physics_features = physics_lifting_fn(snapshot)
     validate_physics_output(
         physics_features,

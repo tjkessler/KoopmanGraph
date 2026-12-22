@@ -1,9 +1,7 @@
-"""Time-of-day control and phase-index recipes.
+"""Time of day as a control input or as a phase index.
 
-These helpers turn caller timestamps into additive / bilinear control
-features or integer phase bins. They are not a calendar serializer and
-do not change discrete uniform-:math:`\\Delta t` validation. This module
-must not import :mod:`koopman_graph.nn` or :mod:`koopman_graph.model`.
+Use them when the dynamics follow a daily or weekly rhythm. The timestamps are yours and
+may be in any unit, as long as ``period`` uses the same one.
 """
 
 from __future__ import annotations
@@ -93,7 +91,7 @@ def diurnal_control_features(
     period: float,
     harmonics: int = DEFAULT_HARMONICS,
 ) -> Tensor:
-    """Return Fourier time-of-day features for additive / bilinear control.
+    """Return sine and cosine features of the time of day.
 
     For harmonic :math:`k=1,\\ldots,H` the columns are
     :math:`\\sin(2\\pi k t / T)` and :math:`\\cos(2\\pi k t / T)` in the
@@ -144,7 +142,7 @@ def diurnal_phase_index(
     period: float,
     num_phases: int,
 ) -> Tensor:
-    """Return integer phase bins for switched-by-clock maps.
+    """Return which part of the day each timestamp falls into.
 
     Each time is reduced modulo ``period`` and assigned
     :math:`\\lfloor n \\, \\mathrm{frac}(t / T) \\rfloor` in

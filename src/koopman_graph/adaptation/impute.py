@@ -1,4 +1,4 @@
-"""Heuristic graph diffusion imputation for masked node features."""
+"""Fill in missing node features from graph neighbors."""
 
 from __future__ import annotations
 
@@ -13,43 +13,56 @@ def graph_diffuse_impute(
     *,
     iterations: int = 8,
 ) -> Tensor:
-    """Fill unobserved node features by iterative neighbor averaging.
+    """Fill missing node features with averages over graph neighbors.
 
-    This is a **heuristic** warm-start for masked sensors, not a calibrated
-    observation model. Observed rows are left unchanged.
+    A simple starting value for nodes that did not report. It has no error estimate. For
+    one that also uses the dynamics, see
+    :meth:`~koopman_graph.adaptation.KoopmanObserver.impute`. Observed rows are not
+    changed, and values stored in unobserved rows are never read, so they may be
+    ``NaN``.
 
     Parameters
     ----------
     x : Tensor
-        Node features ``(num_nodes, feature_dim)``.
+        Node features with shape ``(num_nodes, feature_dim)``.
     mask : Tensor
-        Boolean observation mask ``(num_nodes,)`` (``True`` = observed).
+        ``True`` for observed nodes, shape ``(num_nodes,)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edges with shape ``(2, E)``.
     iterations : int, optional
-        Diffusion sweeps. Default is ``8``.
+        Number of averaging sweeps. Values travel one hop per sweep. Default is ``8``.
 
     Returns
     -------
     Tensor
-        Imputed features with the same shape as ``x``.
+        Features with the shape of ``x``. Rows more than ``iterations`` hops from any
+        observed node are zero.
+
+    Raises
+    ------
+    ValueError
+        If ``iterations`` is below 1.
     """
     if iterations < 1:
         msg = f"iterations must be positive, got {iterations}"
         raise ValueError(msg)
-    out = x.clone()
-    observed = mask.bool()
+    observed = mask.to(device=x.device, dtype=torch.bool)
     if bool(observed.all()):
-        return out
+        return x.clone()
     num_nodes = x.size(0)
     src, dst = edge_index[0], edge_index[1]
+    out = torch.where(observed.unsqueeze(1), x, torch.zeros_like(x))
+    filled = observed.clone()
     for _ in range(iterations):
-        deg = torch.zeros(num_nodes, dtype=out.dtype, device=out.device)
-        acc = torch.zeros_like(out)
-        deg.index_add_(
-            0, dst, torch.ones(dst.numel(), dtype=out.dtype, device=out.device)
-        )
-        acc.index_add_(0, dst, out[src])
-        neighbor_mean = acc / deg.clamp_min(1.0).unsqueeze(1)
-        out = torch.where(observed.unsqueeze(1), out, neighbor_mean)
+        # Average only over neighbors that already have a value.
+        weight = filled.to(dtype=out.dtype)
+        count = torch.zeros(num_nodes, dtype=out.dtype, device=out.device)
+        count.index_add_(0, dst, weight[src])
+        total = torch.zeros_like(out)
+        total.index_add_(0, dst, out[src] * weight[src].unsqueeze(1))
+        reached = count > 0
+        average = total / count.clamp_min(1.0).unsqueeze(1)
+        update = reached & ~observed
+        out = torch.where(update.unsqueeze(1), average, out)
+        filled = filled | reached
     return out

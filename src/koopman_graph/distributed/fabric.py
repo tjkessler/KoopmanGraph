@@ -1,11 +1,7 @@
-"""Lightning Fabric adapter for KoopmanGraph fit orchestration.
+"""Training with Lightning Fabric.
 
-Lazy-imports ``lightning.fabric.Fabric``. Shares the private epoch driver in
-:mod:`koopman_graph.distributed._fit_epochs` with the native DDP path so
-scientific loss / early-stop logic is not forked.
-
-Autocast ownership: pass **either** a non-FP32 Fabric ``precision`` **or**
-``use_amp=True`` — never both (raises ``ValueError``).
+Fabric starts the processes and chooses the device and precision. The loss, sampling,
+and early stopping are those of :func:`~koopman_graph.distributed.run_ddp_fit_loop`.
 """
 
 from __future__ import annotations
@@ -52,12 +48,12 @@ _FP32_PRECISIONS: frozenset[object] = frozenset({32, "32", "32-true"})
 
 
 def _import_fabric_class() -> type[Any]:
-    """Lazy-import Lightning Fabric with an actionable install hint.
+    """Import the Fabric class or explain how to install it.
 
     Returns
     -------
     type
-        ``lightning.fabric.Fabric`` class.
+        ``lightning.fabric.Fabric``.
 
     Raises
     ------
@@ -78,36 +74,35 @@ def _import_fabric_class() -> type[Any]:
 
 
 def _is_fp32_precision(precision: Any) -> bool:
-    """Return whether ``precision`` leaves autocast ownership to the caller.
+    """Return whether a precision setting means plain 32-bit training.
 
     Parameters
     ----------
     precision : object
-        Fabric precision argument or resolved precision object.
+        Precision argument or object of Fabric.
 
     Returns
     -------
     bool
-        ``True`` when ``precision`` is an FP32 sentinel in
-        :data:`_FP32_PRECISIONS`.
+        ``True`` for ``32``, ``"32"``, and ``"32-true"``.
     """
     return precision in _FP32_PRECISIONS
 
 
 def _fabric_all_reduce_mean(fabric: Any, value: float) -> float:
-    """Mean-reduce a scalar across Fabric ranks (no-op at world size 1).
+    """Average a number over all Fabric processes.
 
     Parameters
     ----------
     fabric : lightning.fabric.Fabric
-        Active Fabric instance.
+        Fabric object in use.
     value : float
-        Local rank scalar.
+        Value of this process.
 
     Returns
     -------
     float
-        Mean over ranks, or ``value`` when ``world_size <= 1``.
+        The average, or ``value`` itself in a single process.
     """
     if int(getattr(fabric, "world_size", 1)) <= 1:
         return float(value)
@@ -117,14 +112,14 @@ def _fabric_all_reduce_mean(fabric: Any, value: float) -> float:
 
 
 def _fabric_broadcast_module_state(fabric: Any, module: nn.Module) -> None:
-    """Broadcast parameters and buffers from global rank 0 via Fabric.
+    """Copy parameters and buffers from process 0 to all others.
 
     Parameters
     ----------
     fabric : lightning.fabric.Fabric
-        Active Fabric instance.
+        Fabric object in use.
     module : nn.Module
-        Module whose tensors are broadcast in-place.
+        Model, changed in place.
     """
     if int(getattr(fabric, "world_size", 1)) <= 1:
         return
@@ -170,98 +165,106 @@ def fit_with_fabric(
     checkpoint_path: str | Path | None = None,
     **optimizer_kwargs: Any,
 ) -> FitHistory:
-    """Fit a Koopman model under Lightning Fabric device / precision setup.
+    """Train a model with Lightning Fabric.
 
-    Reuses the same scientific epoch driver as
-    :func:`~koopman_graph.distributed.run_ddp_fit_loop`. Fabric owns device
-    placement and (when ``precision`` is not FP32) autocast. Do not combine
-    non-FP32 ``precision`` with ``use_amp=True``. Homogeneous and multiplex
-    (``koopman='hetero_graph'``) sequences share the same device-mover,
-    sharding, and orbit-bind contracts as the DDP entry point.
+    Use it when your project already uses Lightning; otherwise
+    :func:`~koopman_graph.distributed.run_ddp_fit_loop` needs no extra package. The
+    training loop is the same, and two processes give the result of one.
+    Needs ``pip install "koopman-graph[lightning]"``.
+
+    Mixed precision can come from Fabric (``precision``) or from this package
+    (``use_amp=True``), but not from both.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Trainable Koopman façade (composed, never subclassed for Fabric).
+        Model to train, changed in place.
     train_sequences : sequence of SnapshotSequence
-        Homogeneous or multiplex training trajectories (sharded inside this
-        helper).
+        Training trajectories. Pass the full list; it is divided over the processes
+        here.
     fabric : lightning.fabric.Fabric or None, optional
-        Pre-built Fabric. When ``None``, constructs one from ``accelerator``,
-        ``devices``, ``precision``, and ``strategy``.
+        A ready-made Fabric object, on which you have called ``launch()``. ``None``
+        (default) creates and launches one from the next four arguments. With several
+        devices, Fabric then starts your script once per device.
     accelerator : str, optional
-        Fabric accelerator when ``fabric`` is ``None``. Default is ``"auto"``.
+        Kind of device. Default is ``"auto"``.
     devices : int or str, optional
-        Fabric devices when ``fabric`` is ``None``. Default is ``"auto"``.
+        Number of devices. Default is ``"auto"``.
     precision : str or int, optional
-        Fabric precision when ``fabric`` is ``None``. Default is ``32``.
+        Precision used by Fabric. Default is ``32``.
     strategy : str, optional
-        Fabric strategy when ``fabric`` is ``None``. Default is ``"auto"``.
+        How Fabric runs several processes. Default is ``"auto"``.
     epochs : int, optional
-        Number of training epochs. Default is ``100``.
+        Number of epochs. Default is ``100``.
     lr : float, optional
         Learning rate. Default is ``1e-3``.
     optimizer : callable, optional
         Optimizer class. Default is :class:`torch.optim.Adam`.
     loss_weights : LossWeights or None, optional
-        Static loss weights.
+        Weights of the loss terms. ``None`` uses
+        :func:`~koopman_graph.training.default_loss_weights`.
     loss_weight_schedule : callable or None, optional
-        Per-epoch weight schedule.
+        Function from the epoch to loss weights. Replaces ``loss_weights``.
     extra_losses : ExtraLosses or None, optional
-        Fit-time Lie / PDE callables.
+        Known equations for the ``lie`` and ``pde`` loss terms.
     rollout_horizon : int or None, optional
-        Autoregressive rollout steps.
-    rollout_start_indices : sequence of int, ``"all"``, or None, optional
-        Rollout origins.
+        Steps per forecast in the rollout term.
+    rollout_start_indices : sequence of int, "all", or None, optional
+        Snapshots at which these forecasts start.
     rollout_starts_per_epoch : int or None, optional
-        Random rollout-origin sample size.
+        Draw this many random starting points in each epoch.
     rollout_start_seed : int or None, optional
-        Base seed for rollout-origin sampling.
+        Seed of these draws.
     lr_scheduler : LRScheduler or callable, optional
-        Scheduler or factory.
+        Function that builds a scheduler from the optimizer, for example
+        ``lambda opt: StepLR(opt, 30)``. An existing scheduler is refused, because
+        training creates its own optimizer.
     window_length : int or None, optional
-        Build a :class:`DistributedWindowSampler` when set.
+        Train on windows of this many snapshots. ``None`` (default) trains on whole
+        trajectories.
     batch_size : int, optional
-        Windows per optimizer step. Default is ``8``.
+        Windows per optimizer step in each process. Default is ``8``.
     windows_per_epoch : int or None, optional
-        Global window cap before sharding.
+        Largest number of windows per epoch, over all processes together.
     window_seed : int or None, optional
-        Base seed for window shuffling.
+        Seed for shuffling the windows. Required with windows and several processes.
     sampler : DistributedWindowSampler or None, optional
-        Pre-built rank-aware sampler. Non-distributed samplers are rejected.
+        A ready-made sampler, used instead of ``window_length``. Other samplers are
+        refused.
     max_grad_norm : float or None, optional
-        Gradient clipping threshold.
+        Clip the gradient norm to this value.
     use_amp : bool, optional
-        Library AMP path. Allowed only when Fabric ``precision`` is FP32
-        (``32`` / ``"32"`` / ``"32-true"``). Default is ``False``.
+        Mixed precision on CUDA from this package. Allowed only with a 32-bit
+        ``precision``. Default is ``False``.
     amp_dtype : torch.dtype or None, optional
-        Autocast dtype when library AMP is enabled.
+        Type used for mixed precision with ``use_amp``.
     early_stopping_patience : int or None, optional
-        Early-stopping patience.
+        Stop after this many epochs without improvement.
     early_stopping_min_delta : float, optional
-        Minimum improvement delta.
+        Smallest decrease that counts as an improvement. Default is ``0.0``.
     early_stopping_monitor : {"train", "val"}, optional
-        Resolved monitor (not ``"auto"``).
+        Loss to watch. Default is ``"train"``.
     val_sequences : sequence of SnapshotSequence or None, optional
-        Held-out homogeneous or multiplex trajectories.
+        Held-out trajectories.
     restore_best_weights : bool, optional
-        Restore best unwrapped weights at the end.
+        Return to the weights of the best epoch. Default is ``False``.
     checkpoint_path : str, Path, or None, optional
-        Rank-0 checkpoint destination.
-    optimizer_kwargs
-        Extra optimizer constructor kwargs.
+        File to which the main process writes the model with the best weights when
+        training ends.
+    **optimizer_kwargs
+        More arguments for the optimizer.
 
     Returns
     -------
     FitHistory
-        Per-epoch losses and early-stop metadata.
+        Loss per epoch and early-stopping information.
 
     Raises
     ------
     ImportError
         If Lightning is not installed.
     ValueError
-        If sampler / monitor / autocast configuration is invalid.
+        If options exclude each other, or there are fewer trajectories than processes.
     """
     if early_stopping_monitor == "val" and val_sequences is None:
         msg = 'early_stopping_monitor="val" requires val_sequences'
@@ -275,6 +278,7 @@ def fit_with_fabric(
             precision=precision,
             strategy=strategy,
         )
+        fabric.launch()
     resolved_precision: Any = precision
     if hasattr(fabric, "_precision"):
         resolved_precision = fabric._precision  # noqa: SLF001
@@ -331,10 +335,12 @@ def fit_with_fabric(
         train_module, optim = setup_out
     else:
         train_module = setup_out
-    trainable = cast(TrainableKoopmanModel, train_module)
+    # The Fabric wrapper refuses direct calls of encode and decode, so train the
+    # model itself and average gradients explicitly.
+    trainable = cast(TrainableKoopmanModel, unwrapped)
     scheduler = resolve_lr_scheduler(lr_scheduler, optim)
 
-    # When Fabric owns mixed precision, keep library AMP off.
+    # When Fabric handles mixed precision, keep the one of this package off.
     amp_use = bool(use_amp) and _is_fp32_precision(resolved_precision)
     amp_enabled, resolved_amp_dtype, grad_scaler = prepare_training_amp(
         amp_use,
@@ -347,7 +353,7 @@ def fit_with_fabric(
         "grad_scaler": grad_scaler,
     }
 
-    # Lambdas avoid nested FunctionDef docstring requirements in test_docs.
+    # Lambdas, because a test requires a full docstring on every nested function.
     all_reduce_fn = lambda value: _fabric_all_reduce_mean(fabric, value)  # noqa: E731
     is_main_fn = lambda: bool(fabric.is_global_zero)  # noqa: E731
     broadcast_state_fn = (  # noqa: E731
@@ -358,6 +364,7 @@ def fit_with_fabric(
         trainable,
         cast(nn.Module, train_module),
         train_shard=train_shard,
+        train_sequences=train_sequences,
         window_sampler=window_sampler,
         optim=optim,
         scheduler=scheduler,

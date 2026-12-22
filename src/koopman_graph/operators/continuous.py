@@ -1,14 +1,4 @@
-"""Continuous-time Koopman generator and matrix-exponential propagation.
-
-Thin string-mode orchestrator for dense / ODO / Schur / dissipative /
-Lyapunov / ``auxiliary_spectral`` generators. Cohesive Van Loan factor
-construction, structural parameterization, and advance / inverse execution
-live in shallow sibling modules
-(:mod:`~koopman_graph.operators.continuous_van_loan`,
-:mod:`~koopman_graph.operators.continuous_parameterizations`,
-:mod:`~koopman_graph.operators.continuous_propagation`) and are re-exported
-here so deep imports keep working.
-"""
+"""The per-node Koopman operator in continuous time."""
 
 from __future__ import annotations
 
@@ -17,6 +7,8 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
+from koopman_graph.operators._cache import MatrixCache
 from koopman_graph.operators.auxiliary_spectral import (
     DEFAULT_AUXILIARY_HIDDEN_DIMS,
     AuxiliarySpectralNetwork,
@@ -54,6 +46,7 @@ from koopman_graph.operators.contract import (
     InitMode,
     Parameterization,
     StabilityCertificate,
+    build_stability_certificate,
 )
 from koopman_graph.operators.control import (
     ControlMode,
@@ -64,8 +57,15 @@ from koopman_graph.operators.control import (
     validate_control_mode,
     write_dense_operator_parameters,
 )
+from koopman_graph.operators.stable import (
+    StableGraphGenerators,
+    assemble_stable_generator,
+    metric_factor,
+    reset_stable_generator,
+    stable_generator_bound,
+)
 
-# Thin alias for older call sites / docs that used the continuous-specific name.
+# The continuous operators accept a subset of the same names.
 GeneratorParameterization = Parameterization
 
 __all__ = [
@@ -80,79 +80,79 @@ __all__ = [
 
 
 class ContinuousKoopmanOperator(nn.Module):
-    """Learnable continuous-time Koopman generator **L**.
+    """One generator ``L`` that advances every node over any interval of time.
 
-    Discrete propagation over an interval ``Δt`` follows::
+    The latent state follows ``dz/dt = L z``. Over an interval ``Δt``::
 
-        K(Δt) = exp(L · Δt),    z(t+Δt) = z(t) @ K(Δt).T + control_integral
+        z(t + Δt) = z(t) @ expm(L Δt).T
 
-    This matches the discrete row convention and the column ODE
-    ``ẋ = L x + B^{\\top} u`` (equivalently ``ż = z L^{\\top} + u B``).
-    With ``control_mode="bilinear"``, piecewise-constant controls make the
-    state map linear time-invariant over ``[0, Δt]`` with effective generator
-    ``L_eff = L + sum_i u_i N_i``, which is integrated exactly via Van Loan
-    (same additive ``B`` integral). This is exact for fixed ``u`` over the
-    step; it is not a closed-form bilinear matrix exponential for
-    time-varying ``u(t)``.
+    Use it for irregular sampling, or when you want growth rates per unit of time.
+    States are rows, as in :class:`~koopman_graph.KoopmanOperator`.
 
-    Opt-in Hurwitz-stable parameterizations mirror the discrete structural modes
-    from :class:`~koopman_graph.operators.KoopmanOperator` but enforce
-    ``Re(λ) < 0`` for generator eigenvalues rather than ``|λ| < 1`` for
-    discrete steps.
+    Controls are constant over the interval. ``control_mode="additive"`` gives
+    ``dz/dt = L z + B^T u``. ``control_mode="bilinear"`` replaces ``L`` by
+    ``L + sum_i u_i N_i``. Both are integrated exactly with one matrix exponential.
 
-    Stability modes
-    ---------------
-    **Soft (no mathematical guarantee on assembled *L*):**
+    ``parameterization`` selects how ``L`` is built from its parameters:
 
-    - ``"dense"`` — unconstrained learnable generator. Pair with eigenvalue
-      regularization during training for empirical Hurwitz penalization.
-    - ``"odo"`` — ODO factorization on the generator. Bounds diagonal factors
-      only; assembled ``L`` is **not** guaranteed Hurwitz-stable (unlike
-      discrete ODO, where orthogonal factors imply an operator-norm bound on
-      ``\\rho(K)``). :meth:`bound_metric` reports the diagonal-factor bound;
-      :meth:`max_real_part` always returns the true maximum real eigenvalue of
-      ``L`` via ``eigvals``. Pair with
-      :class:`~koopman_graph.losses.EigenvalueRegularizationLoss` (true-spectrum
-      path) for empirical Hurwitz penalization.
+    - ``"dense"``: any matrix, with no stability guarantee. Add
+      :class:`~koopman_graph.losses.EigenvalueRegularizationLoss` to discourage growing
+      modes.
+    - ``"stable"``: recommended when forecasts must stay bounded. ``L = (J - R) Q`` with
+      ``J`` skew-symmetric and ``R`` and ``Q`` positive definite. Covers every matrix
+      whose eigenvalues have negative real part, so damped oscillations are possible.
+    - ``"odo"``: ``L = O_1 D O_2^T`` with orthogonal ``O_1`` and ``O_2`` and a negative
+      diagonal ``D``. This does not guarantee stability: ``L`` can still have growing
+      modes.
+    - ``"schur"``: ``L = Q T Q^T`` with ``Q`` orthogonal and ``T`` upper triangular.
+      Real negative eigenvalues only.
+    - ``"dissipative"``: ``L = -S`` with ``S`` symmetric positive definite. Real
+      negative eigenvalues only.
+    - ``"lyapunov"``: ``L = Q diag(d) Q^T``, symmetric, with a Lyapunov matrix
+      ``P = Q diag(p) Q^T``. Real negative eigenvalues only. ``L`` does not depend on
+      ``p``, so training leaves ``p`` as it is.
+    - ``"auxiliary_spectral"``: ``L`` depends on the state. A network maps ``z`` to the
+      eigenvalues of ``L(z)`` (Lusch et al., 2018). Use it when frequencies change with
+      amplitude. There is no single matrix, so call :meth:`generator_at` and
+      :meth:`instantaneous_spectrum`. No stability bound exists.
 
-    **Structural (generator eigenvalues forced into the left half-plane):**
-
-    - ``"schur"``, ``"dissipative"``, ``"lyapunov"`` — same philosophy as the
-      discrete structural modes (Schur uses a real upper-triangular factor,
-      forcing real generator eigenvalues); certified via
-      :meth:`stability_certificate`.
-
-    **Parametric / locally linear (state-dependent spectrum):**
-
-    - ``"auxiliary_spectral"`` — an auxiliary MLP maps ``z`` to instantaneous
-      eigenvalues and assembles a block-diagonal rotation–scaling generator
-      ``L(z)`` (Lusch et al., 2018). Prefer :meth:`generator_at` /
-      :meth:`instantaneous_spectrum`; fixed :attr:`matrix` / :attr:`L` are
-      unavailable. State dependence weakens global spectral-radius and Hurwitz
-      certificates — this mode is complementary to delay embeddings for
-      continuous-spectrum phenomenology, not a claim about the
-      infinite-dimensional Koopman operator continuum.
+    ``"schur"``, ``"dissipative"``, and ``"lyapunov"`` cannot represent oscillation. Use
+    ``"stable"`` unless you know that every mode decays monotonically.
 
     Attributes
     ----------
     latent_dim : int
-        Dimension of the latent space.
+        Width of the latent state.
     control_dim : int
-        Dimension of exogenous control inputs. Zero disables control.
+        Number of control inputs. ``0`` means no control.
     control_mode : {"additive", "bilinear"}
-        Additive ``B`` only, or bilinear state–control couplings ``N_i``.
+        How controls enter the dynamics.
     bilinear_rank : int or None
-        Optional low-rank size for bilinear factors.
+        Rank of ``N_i = P_i Q_i^T``, or ``None`` for full matrices.
     init_mode : str
-        Weight initialization strategy for ``L``.
+        How ``L`` is initialized.
     init_scale : float
-        Noise scale used when ``init_mode="identity_noise"``.
+        Noise scale of the initialization.
     parameterization : str
-        Generator parameterization.
+        How ``L`` is built from its parameters.
     max_real_eigenvalue : float
-        Scale for structurally stable negative real parts.
+        Largest decay rate of ``"odo"``, ``"schur"``, and ``"lyapunov"``.
     auxiliary_hidden_dims : tuple of int
-        Hidden widths for ``"auxiliary_spectral"`` (empty tuple otherwise).
+        Hidden widths of the ``"auxiliary_spectral"`` network, otherwise empty.
+
+    Examples
+    --------
+    Two steps of 0.5 equal one step of 1.0, so snapshots may be unevenly spaced:
+
+    >>> import torch
+    >>> from koopman_graph import ContinuousKoopmanOperator
+    >>> operator = ContinuousKoopmanOperator(latent_dim=4)
+    >>> z = torch.randn(3, 4)
+    >>> halfway = operator.advance(z, 0.5)
+    >>> torch.allclose(
+    ...     operator.advance(halfway, 0.5), operator.advance(z, 1.0), atol=1e-5
+    ... )
+    True
     """
 
     def __init__(
@@ -168,37 +168,43 @@ class ContinuousKoopmanOperator(nn.Module):
         bilinear_rank: int | None = None,
         auxiliary_hidden_dims: Sequence[int] | None = None,
     ) -> None:
-        """Initialize the continuous-time Koopman generator.
+        """Create the parameters of ``L`` and of the control terms.
 
         Parameters
         ----------
         latent_dim : int
-            Dimension of the latent space.
+            Width of the latent state, which is the size of ``L``.
         init_mode : {"identity", "identity_noise", "xavier"}, optional
-            Initialization strategy. Default is ``"identity_noise"``.
+            How ``L`` starts. Default is ``"identity_noise"``.
         init_scale : float, optional
-            Noise scale for ``init_mode="identity_noise"``. Default is ``1e-2``.
-        parameterization : {"dense", "odo", "schur", "dissipative", "lyapunov",
-            "auxiliary_spectral"}, optional
-            Generator parameterization. ``"dense"`` and ``"odo"`` are **soft**
-            modes with no structural Hurwitz guarantee (``"odo"`` bounds
-            diagonal factors only). ``"schur"``, ``"dissipative"``, and
-            ``"lyapunov"`` enforce **structural** Hurwitz stability.
-            ``"auxiliary_spectral"`` uses a state-dependent auxiliary network
-            (see class docs). Default is ``"dense"``.
+            Noise scale. With ``"identity_noise"``, a dense ``L`` starts skew-symmetric,
+            so no mode starts out growing. Default is ``1e-2``.
+        parameterization : str, optional
+            One of ``"dense"``, ``"stable"``, ``"odo"``, ``"schur"``, ``"dissipative"``,
+            ``"lyapunov"``, or ``"auxiliary_spectral"``, described above. Default is
+            ``"dense"``.
         max_real_eigenvalue : float, optional
-            Magnitude scale for structurally stable negative eigenvalues.
-            Default is ``1.0``.
+            Largest decay rate, per unit of time: the diagonal entries of ``"odo"``,
+            ``"schur"``, and ``"lyapunov"`` lie in ``(-max_real_eigenvalue, 0)``. Raise
+            it if modes decay faster. The other parameterizations ignore it. Default is
+            ``1.0``.
         control_dim : int, optional
-            Control input dimension. Default is ``0``.
+            Number of control inputs. ``0``, the default, means no control.
         control_mode : {"additive", "bilinear"}, optional
-            Control coupling mode. Default is ``"additive"``.
+            How controls enter the dynamics. Default is ``"additive"``.
         bilinear_rank : int or None, optional
-            Low-rank bilinear size when ``control_mode="bilinear"``.
+            Rank of the factors of ``N_i``. ``None``, the default, stores full matrices.
         auxiliary_hidden_dims : sequence of int or None, optional
-            Hidden layer widths for ``"auxiliary_spectral"``. Default is
-            ``(64, 64)``. Ignored for other parameterizations unless a
-            non-default value is passed (then raises).
+            Hidden widths of the ``"auxiliary_spectral"`` network. Default is
+            ``(64, 64)``. Setting it with another parameterization is an error.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_dim`` is below 1, ``init_scale`` or ``control_dim`` is negative,
+            ``max_real_eigenvalue`` is not positive, ``parameterization`` is unknown, or
+            ``auxiliary_hidden_dims`` is given for another parameterization than
+            ``"auxiliary_spectral"``.
         """
         super().__init__()
         if latent_dim < 1:
@@ -258,6 +264,10 @@ class ContinuousKoopmanOperator(nn.Module):
             self.cayley_Q = nn.Parameter(torch.zeros(latent_dim, latent_dim))
             self.lyap_diag_raw = nn.Parameter(torch.zeros(latent_dim))
             self.lyap_p_raw = nn.Parameter(torch.zeros(latent_dim))
+        elif parameterization == "stable":
+            self.stable_skew = nn.Parameter(torch.zeros(latent_dim, latent_dim))
+            self.stable_dissipation = nn.Parameter(torch.zeros(latent_dim, latent_dim))
+            self.stable_metric_raw = nn.Parameter(torch.zeros(latent_dim, latent_dim))
         elif parameterization == "auxiliary_spectral":
             dims = normalize_auxiliary_hidden_dims(auxiliary_hidden_dims)
             self.auxiliary_hidden_dims = dims
@@ -269,11 +279,14 @@ class ContinuousKoopmanOperator(nn.Module):
             msg = f"Unknown parameterization: {parameterization!r}"
             raise ValueError(msg)
 
+        # Set by :meth:`link_stable_factor` when this is a factor of a networked
+        # operator.
+        self._stable_source: StableGraphGenerators | None = None
+        self._stable_index = 0
         self.reset_parameters()
-        # Ephemeral assembled-L reuse for structural modes (keyed by factor
-        # ``_version``); never written to ``state_dict``.
-        self._assembled_l_cache: Tensor | None = None
-        self._assembled_l_cache_key: tuple[object, ...] | None = None
+        # Reuses the assembled L while its parameters are unchanged. Not in
+        # ``state_dict``.
+        self._assembled_l_cache = MatrixCache()
 
         if control_dim > 0:
             self.B = nn.Parameter(torch.empty(control_dim, latent_dim))
@@ -286,13 +299,28 @@ class ContinuousKoopmanOperator(nn.Module):
                 )
             self.reset_control_parameters()
 
-    def reset_control_parameters(self) -> None:
-        """Reinitialize the continuous control input matrix ``B`` (and bilinear).
+    def link_stable_factor(self, source: StableGraphGenerators, index: int) -> None:
+        """Read ``L`` from a bank of jointly stable generators.
 
-        Returns
-        -------
-        None
+        Networked operators use this so that the self and neighbor generators are stable
+        together. The bank owns the parameters.
+
+        Parameters
+        ----------
+        source : StableGraphGenerators
+            Bank of jointly parameterized generators.
+        index : int
+            Position of this factor in the bank.
         """
+        del self.stable_skew
+        del self.stable_dissipation
+        del self.stable_metric_raw
+        # Plain attribute: registering the bank here would duplicate its keys.
+        object.__setattr__(self, "_stable_source", source)
+        self._stable_index = index
+
+    def reset_control_parameters(self) -> None:
+        """Reset the control matrix ``B`` and the bilinear matrices to zero."""
         if self.control_dim <= 0:
             return
         nn.init.zeros_(self.B)
@@ -300,12 +328,17 @@ class ContinuousKoopmanOperator(nn.Module):
             reset_bilinear_parameters(self)
 
     def bilinear_matrices(self) -> Tensor:
-        """Return assembled bilinear couplings ``N`` with shape ``(C, D, D)``.
+        """Return the bilinear matrices ``N`` with shape ``(control_dim, d, d)``.
 
         Returns
         -------
         Tensor
-            Full-rank or low-rank-assembled ``N_i`` stack.
+            Stack of ``N_i``, multiplied out when they are stored as low-rank factors.
+
+        Raises
+        ------
+        ValueError
+            If the operator does not use bilinear control.
         """
         if self.control_mode != "bilinear":
             msg = "bilinear_matrices requires control_mode='bilinear'"
@@ -313,19 +346,20 @@ class ContinuousKoopmanOperator(nn.Module):
         return bilinear_coupling_tensor(self)
 
     def control_term(self, u: Tensor, *, num_nodes: int | None = None) -> Tensor:
-        """Map control inputs to a latent-space offset ``u @ B``.
+        """Return the additive control term ``u @ B``.
 
         Parameters
         ----------
         u : Tensor
-            Global or per-node control input.
+            Control with shape ``(control_dim,)`` for all nodes, or
+            ``(num_nodes, control_dim)`` per node.
         num_nodes : int or None, optional
-            Expected node count for per-node controls.
+            Number of nodes, used to check a per-node ``u``.
 
         Returns
         -------
         Tensor
-            Latent control offset.
+            Rate of change with shape ``(latent_dim,)`` or ``(num_nodes, latent_dim)``.
         """
         return map_control_term(
             u,
@@ -335,12 +369,12 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _structural_assembly_factors(self) -> tuple[Tensor, ...]:
-        """Return learnable tensors that feed non-dense ``L`` assembly.
+        """Return the parameters from which ``L`` is assembled.
 
         Returns
         -------
         tuple of Tensor
-            Factor tensors for the active structural / soft parameterization.
+            Empty for ``"dense"`` and ``"auxiliary_spectral"``.
         """
         if self.parameterization == "odo":
             return (self.cayley_O1, self.cayley_O2, self.diag_raw)
@@ -350,44 +384,41 @@ class ContinuousKoopmanOperator(nn.Module):
             return (self.dissipative_L,)
         if self.parameterization == "lyapunov":
             return (self.cayley_Q, self.lyap_diag_raw, self.lyap_p_raw)
+        if self.parameterization == "stable":
+            return (
+                self.stable_skew,
+                self.stable_dissipation,
+                self.stable_metric_raw,
+            )
         return ()
 
-    def _assembled_l_key(self) -> tuple[object, ...]:
-        """Build the cache key for structural ``L``.
+    def clear_assembled_cache(self) -> None:
+        """Forget the assembled matrix so the next read builds a fresh graph.
 
-        Returns
-        -------
-        tuple
-            Parameterization name, stability bound, and factor ``_version``
-            integers.
+        Loss evaluations call this first. Reusing a matrix whose graph was
+        already freed by ``backward`` would fail under gradient accumulation.
         """
-        return (
-            self.parameterization,
-            float(self.max_real_eigenvalue),
-            *(factor._version for factor in self._structural_assembly_factors()),
-        )
+        self._assembled_l_cache.clear()
 
     @property
     def L(self) -> Tensor:
-        """Assembled generator matrix with shape ``(latent_dim, latent_dim)``.
+        """Generator ``L`` with shape ``(latent_dim, latent_dim)``.
 
-        For ``parameterization="dense"`` this is the learnable parameter.
-        Other fixed modes assemble ``L`` from factorized parameters and may
-        reuse an ephemeral cache while factor ``_version`` values are unchanged
-        (invalidated automatically after in-place / optimizer updates).
-        Prefer :attr:`matrix` when writing code against
-        :class:`~koopman_graph.operators.KoopmanOperatorContract`.
+        For ``parameterization="dense"`` this is the parameter itself. Otherwise it is
+        assembled from the parameters and reused until they change.
 
         Returns
         -------
         Tensor
-            Current generator matrix ``L``.
+            Current matrix ``L``.
 
         Raises
         ------
         ValueError
-            If ``parameterization="auxiliary_spectral"`` (use
-            :meth:`generator_at` for the state-dependent generator).
+            If ``parameterization="auxiliary_spectral"``. Use :meth:`generator_at`
+            instead.
+        AttributeError
+            If the parameter was removed from the module.
         """
         if self.parameterization == "auxiliary_spectral":
             msg = (
@@ -401,22 +432,24 @@ class ContinuousKoopmanOperator(nn.Module):
             if dense_l is None:
                 raise AttributeError("L")
             return dense_l
-        key = self._assembled_l_key()
-        if self._assembled_l_cache is not None and self._assembled_l_cache_key == key:
-            return self._assembled_l_cache
-        generator = self._assemble_generator()
-        self._assembled_l_cache = generator
-        self._assembled_l_cache_key = key
-        return generator
+        if self._stable_source is not None:
+            return self._stable_source.matrices()[self._stable_index]
+        factors = self._structural_assembly_factors()
+        options = (self.parameterization, float(self.max_real_eigenvalue))
+        cached = self._assembled_l_cache.get(factors, options)
+        if cached is not None:
+            return cached
+        assembled = self._assemble_generator()
+        return self._assembled_l_cache.put(assembled, factors, options)
 
     @property
     def matrix(self) -> Tensor:
-        """Assembled generator matrix (alias of :attr:`L`).
+        """Generator, the same as :attr:`L`.
 
         Returns
         -------
         Tensor
-            Current continuous-time generator ``L``.
+            Current matrix ``L``.
 
         Raises
         ------
@@ -426,10 +459,9 @@ class ContinuousKoopmanOperator(nn.Module):
         return self.L
 
     def generator_at(self, z: Tensor) -> Tensor:
-        """Return the instantaneous generator ``L(z)`` (auxiliary mode).
+        """Return the generator ``L(z)`` at given latent states.
 
-        For fixed-parameterization modes this returns the global :attr:`L`,
-        broadcast to match leading dimensions of ``z`` when needed.
+        Except for ``"auxiliary_spectral"``, this is :attr:`L` repeated for every state.
 
         Parameters
         ----------
@@ -439,7 +471,12 @@ class ContinuousKoopmanOperator(nn.Module):
         Returns
         -------
         Tensor
-            Generator(s) with shape ``(..., latent_dim, latent_dim)``.
+            Matrices with shape ``(..., latent_dim, latent_dim)``.
+
+        Raises
+        ------
+        ValueError
+            If the last dimension of ``z`` is not ``latent_dim``.
         """
         if z.shape[-1] != self.latent_dim:
             msg = (
@@ -456,7 +493,7 @@ class ContinuousKoopmanOperator(nn.Module):
         return generator.expand(*leading, self.latent_dim, self.latent_dim)
 
     def instantaneous_spectrum(self, z: Tensor) -> Tensor:
-        """Return instantaneous eigenvalues of ``L(z)``.
+        """Return the eigenvalues of ``L(z)`` at given latent states.
 
         Parameters
         ----------
@@ -470,39 +507,39 @@ class ContinuousKoopmanOperator(nn.Module):
         """
         generator = self.generator_at(z)
         if generator.ndim == 2:
-            return torch.linalg.eigvals(generator)
+            return _linalg.eigvals(generator)
         flat = generator.reshape(-1, self.latent_dim, self.latent_dim)
-        values = torch.linalg.eigvals(flat)
+        values = _linalg.eigvals(flat)
         return values.reshape(*z.shape[:-1], self.latent_dim)
 
     def transition_matrix(self, delta_t: float | Tensor) -> Tensor:
-        """Return the discrete propagator ``K(Δt) = exp(L · Δt)``.
+        """Return ``K(Δt) = expm(L Δt)``, the matrix of one discrete step.
 
         Parameters
         ----------
         delta_t : float or Tensor
-            Integration interval.
+            Length of the interval.
 
         Returns
         -------
         Tensor
-            Discrete propagator matrix.
+            Matrix with shape ``(latent_dim, latent_dim)``.
 
         Raises
         ------
         ValueError
-            If ``parameterization="auxiliary_spectral"`` (state-dependent;
-            use :meth:`advance` or ``exp(generator_at(z) * delta_t)``).
+            If ``parameterization="auxiliary_spectral"``, because ``L`` depends on the
+            state. Use :meth:`advance` instead.
         """
         if self.parameterization == "auxiliary_spectral":
             msg = (
                 "transition_matrix requires a fixed generator; for "
                 "auxiliary_spectral use advance(...) or "
-                "torch.linalg.matrix_exp(generator_at(z) * delta_t)"
+                "_linalg.matrix_exp(generator_at(z) * delta_t)"
             )
             raise ValueError(msg)
         delta = torch.as_tensor(delta_t, dtype=self.L.dtype, device=self.L.device)
-        return torch.linalg.matrix_exp(self.L * delta)
+        return _linalg.matrix_exp(self.L * delta)
 
     def advance(
         self,
@@ -513,32 +550,32 @@ class ContinuousKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Advance latent states over a continuous-time interval ``Δt``.
+        """Advance latent states over an interval.
 
         Parameters
         ----------
         z : Tensor
             Latent states with shape ``(..., latent_dim)``.
         delta_t : float, Tensor, or None
-            Integration interval. ``0`` returns ``z`` unchanged. Required
-            (must not be ``None``) for continuous operators.
+            Length of the interval, required. ``0`` returns ``z``; ``control`` must then
+            be ``None``.
         control : Tensor or None, optional
-            Piecewise-constant control over ``[0, Δt]``.
+            Control, constant over the interval. Required when ``control_dim > 0``.
         edge_index : Tensor or None, optional
-            Ignored (per-node continuous operator).
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
-            Ignored (per-node continuous operator).
+            Ignored.
 
         Returns
         -------
         Tensor
-            Advanced latent states with the same shape as ``z``.
+            Latent states after ``delta_t``, with the shape of ``z``.
 
         Raises
         ------
         ValueError
-            If ``delta_t`` is ``None``, the trailing dimension of ``z`` does
-            not match ``latent_dim``, or controls are invalid.
+            If ``delta_t`` is ``None``, the last dimension of ``z`` is not
+            ``latent_dim``, or ``control`` is missing or has the wrong shape.
         """
         _ = edge_index, edge_weight
         generator = (
@@ -569,24 +606,25 @@ class ContinuousKoopmanOperator(nn.Module):
         control_matrix: Tensor | None = None,
         bilinear_matrices: Tensor | None = None,
     ) -> None:
-        """Write dense generator parameters in place.
+        """Overwrite ``L``, and the control matrices if there are any.
 
         Parameters
         ----------
         matrix : Tensor
-            Dense generator ``L`` with shape ``(latent_dim, latent_dim)``.
+            New ``L`` with shape ``(latent_dim, latent_dim)``.
         control_matrix : Tensor or None, optional
-            Dense control matrix ``B`` with shape
-            ``(control_dim, latent_dim)``. Required when ``control_dim > 0``.
+            New ``B`` with shape ``(control_dim, latent_dim)``. Required when
+            ``control_dim > 0``.
         bilinear_matrices : Tensor or None, optional
-            Full-rank bilinear stack when ``control_mode="bilinear"`` and
-            ``bilinear_rank is None``.
+            New ``N`` with shape ``(control_dim, latent_dim, latent_dim)``. Required
+            when ``control_mode="bilinear"`` and ``bilinear_rank`` is ``None``.
 
         Raises
         ------
         ValueError
-            If the operator is not densely parameterized or control shapes
-            are invalid.
+            If ``parameterization`` is not ``"dense"`` or a shape is wrong.
+        AttributeError
+            If the parameter was removed from the module.
         """
         if self.parameterization != "dense":
             msg = (
@@ -630,33 +668,35 @@ class ContinuousKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Recover the previous latent state before advancing over ``Δt``.
+        """Recover the latent state at the start of an interval.
+
+        Exact for a fixed ``L``. With ``"auxiliary_spectral"`` it is approximate,
+        because it uses ``L`` at the end of the interval.
 
         Parameters
         ----------
         z : Tensor
-            Latent states after advancing over ``Δt``.
+            Latent states at the end of the interval.
         delta_t : float, Tensor, or None
-            Integration interval. Required (must not be ``None``).
+            Length of the interval, required.
         control : Tensor or None, optional
-            Control applied during the forward interval.
+            Control applied during the interval. Required when ``control_dim > 0``.
         inverse_matrix : Tensor or None, optional
-            Accepted for :class:`~koopman_graph.operators.KoopmanOperatorContract`
-            symmetry with discrete operators; ignored for continuous dynamics.
+            Ignored in continuous time.
         edge_index : Tensor or None, optional
-            Ignored (per-node continuous operator).
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
-            Ignored (per-node continuous operator).
+            Ignored.
 
         Returns
         -------
         Tensor
-            Recovered latent states.
+            Latent states at the start of the interval.
 
         Raises
         ------
         ValueError
-            If ``delta_t`` is ``None`` or controls are missing when required.
+            If ``delta_t`` is ``None``, or ``control`` is missing.
         """
         _ = inverse_matrix, edge_index, edge_weight
         generator = (
@@ -687,38 +727,26 @@ class ContinuousKoopmanOperator(nn.Module):
         *,
         delta_t: float | Tensor = 1.0,
     ) -> Tensor:
-        """Advance latent states by ``delta_t``.
-
-        Standalone soft default is ``1.0`` when callers omit an interval.
-        Prefer :meth:`advance` with an explicit ``delta_t``, or model-backed
-        paths that resolve missing intervals to
-        :attr:`~koopman_graph.model.GraphKoopmanModel.time_step` via
-        :meth:`~koopman_graph.model.GraphKoopmanModel.resolve_delta_t`.
+        """Advance latent states over an interval, the same as :meth:`advance`.
 
         Parameters
         ----------
-
         z : Tensor
-            See the function signature / summary for ``z``.
-        control : Tensor | None
-            See the function signature / summary for ``control``.
-        delta_t : float | Tensor
-            See the function signature / summary for ``delta_t``.
+            Latent states with shape ``(..., latent_dim)``.
+        control : Tensor or None, optional
+            Control, constant over the interval. Required when ``control_dim > 0``.
+        delta_t : float or Tensor, optional
+            Length of the interval. Default is ``1.0``.
 
         Returns
         -------
-
         Tensor
-            Advanced latent states."""
+            Latent states after ``delta_t``, with the shape of ``z``.
+        """
         return self.advance(z, delta_t, control=control)
 
     def reset_parameters(self) -> None:
-        """Reinitialize generator parameters according to :attr:`init_mode`.
-
-        Returns
-        -------
-        None
-        """
+        """Reinitialize the parameters of ``L`` according to ``init_mode``."""
         resetters = {
             "dense": self._reset_dense_parameters,
             "odo": self._reset_odo_parameters,
@@ -726,16 +754,36 @@ class ContinuousKoopmanOperator(nn.Module):
             "dissipative": self._reset_dissipative_parameters,
             "lyapunov": self._reset_lyapunov_parameters,
             "auxiliary_spectral": self._reset_auxiliary_parameters,
+            "stable": self._reset_stable_parameters,
         }
         resetters[self.parameterization]()
 
-    def _reset_auxiliary_parameters(self) -> None:
-        """Reinitialize the auxiliary spectral network.
+    def _reset_stable_parameters(self) -> None:
+        """Reinitialize the ``"stable"`` parameters if this operator owns them."""
+        if self._stable_source is not None:
+            return
+        reset_stable_generator(
+            self.stable_skew,
+            self.stable_dissipation,
+            self.stable_metric_raw,
+            init_mode=self.init_mode,
+            init_scale=self.init_scale,
+        )
+
+    def _assemble_stable_generator(self) -> Tensor:
+        """Assemble ``L = (J - R) Q``.
 
         Returns
         -------
-        None
+        Tensor
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
+        return assemble_stable_generator(
+            self.stable_skew, self.stable_dissipation, self.stable_metric_raw
+        )
+
+    def _reset_auxiliary_parameters(self) -> None:
+        """Reinitialize the network of ``"auxiliary_spectral"``."""
         reset_auxiliary_network(
             self.auxiliary_net,
             init_mode=self.init_mode,
@@ -743,13 +791,7 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _reset_dense_parameters(self) -> None:
-        """Reinitialize the dense learnable matrix ``L``.
-
-        Notes
-        -----
-        Thin wrapper that delegates to the shared continuous parameterization
-        helpers for the active mode.
-        """
+        """Reinitialize a dense ``L``."""
         reset_dense_generator(
             self._parameters["L"],
             init_mode=self.init_mode,
@@ -757,13 +799,7 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _reset_odo_parameters(self) -> None:
-        """Reinitialize ODO generator parameters.
-
-        Notes
-        -----
-        Thin wrapper that delegates to the shared continuous parameterization
-        helpers for the active mode.
-        """
+        """Reinitialize the ``"odo"`` parameters."""
         reset_odo_generator(
             self.cayley_O1,
             self.cayley_O2,
@@ -774,13 +810,7 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _reset_schur_parameters(self) -> None:
-        """Reinitialize Schur generator parameters.
-
-        Notes
-        -----
-        Thin wrapper that delegates to the shared continuous parameterization
-        helpers for the active mode.
-        """
+        """Reinitialize the ``"schur"`` parameters."""
         reset_schur_generator(
             self.cayley_Q,
             self.schur_diag_raw,
@@ -791,13 +821,7 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _reset_dissipative_parameters(self) -> None:
-        """Reinitialize dissipative generator parameters.
-
-        Notes
-        -----
-        Thin wrapper that delegates to the shared continuous parameterization
-        helpers for the active mode.
-        """
+        """Reinitialize the ``"dissipative"`` parameters."""
         reset_dissipative_generator(
             self.dissipative_L,
             init_mode=self.init_mode,
@@ -805,13 +829,7 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _reset_lyapunov_parameters(self) -> None:
-        """Reinitialize Lyapunov generator parameters.
-
-        Notes
-        -----
-        Thin wrapper that delegates to the shared continuous parameterization
-        helpers for the active mode.
-        """
+        """Reinitialize the ``"lyapunov"`` parameters."""
         reset_lyapunov_generator(
             self.cayley_Q,
             self.lyap_diag_raw,
@@ -822,12 +840,12 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _assemble_odo_generator(self) -> Tensor:
-        """Assemble the ODO generator matrix.
+        """Assemble ``L = O_1 D O_2^T``.
 
         Returns
         -------
         Tensor
-            Assembled matrix or factor for the active parameterization.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return assemble_odo_generator(
             self.cayley_O1,
@@ -837,12 +855,12 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _assemble_schur_generator(self) -> Tensor:
-        """Assemble the Schur-form generator matrix.
+        """Assemble ``L = Q T Q^T`` with upper-triangular ``T``.
 
         Returns
         -------
         Tensor
-            Assembled matrix or factor for the active parameterization.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return assemble_schur_generator(
             self.cayley_Q,
@@ -852,42 +870,42 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _dissipative_generator(self) -> Tensor:
-        """Build the dissipative generator matrix.
+        """Assemble ``L = -S`` with positive-definite ``S``.
 
         Returns
         -------
         Tensor
-            Assembled matrix or factor for the active parameterization.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return assemble_dissipative_generator(self.dissipative_L, self.latent_dim)
 
     def _lyapunov_diagonal(self) -> Tensor:
-        """Return negative diagonal eigenvalues.
+        """Return the eigenvalues ``d`` of ``"lyapunov"``.
 
         Returns
         -------
         Tensor
-            Assembled matrix or factor for the active parameterization.
+            Vector with shape ``(latent_dim,)``.
         """
         return lyapunov_diagonal(self.lyap_diag_raw, self.max_real_eigenvalue)
 
     def _lyapunov_matrix(self) -> Tensor:
-        """Return the Lyapunov certificate matrix.
+        """Return the Lyapunov matrix ``P = Q diag(p) Q^T``.
 
         Returns
         -------
         Tensor
-            Assembled matrix or factor for the active parameterization.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return lyapunov_certificate_matrix(self.cayley_Q, self.lyap_p_raw)
 
     def _assemble_lyapunov_generator(self) -> Tensor:
-        """Assemble the Lyapunov generator matrix.
+        """Assemble ``L = Q diag(d) Q^T``.
 
         Returns
         -------
         Tensor
-            Assembled matrix or factor for the active parameterization.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return assemble_lyapunov_generator(
             self.cayley_Q,
@@ -896,43 +914,46 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def _assemble_generator(self) -> Tensor:
-        """Assemble ``L`` for the active parameterization.
+        """Assemble ``L`` from the parameters of a fixed generator.
 
         Returns
         -------
-
         Tensor
-            See summary line.
-
-        Notes
-        -----
-
-        Thin wrapper that delegates to the shared continuous parameterization
-        helpers for the active mode."""
+            Matrix with shape ``(latent_dim, latent_dim)``.
+        """
         assemblers = {
             "odo": self._assemble_odo_generator,
             "schur": self._assemble_schur_generator,
             "dissipative": self._dissipative_generator,
             "lyapunov": self._assemble_lyapunov_generator,
+            "stable": self._assemble_stable_generator,
         }
         return assemblers[self.parameterization]()
 
     def bound_metric(self) -> Tensor:
-        """Return the cheap soft/structural monitoring bound.
+        """Return an inexpensive bound on the largest real part of the eigenvalues.
 
-        For ``"odo"``, this is a diagonal-factor bound — **not** the true
-        maximum real eigenvalue of assembled ``L``. For structurally stable
-        modes, this is a closed-form certified upper bound on
-        ``\\max \\operatorname{Re}(\\lambda_i(L))``. For ``"dense"``, this
-        equals :meth:`max_real_part`. Prefer :meth:`bound_metric` when writing
-        code against :class:`~koopman_graph.operators.KoopmanOperatorContract`;
-        use :meth:`max_real_part` for the true spectrum via ``eigvals``.
+        For ``"stable"``, ``"schur"``, ``"dissipative"``, and ``"lyapunov"`` this is an
+        upper bound computed without the eigenvalues of ``L``. For ``"dense"`` it is
+        :meth:`max_real_part`. For ``"odo"`` it is the largest entry of ``D``, which
+        does not bound the eigenvalues; use :meth:`max_real_part` there.
 
         Returns
         -------
         Tensor
-            Scalar bound metric for the active parameterization.
+            Scalar, negative when stability is guaranteed.
+
+        Raises
+        ------
+        ValueError
+            If ``parameterization="auxiliary_spectral"``.
         """
+        if self.parameterization == "stable":
+            if self._stable_source is not None:
+                return self.max_real_part()
+            return stable_generator_bound(
+                self.stable_skew, self.stable_dissipation, self.stable_metric_raw
+            )
         return continuous_bound_metric(
             self.parameterization,
             max_real_eigenvalue=self.max_real_eigenvalue,
@@ -948,17 +969,14 @@ class ContinuousKoopmanOperator(nn.Module):
         )
 
     def max_real_part(self) -> Tensor:
-        """Return the true max real eigenvalue of assembled ``L``.
+        """Return the largest real part of the eigenvalues of ``L``.
 
-        Always computed from the assembled generator via ``eigvals``. For the
-        cheap soft/structural monitoring bound (diagonal-factor bound for
-        ``"odo"``, closed-form certificates for structural modes), use
-        :meth:`bound_metric`.
+        A positive value means that a mode grows, at this rate per unit of time.
 
         Returns
         -------
         Tensor
-            Scalar tensor ``\\max_i \\operatorname{Re}(\\lambda_i(L))``.
+            Scalar ``max Re λ_i(L)``.
 
         Raises
         ------
@@ -974,18 +992,26 @@ class ContinuousKoopmanOperator(nn.Module):
         return max_real_part_of_generator(self.L)
 
     def stability_certificate(self) -> StabilityCertificate | None:
-        """Return a Hurwitz stability certificate when available.
+        """Return the stability margin guaranteed by the parameterization, if any.
 
-        For ``"lyapunov"``, returns the Lyapunov matrix ``P`` and a positive
-        margin. For ``"schur"`` and ``"dissipative"``, returns the margin from
-        :meth:`bound_metric`. Returns ``None`` for ``"dense"``, ``"odo"``, and
-        ``"auxiliary_spectral"`` (no structural global certificate).
+        The margin is ``-bound_metric()``, a lower bound on the slowest decay rate.
+        ``"stable"`` and ``"lyapunov"`` also return a matrix ``P`` for which
+        ``L^T P + P L`` is negative definite. ``"schur"`` and ``"dissipative"`` report
+        the margin only.
 
         Returns
         -------
         StabilityCertificate or None
-            Frozen certificate with ``margin`` and optional ``lyapunov_matrix``.
+            Certificate, or ``None`` when the parameterization does not guarantee
+            stability.
         """
+        if self.parameterization == "stable":
+            if self._stable_source is not None:
+                return None
+            factor = metric_factor(self.stable_metric_raw)
+            return build_stability_certificate(
+                -self.bound_metric(), lyapunov_matrix=factor.T @ factor
+            )
         return continuous_stability_certificate(
             self.parameterization,
             bound_metric=(

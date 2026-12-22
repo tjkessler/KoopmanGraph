@@ -1,13 +1,10 @@
-"""Collate independent homogeneous snapshot sequences into one PyG ``Batch``.
+"""Combine independent snapshot sequences into one PyG ``Batch``.
 
-Power-user helper for opt-in multi-graph training. Shared
-:math:`K_{\\mathrm{self}}` / :math:`K_k` apply to the disconnected union;
-per-graph shifts stay block-diagonal because ``Batch.from_data_list`` offsets
-``edge_index``. This module lives in :mod:`koopman_graph.data` and must not
-import :mod:`koopman_graph.nn`.
+The graphs in a batch are not connected to each other, so one shared operator advances
+all of them at once.
 
-Component order is **time-major then trajectory**: snapshot ``(t, g)`` is
-component ``t * num_trajectories + g``. :attr:`time_index` and
+Components are ordered by time, then by trajectory: snapshot ``(t, g)`` is component ``t
+* num_trajectories + g``. :attr:`time_index` and
 :attr:`graph_index` have length ``num_trajectories * num_timesteps``.
 """
 
@@ -30,7 +27,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class BatchedGraphTrajectory:
-    """Disconnected union of ``(trajectory, time)`` homogeneous snapshots.
+    """Several trajectories joined into one batch of unconnected graphs.
 
     Attributes
     ----------
@@ -187,7 +184,7 @@ def _validate_collate_sequences(
 def collate_graph_trajectories(
     sequences: Sequence[GraphSnapshotSequence],
 ) -> BatchedGraphTrajectory:
-    """Collate homogeneous trajectories into one disconnected PyG ``Batch``.
+    """Join several trajectories into one batch of unconnected graphs.
 
     Snapshots are cloned so the source sequences are not mutated with a
     ``batch`` vector. Component ``t * G + g`` is trajectory ``g`` at time
@@ -210,7 +207,8 @@ def collate_graph_trajectories(
         If any element is not a :class:`GraphSnapshotSequence`.
     ValueError
         If sequences are empty, lengths differ, feature widths differ, or
-        a sequence carries controls, timestamps, or hyperedges.
+        a sequence carries controls, timestamps, a parameter trajectory, or
+        hyperedges.
     """
     num_trajectories, num_timesteps = _validate_collate_sequences(sequences)
     data_list: list[Data] = []

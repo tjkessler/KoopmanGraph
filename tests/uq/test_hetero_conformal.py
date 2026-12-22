@@ -85,7 +85,7 @@ def test_multiplex_calibrate_and_predict_interval_smoke() -> None:
     """Calibrate + predict_interval return HeteroData bands on multiplex data."""
     torch.manual_seed(0)
     model = _hetero_model()
-    cal = _multiplex_sequence(num_sequences=4, timesteps=3, seed=0)
+    cal = _multiplex_sequence(num_sequences=9, timesteps=3, seed=0)
     uq = ConformalKoopmanUQ(model, method="split", score="aggregate")
     uq.calibrate(cal, steps=2, alpha=0.1)
     assert uq.is_calibrated
@@ -142,7 +142,7 @@ def test_homo_path_unchanged_with_data_intervals() -> None:
     model = _homo_model()
     edge_index = torch.tensor([[0, 1, 2], [1, 2, 0]], dtype=torch.long)
     sequences = []
-    for seq_id in range(4):
+    for seq_id in range(9):
         snaps = []
         for t in range(3):
             generator = torch.Generator().manual_seed(300 + 10 * seq_id + t)
@@ -187,7 +187,7 @@ def test_homo_model_rejects_hetero_predict_interval() -> None:
                 Data(x=torch.randn(3, 3), edge_index=edge_index),
             ]
         )
-        for _ in range(3)
+        for _ in range(9)
     ]
     uq.calibrate(cal, steps=1, alpha=0.1)
     with pytest.raises(TypeError, match="homogeneous ConformalKoopmanUQ"):
@@ -206,7 +206,7 @@ def test_hetero_snapshot_with_features_round_trip() -> None:
 def test_hetero_calibration_round_trip(tmp_path: Path) -> None:
     """Calibration payload round-trips for a hetero wrapper."""
     model = _hetero_model(seed=7)
-    cal = _multiplex_sequence(num_sequences=4, timesteps=2, seed=70)
+    cal = _multiplex_sequence(num_sequences=9, timesteps=2, seed=70)
     uq = ConformalKoopmanUQ(model, method="split", score="aggregate")
     uq.calibrate(cal, steps=1, alpha=0.1)
     path = tmp_path / "hetero_cal.pt"

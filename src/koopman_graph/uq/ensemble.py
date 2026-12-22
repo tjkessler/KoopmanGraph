@@ -1,11 +1,15 @@
-"""Deep-ensemble predictive intervals for GraphKoopman models.
+"""Prediction intervals from several independently trained models.
 
-Composes independently seeded :class:`~koopman_graph.model.GraphKoopmanModel`
-members without subclassing. Member forecasts call
-:func:`~koopman_graph.graph_utils.autoregressive_latent_rollout` directly
-(same ``topology_policy`` as ``predict``). Predictive uncertainty
-follows the deep-ensemble practice of Lakshminarayanan et al. (NeurIPS
-2017): empirical mean and quantiles across member forecasts.
+The members of an ensemble start from different random weights, so their forecasts
+differ where the data leave the model undetermined (deep ensembles, Lakshminarayanan et
+al., NeurIPS 2017). The spread of the members gives the width of the interval. It leaves
+out noise in the data and errors that all members share, so alone it is usually too
+narrow. :meth:`EnsembleGraphKoopmanModel.calibrate_residuals` adds that part from
+held-out data.
+
+Intervals use a Student-t factor, because the quantiles of a few members do not reach
+the requested level. With five members the 5 to 95 percent range covers about 62
+percent, not 90.
 """
 
 from __future__ import annotations
@@ -13,12 +17,16 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph.data.validation import (
+    warn_about_ignored_masks,
+    warn_about_ignored_times,
+)
 from koopman_graph.graph_utils import (
     autoregressive_latent_rollout,
     pack_rollout_snapshots,
@@ -33,8 +41,10 @@ from koopman_graph.uq.common import (
     PredictionInterval,
     quantile_levels,
     snapshot_with_features,
+    student_t_quantile,
 )
 
+IntervalRule = Literal["student_t", "quantile"]
 MemberFactory = Callable[[], GraphKoopmanModel]
 
 _MANIFEST_NAME = "ensemble_manifest.json"
@@ -43,15 +53,10 @@ _MEMBER_PATTERN = "member_{index:02d}.pt"
 
 @runtime_checkable
 class IntervalForecastModel(Protocol):
-    """Optional façade for models that expose predictive intervals.
+    """Interface of models and wrappers that provide ``predict_interval``.
 
-    Detect via ``isinstance(..., IntervalForecastModel)`` or
-    ``hasattr(model, "predict_interval")``. This is **not** part of the
-    required :class:`~koopman_graph.protocols.ForecastModel` contract.
-
-    Notes
-    -----
-    Prefer this Protocol for static typing of optional UQ call sites.
+    All uncertainty classes in this package follow it. Test for it with
+    ``isinstance(model, IntervalForecastModel)``.
     """
 
     def predict_interval(
@@ -62,23 +67,23 @@ class IntervalForecastModel(Protocol):
         level: float = 0.9,
         **kwargs: Any,
     ) -> PredictionInterval:
-        """Return mean and empirical predictive bounds.
+        """Return a forecast with lower and upper bounds.
 
         Parameters
         ----------
         initial_graph : Tensor or Data
-            Initial graph snapshot for the rollout.
+            Snapshot from which the forecast starts.
         steps : int
             Number of forecast steps.
         *args, **kwargs
-            Implementer-specific options forwarded to member predictors.
+            Options of the particular method.
         level : float, optional
-            Nominal central coverage in ``(0, 1)``. Default is ``0.9``.
+            Requested coverage in ``(0, 1)``. Default is ``0.9``.
 
         Returns
         -------
         PredictionInterval
-            Mean forecast plus lower/upper empirical quantiles.
+            Forecast with a lower and an upper bound per step.
         """
         ...
 
@@ -87,29 +92,28 @@ def empirical_coverage(
     targets: Sequence[Data],
     interval: PredictionInterval,
 ) -> float:
-    """Fraction of target entries that fall inside an empirical interval.
+    """Return the fraction of observed values inside an interval.
 
-    Coverage is computed entrywise over all forecast steps, nodes, and
-    features present in ``targets``. Topology fields on ``Data`` objects are
-    ignored.
+    Counts every node, feature, and forecast step equally. Compare the result with
+    ``interval.level`` on held-out data. A single trajectory gives a noisy estimate, so
+    average over many.
 
     Parameters
     ----------
     targets : sequence of Data
-        Ground-truth snapshots aligned with ``interval.mean`` (same length and
-        ``x`` shapes).
+        Observed snapshots, one per forecast step of ``interval``.
     interval : PredictionInterval
-        Ensemble interval whose ``lower`` / ``upper`` bound the targets.
+        Interval from any method in this package.
 
     Returns
     -------
     float
-        Empirical coverage in ``[0, 1]``.
+        Fraction in ``[0, 1]``.
 
     Raises
     ------
     ValueError
-        If lengths or feature shapes disagree.
+        If the numbers of steps or the feature shapes differ.
     """
     n_steps = len(targets)
     if n_steps == 0:
@@ -160,41 +164,39 @@ def _member_autoregressive_rollout(
     history: Sequence[Data] | None,
     topology_policy: str = "auto",
 ) -> list[Data]:
-    """Roll out one ensemble member via the shared latent rollout primitive.
-
-    Mirrors :meth:`~koopman_graph.model.GraphKoopmanModel.predict` semantics
-    (eval mode, no grad, the same topology policy as
-    :meth:`~koopman_graph.model.GraphKoopmanModel.predict`) but calls
-    :func:`~koopman_graph.graph_utils.autoregressive_latent_rollout` directly
-    instead of going through ``member.predict``.
+    """Forecast with one member, without gradients.
 
     Parameters
     ----------
-
     member : GraphKoopmanModel
-        See the function signature / summary for ``member``.
-    initial_graph : Tensor | Data
-        See the function signature / summary for ``initial_graph``.
+        Ensemble member.
+    initial_graph : Tensor or Data
+        Snapshot from which the forecast starts.
     steps : int
-        See the function signature / summary for ``steps``.
-    edge_index : Tensor | None
-        See the function signature / summary for ``edge_index``.
-    edge_weight : Tensor | None
-        See the function signature / summary for ``edge_weight``.
-    controls : Sequence[Tensor] | None
-        See the function signature / summary for ``controls``.
-    future_topologies : Sequence[Data] | None
-        See the function signature / summary for ``future_topologies``.
-    history : Sequence[Data] | None
-        See the function signature / summary for ``history``.
+        Number of forecast steps, at least 1.
+    edge_index : Tensor or None
+        Edges, required when ``initial_graph`` is a tensor.
+    edge_weight : Tensor or None
+        Edge weights for ``edge_index``.
+    controls : sequence of Tensor or None
+        One control per step.
+    future_topologies : sequence of Data or None
+        Known graphs of the forecast steps.
+    history : sequence of Data or None
+        Earlier snapshots for delay models.
     topology_policy : {"auto", "recursive", "hold_last"}, optional
-        Same semantics as :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+        As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
 
     Returns
     -------
+    list of Data
+        One snapshot per forecast step.
 
-    list[Data]
-        Decoded forecast snapshots for the requested horizon."""
+    Raises
+    ------
+    ValueError
+        If ``steps`` is below 1.
+    """
     if steps < 1:
         msg = f"steps must be >= 1, got {steps}"
         raise ValueError(msg)
@@ -251,22 +253,22 @@ def _member_autoregressive_rollout(
 def _stack_member_features(
     member_rollouts: Sequence[Sequence[Data]],
 ) -> list[Tensor]:
-    """Stack member ``x`` tensors per step into ``(n_members, ...)`` tensors.
+    """Stack the forecasts of all members, step by step.
 
     Parameters
     ----------
     member_rollouts : sequence of sequence of Data
-        One rollout sequence per ensemble member.
+        One forecast per member.
 
     Returns
     -------
     list of Tensor
-        Per-step stacked features with leading member dimension.
+        One tensor with shape ``(M, num_nodes, num_features)`` per step.
 
     Raises
     ------
     ValueError
-        If rollouts are empty, unequal in length, or missing ``x``.
+        If there are no forecasts, their lengths differ, or ``x`` is missing.
     """
     if not member_rollouts:
         msg = "ensemble must contain at least one member rollout"
@@ -286,35 +288,85 @@ def _stack_member_features(
     return stacked
 
 
+def _epistemic_variance(features: Tensor) -> Tensor:
+    """Return the variance of a further member around the ensemble mean.
+
+    Parameters
+    ----------
+    features : Tensor
+        Member values with shape ``(M, ...)``.
+
+    Returns
+    -------
+    Tensor
+        ``s² (1 + 1/M)`` with the unbiased member variance ``s²``. Zero for one member.
+    """
+    members = features.shape[0]
+    if members < 2:
+        return torch.zeros_like(features[0])
+    return features.var(dim=0, unbiased=True) * (1.0 + 1.0 / members)
+
+
+def _student_t_half_width(
+    features: Tensor,
+    upper_probability: float,
+    *,
+    residual: Tensor | None,
+    residual_dof: float | None,
+) -> Tensor:
+    """Return the half-width of the Student-t interval.
+
+    Parameters
+    ----------
+    features : Tensor
+        Member values with shape ``(M, num_nodes, num_features)``.
+    upper_probability : float
+        Upper quantile level, for example ``0.95``.
+    residual : Tensor or None
+        Residual variance per feature, if calibrated.
+    residual_dof : float or None
+        Number of residuals used for ``residual``.
+
+    Returns
+    -------
+    Tensor
+        Half-widths with shape ``(num_nodes, num_features)``.
+    """
+    epistemic = _epistemic_variance(features.cpu().to(dtype=torch.float64))
+    aleatoric = torch.zeros_like(epistemic)
+    if residual is not None:
+        aleatoric = residual.expand_as(epistemic)
+    total = epistemic + aleatoric
+    # Welch-Satterthwaite: each variance carries its own degrees of freedom.
+    member_dof = max(features.shape[0] - 1, 1)
+    noise_dof = max(residual_dof or 1.0, 1.0)
+    spread = epistemic.square() / member_dof + aleatoric.square() / noise_dof
+    dof = torch.where(spread > 0.0, total.square() / spread, torch.ones_like(total))
+    half = student_t_quantile(upper_probability, dof.clamp_min(1.0)) * total.sqrt()
+    return half.to(device=features.device, dtype=features.dtype)
+
+
 class EnsembleGraphKoopmanModel:
-    """Deep ensemble of independently seeded GraphKoopman models.
+    """Ensemble of independently trained models with prediction intervals.
 
-    Aggregates member autoregressive forecasts into an empirical mean and
-    quantile interval. Each member rollout uses
-    :func:`~koopman_graph.graph_utils.autoregressive_latent_rollout` with the
-    same ``topology_policy`` as
-    :meth:`~koopman_graph.model.GraphKoopmanModel.predict`. Members remain
-    ordinary :class:`~koopman_graph.model.GraphKoopmanModel` instances:
-    spectrum, regularization, and ``koopman="graph"`` topology contracts are
-    unchanged.
-
-    This wrapper is a **power-user** type (``koopman_graph.uq``). It is not
-    re-exported on the root façade.
+    Build it from trained models, or create the members with :meth:`from_factory` and
+    train them with :meth:`fit`. Then call :meth:`calibrate_residuals` on held-out
+    sequences and :meth:`predict_interval`. Training costs grow in proportion to the
+    number of members. Five is a common choice.
 
     Parameters
     ----------
     members : sequence of GraphKoopmanModel
-        Independently initialized (and typically independently trained)
-        ensemble members. Must be non-empty.
+        Models with different random initialization, at least one.
     """
 
     def __init__(self, members: Sequence[GraphKoopmanModel]) -> None:
-        """Store ensemble members without copying model parameters.
+        """Store the members without copying them.
 
         Parameters
         ----------
         members : sequence of GraphKoopmanModel
-            Non-empty sequence of independently seeded models.
+            Models with different random initialization.
 
         Raises
         ------
@@ -325,6 +377,20 @@ class EnsembleGraphKoopmanModel:
             msg = "EnsembleGraphKoopmanModel requires at least one member"
             raise ValueError(msg)
         self._members = list(members)
+        self._residual_variance: Tensor | None = None
+        self._residual_count: Tensor | None = None
+
+    @property
+    def residual_variance(self) -> Tensor | None:
+        """Variance of the errors that the members do not explain.
+
+        Returns
+        -------
+        Tensor or None
+            Variances with shape ``(steps, num_features)`` in ``float64``, or ``None``
+            before :meth:`calibrate_residuals`.
+        """
+        return self._residual_variance
 
     @classmethod
     def from_factory(
@@ -334,22 +400,28 @@ class EnsembleGraphKoopmanModel:
         *,
         seeds: Sequence[int] | None = None,
     ) -> EnsembleGraphKoopmanModel:
-        """Build members by calling ``factory`` under distinct RNG seeds.
+        """Create the members by calling a factory with different random seeds.
 
         Parameters
         ----------
         factory : callable
-            Zero-argument callable returning a fresh
+            Function without arguments that returns a new
             :class:`~koopman_graph.model.GraphKoopmanModel`.
         n_members : int
-            Ensemble size (must be >= 1).
+            Number of members, at least 1.
         seeds : sequence of int or None, optional
-            One seed per member. When omitted, uses ``0 .. n_members-1``.
+            One seed per member. ``None`` (default) uses ``0, 1, ..., n_members - 1``.
 
         Returns
         -------
         EnsembleGraphKoopmanModel
-            Ensemble whose members were constructed under the given seeds.
+            Ensemble of untrained members.
+
+        Raises
+        ------
+        ValueError
+            If ``n_members`` is below 1, or ``seeds`` does not have ``n_members``
+            entries.
         """
         if n_members < 1:
             msg = f"n_members must be >= 1; got {n_members}"
@@ -370,23 +442,23 @@ class EnsembleGraphKoopmanModel:
 
     @property
     def members(self) -> tuple[GraphKoopmanModel, ...]:
-        """Ensemble members in construction order.
+        """Members in the order in which they were given.
 
         Returns
         -------
         tuple of GraphKoopmanModel
-            Immutable view of the stored members.
+            The models themselves, not copies.
         """
         return tuple(self._members)
 
     @property
     def n_members(self) -> int:
-        """Number of ensemble members.
+        """Number of members.
 
         Returns
         -------
         int
-            Ensemble size.
+            Number of models.
         """
         return len(self._members)
 
@@ -399,38 +471,37 @@ class EnsembleGraphKoopmanModel:
         member_factory: MemberFactory | None = None,
         **fit_kwargs: Any,
     ) -> list[FitHistory]:
-        """Fit each member independently (optionally under distinct seeds).
+        """Train every member on the same data.
 
         Parameters
         ----------
-        data_sequence
-            Training input forwarded to each member's ``fit``.
+        data_sequence : GraphSnapshotSequence or sequence
+            Training data, passed to the ``fit`` method of each member.
         seeds : sequence of int or None, optional
-            When provided, ``torch.manual_seed`` is set before each member
-            ``fit`` (sequential path), or forwarded to Ray workers (Ray
-            path). Length must equal :attr:`n_members`.
-        parallel_backend : {None, ``"sequential"``, ``"ray"``}, optional
-            Fitting orchestration. Default ``None`` / ``"sequential"`` keeps
-            the single-process loop (no Ray import). ``"ray"`` requires
-            ``member_factory`` and the ``[ray]`` extra; see
-            :func:`~koopman_graph.distributed.fit_ensemble_with_ray`.
+            Random seed set before training each member. ``None`` (default) continues
+            with the current random state. With ``"ray"`` it means ``0, 1, ...,
+            n_members - 1``.
+        parallel_backend : {None, "sequential", "ray"}, optional
+            ``None`` (default) and ``"sequential"`` train one member after the other.
+            ``"ray"`` creates new members with ``member_factory``, trains them in
+            parallel with :func:`~koopman_graph.distributed.fit_ensemble_with_ray`, and
+            copies their weights here. It needs the ``ray`` extra.
         member_factory : callable or None, optional
-            Zero-argument factory required when ``parallel_backend="ray"``.
-            Prefer a module-level callable for Ray serialization.
+            Function without arguments that returns a new model. Required for ``"ray"``.
+            Define it at module level so that Ray can send it to its workers.
         **fit_kwargs
-            Forwarded unchanged to
-            :meth:`~koopman_graph.model.GraphKoopmanModel.fit`.
+            Further arguments for :meth:`~koopman_graph.model.GraphKoopmanModel.fit`.
 
         Returns
         -------
         list of FitHistory
-            Per-member training histories in member order.
+            Training history of each member.
 
         Raises
         ------
         ValueError
-            If ``seeds`` length mismatches, ``parallel_backend`` is unknown,
-            or ``member_factory`` is missing for the Ray path.
+            If the number of seeds is wrong, ``parallel_backend`` is unknown, or
+            ``member_factory`` is missing for ``"ray"``.
         ImportError
             If ``parallel_backend="ray"`` and Ray is not installed.
         """
@@ -441,6 +512,9 @@ class EnsembleGraphKoopmanModel:
             )
             raise ValueError(msg)
 
+        # Residuals of the previous weights do not describe the new ones.
+        self._residual_variance = None
+        self._residual_count = None
         backend = "sequential" if parallel_backend is None else parallel_backend
         if backend == "sequential":
             histories: list[FitHistory] = []
@@ -475,6 +549,105 @@ class EnsembleGraphKoopmanModel:
         )
         raise ValueError(msg)
 
+    def calibrate_residuals(
+        self,
+        sequences: Sequence[Sequence[Data]],
+        *,
+        steps: int,
+        controls: Sequence[Sequence[Tensor] | None] | None = None,
+        topology_policy: str = "auto",
+    ) -> EnsembleGraphKoopmanModel:
+        """Estimate the forecast error that the spread of members does not explain.
+
+        Forecasts held-out sequences and compares the squared error of the ensemble mean
+        with the variance between members. The excess is stored and added to every later
+        interval.
+
+        Parameters
+        ----------
+        sequences : sequence of trajectories
+            Sequences that were not used for training. Errors on training data are too
+            small and would make the intervals too narrow. They must be complete: masks
+            are ignored, with a warning. With ``n_delays > 1`` the earlier snapshots are
+            taken as zero.
+        steps : int
+            Largest number of forecast steps to calibrate. :meth:`predict_interval` with
+            ``interval_rule="student_t"`` then accepts at most this many.
+        controls : sequence or None, optional
+            For each sequence, one control per transition.
+        topology_policy : {"auto", "recursive", "hold_last"}, optional
+            As for :meth:`predict`.
+
+        Returns
+        -------
+        EnsembleGraphKoopmanModel
+            This object, calibrated.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1, controls do not match the sequences, or no sequence
+            is long enough.
+
+        Notes
+        -----
+        The variance is averaged over nodes, starting points, and sequences, separately
+        for each step and feature. When nodes have different noise levels, use
+        :class:`~koopman_graph.uq.ConformalKoopmanUQ` with ``score="node_wise"``
+        instead. :meth:`save` does not store the variance, so calibrate again after
+        loading.
+        """
+        if steps < 1:
+            msg = f"steps must be >= 1, got {steps}"
+            raise ValueError(msg)
+        if controls is not None and len(controls) != len(sequences):
+            msg = (
+                "controls must align with sequences; "
+                f"got {len(controls)} vs {len(sequences)}"
+            )
+            raise ValueError(msg)
+        totals: list[Tensor | None] = [None] * steps
+        counts = torch.zeros(steps, dtype=torch.float64)
+        for index, sequence in enumerate(sequences):
+            warn_about_ignored_masks(sequence, "calibrate_residuals")
+            if self._members[0].is_continuous:
+                warn_about_ignored_times(
+                    sequence, float(self._members[0].time_step), "calibrate_residuals"
+                )
+            snapshots = list(sequence)
+            schedule = None if controls is None else controls[index]
+            for start in range(len(snapshots) - 1):
+                horizon = min(steps, len(snapshots) - 1 - start)
+                stacked = self._member_features(
+                    snapshots[start],
+                    horizon,
+                    controls=(
+                        None
+                        if schedule is None
+                        else list(schedule[start : start + horizon])
+                    ),
+                    topology_policy=topology_policy,
+                )
+                for h, features in enumerate(stacked):
+                    values = features.cpu().to(dtype=torch.float64)
+                    target = snapshots[start + h + 1].x
+                    if target is None:
+                        msg = "calibration snapshots must define node features x"
+                        raise ValueError(msg)
+                    error = target.to(values) - values.mean(dim=0)
+                    excess = error.square() - _epistemic_variance(values)
+                    total = excess.sum(dim=0).cpu()
+                    previous = totals[h]
+                    totals[h] = total if previous is None else previous + total
+                    counts[h] += excess.shape[0]
+        if any(total is None for total in totals):
+            msg = f"no calibration trajectory has {steps + 1} snapshots"
+            raise ValueError(msg)
+        summed = torch.stack([total for total in totals if total is not None])
+        self._residual_variance = (summed / counts.unsqueeze(1)).clamp_min(0.0)
+        self._residual_count = counts
+        return self
+
     def predict(
         self,
         initial_graph: Tensor | Data,
@@ -487,31 +660,32 @@ class EnsembleGraphKoopmanModel:
         *,
         topology_policy: str = "auto",
     ) -> list[Data]:
-        """Return the ensemble-mean autoregressive forecast.
+        """Forecast with the mean of all members.
 
         Parameters
         ----------
         initial_graph : Tensor or Data
-            Initial graph snapshot for the rollout.
+            Snapshot from which the forecast starts.
         steps : int
-            Number of future snapshots to predict.
+            Number of steps to forecast.
         edge_index : Tensor or None, optional
-            Edge index used when ``initial_graph`` is a feature tensor.
+            Edges, required when ``initial_graph`` is a tensor.
         edge_weight : Tensor or None, optional
-            Edge weights used when ``initial_graph`` is a feature tensor.
+            Edge weights for ``edge_index``.
         controls : sequence of Tensor or None, optional
-            Future controls for each member rollout.
+            One control per step.
         future_topologies : sequence of Data or None, optional
-            Known future topologies for hold-last rollout scheduling.
+            Known graphs of the forecast steps.
         history : sequence of Data or None, optional
-            Delay-embedding history for each member encode.
+            Earlier snapshots for delay models.
         topology_policy : {"auto", "recursive", "hold_last"}, optional
-            Same semantics as :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`. Default is
+            ``"auto"``.
 
         Returns
         -------
         list of Data
-            Ensemble-mean predicted snapshots.
+            Mean of the member forecasts, one snapshot per step.
         """
         interval = self.predict_interval(
             initial_graph,
@@ -523,53 +697,40 @@ class EnsembleGraphKoopmanModel:
             history=history,
             level=0.9,
             topology_policy=topology_policy,
+            interval_rule="quantile",
         )
         return interval.mean
 
-    def predict_interval(
+    def _member_features(
         self,
         initial_graph: Tensor | Data,
         steps: int,
+        *,
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
         controls: Sequence[Tensor] | None = None,
         future_topologies: Sequence[Data] | None = None,
         history: Sequence[Data] | None = None,
-        *,
-        level: float = 0.9,
         topology_policy: str = "auto",
-    ) -> PredictionInterval:
-        """Return mean and empirical quantile bounds across members.
+        templates: list[Data] | None = None,
+    ) -> list[Tensor]:
+        """Forecast with every member and stack the results.
 
         Parameters
         ----------
-        initial_graph : Tensor or Data
-            Initial graph snapshot for the rollout.
-        steps : int
-            Number of future snapshots to predict.
-        edge_index : Tensor or None, optional
-            Edge index used when ``initial_graph`` is a feature tensor.
-        edge_weight : Tensor or None, optional
-            Edge weights used when ``initial_graph`` is a feature tensor.
-        controls : sequence of Tensor or None, optional
-            Future controls for each member rollout.
-        future_topologies : sequence of Data or None, optional
-            Known future topologies for hold-last rollout scheduling.
-        history : sequence of Data or None, optional
-            Delay-embedding history for each member encode.
-        level : float, optional
-            Nominal central coverage in ``(0, 1)``. Default ``0.9`` uses the
-            5th and 95th empirical percentiles across members.
-        topology_policy : {"auto", "recursive", "hold_last"}, optional
-            Same semantics as :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+        initial_graph, steps, edge_index, edge_weight, controls
+            See :meth:`predict_interval`.
+        future_topologies, history, topology_policy
+            See :meth:`predict_interval`.
+        templates : list of Data or None, optional
+            List that receives the snapshots of the first member, for their graphs.
 
         Returns
         -------
-        PredictionInterval
-            Mean forecast plus lower/upper empirical quantiles.
+        list of Tensor
+            One ``(n_members, num_nodes, num_features)`` tensor per step.
         """
-        lower_q, upper_q = quantile_levels(level)
-        member_rollouts = [
+        rollouts = [
             _member_autoregressive_rollout(
                 member,
                 initial_graph,
@@ -583,19 +744,123 @@ class EnsembleGraphKoopmanModel:
             )
             for member in self._members
         ]
-        stacked = _stack_member_features(member_rollouts)
-        template = member_rollouts[0]
+        if templates is not None:
+            templates.extend(rollouts[0])
+        return _stack_member_features(rollouts)
+
+    def predict_interval(
+        self,
+        initial_graph: Tensor | Data,
+        steps: int,
+        edge_index: Tensor | None = None,
+        edge_weight: Tensor | None = None,
+        controls: Sequence[Tensor] | None = None,
+        future_topologies: Sequence[Data] | None = None,
+        history: Sequence[Data] | None = None,
+        *,
+        level: float = 0.9,
+        topology_policy: str = "auto",
+        interval_rule: IntervalRule = "student_t",
+    ) -> PredictionInterval:
+        """Forecast with lower and upper bounds.
+
+        Parameters
+        ----------
+        initial_graph : Tensor or Data
+            Snapshot from which the forecast starts.
+        steps : int
+            Number of steps to forecast.
+        edge_index : Tensor or None, optional
+            Edges, required when ``initial_graph`` is a tensor.
+        edge_weight : Tensor or None, optional
+            Edge weights for ``edge_index``.
+        controls : sequence of Tensor or None, optional
+            One control per step.
+        future_topologies : sequence of Data or None, optional
+            Known graphs of the forecast steps.
+        history : sequence of Data or None, optional
+            Earlier snapshots for delay models.
+        level : float, optional
+            Requested coverage in ``(0, 1)``. Default is ``0.9``.
+        topology_policy : {"auto", "recursive", "hold_last"}, optional
+            As for :meth:`~koopman_graph.model.GraphKoopmanModel.predict`. Default is
+            ``"auto"``.
+        interval_rule : {"student_t", "quantile"}, optional
+            ``"student_t"`` (default) uses ``mean ± t · sd`` with ``sd² = s² (1 + 1/M) +
+            σ²``, where ``s²`` is the variance between members and ``σ²`` is
+            :attr:`residual_variance`, zero until calibrated. The degrees of freedom
+            follow Welch and Satterthwaite. ``"quantile"`` uses quantiles of the members
+            and ignores ``σ²``. It is too narrow for small ensembles.
+
+        Returns
+        -------
+        PredictionInterval
+            Ensemble mean with lower and upper bounds. With one member and no
+            calibration the bounds equal the mean.
+
+        Raises
+        ------
+        ValueError
+            If ``interval_rule`` is unknown, or ``steps`` exceeds the number of
+            calibrated steps.
+
+        Notes
+        -----
+        The interval reaches ``level`` when the truth behaves like a further member plus
+        independent Gaussian noise. Without :meth:`calibrate_residuals` it leaves out
+        noise in the data and errors shared by all members, and is usually too narrow.
+        Check the result with :func:`~koopman_graph.uq.empirical_coverage`.
+        """
+        if interval_rule not in {"student_t", "quantile"}:
+            msg = (
+                "interval_rule must be 'student_t' or 'quantile', "
+                f"got {interval_rule!r}"
+            )
+            raise ValueError(msg)
+        lower_q, upper_q = quantile_levels(level)
+        residual = self._residual_variance if interval_rule == "student_t" else None
+        if residual is not None and steps > residual.shape[0]:
+            msg = (
+                f"steps={steps} exceeds the residual-calibrated horizon "
+                f"{residual.shape[0]}; call calibrate_residuals with more steps"
+            )
+            raise ValueError(msg)
+        template: list[Data] = []
+        stacked = self._member_features(
+            initial_graph,
+            steps,
+            edge_index=edge_index,
+            edge_weight=edge_weight,
+            controls=controls,
+            future_topologies=future_topologies,
+            history=history,
+            topology_policy=topology_policy,
+            templates=template,
+        )
 
         mean_snaps: list[Data] = []
         lower_snaps: list[Data] = []
         upper_snaps: list[Data] = []
         for step, features in enumerate(stacked):
             mean_x = features.mean(dim=0)
-            if features.shape[0] == 1:
+            if interval_rule == "student_t":
+                half = _student_t_half_width(
+                    features,
+                    upper_q,
+                    residual=None if residual is None else residual[step],
+                    residual_dof=(
+                        None
+                        if self._residual_count is None
+                        else float(self._residual_count[step])
+                    ),
+                )
+                lower_x = mean_x - half
+                upper_x = mean_x + half
+            elif features.shape[0] == 1:
                 lower_x = mean_x.clone()
                 upper_x = mean_x.clone()
             else:
-                # torch.quantile expects float; keep device/dtype of members.
+                # torch.quantile needs a floating-point type.
                 q = torch.tensor(
                     [lower_q, upper_q],
                     device=features.device,
@@ -619,15 +884,15 @@ class EnsembleGraphKoopmanModel:
         )
 
     def save(self, directory: str | Path) -> None:
-        """Persist each member via format-1 ``GraphKoopmanModel`` checkpoints.
+        """Save all members to a directory.
 
-        Writes ``member_XX.pt`` files plus ``ensemble_manifest.json`` under
-        ``directory``. Does not introduce a new checkpoint schema version.
+        Writes one ``member_XX.pt`` checkpoint per member and the file
+        ``ensemble_manifest.json``. The residual variance is not saved.
 
         Parameters
         ----------
         directory : str or Path
-            Destination directory (created when missing).
+            Directory to write to, created if missing.
         """
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
@@ -640,8 +905,6 @@ class EnsembleGraphKoopmanModel:
             "kind": "EnsembleGraphKoopmanModel",
             "n_members": self.n_members,
             "members": member_files,
-            # Members use the library format-1 baseline; this wrapper does not
-            # bump FORMAT_VERSION.
             "member_format": "GraphKoopmanModel.save",
         }
         (root / _MANIFEST_NAME).write_text(
@@ -661,16 +924,22 @@ class EnsembleGraphKoopmanModel:
         Parameters
         ----------
         directory : str or Path
-            Directory containing ``ensemble_manifest.json`` and member
-            checkpoints.
+            Directory written by :meth:`save`.
         map_location : str, torch.device, or None, optional
-            Forwarded to each member
+            Device for the members, as for
             :meth:`~koopman_graph.model.GraphKoopmanModel.load`.
 
         Returns
         -------
         EnsembleGraphKoopmanModel
-            Reconstructed ensemble.
+            The ensemble, without residual variance.
+
+        Raises
+        ------
+        FileNotFoundError
+            If ``directory`` does not contain the manifest written by :meth:`save`.
+        ValueError
+            If the manifest lists no members.
         """
         root = Path(directory)
         manifest_path = root / _MANIFEST_NAME

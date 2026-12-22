@@ -1,7 +1,6 @@
 """Exact references for reaction systems: equilibria, spectra, timescales.
 
-These are the oracle quantities that a learned Koopman operator can be
-checked against:
+Compare a fitted Koopman operator with these values:
 
 * :func:`conservation_laws` returns an orthonormal basis of the left
   nullspace of the stoichiometric matrix: every ``w`` with ``wᵀ N = 0``
@@ -14,7 +13,6 @@ checked against:
   and relaxation timescales ``-1 / Re(λ)``. It drops the
   ``num_species - rank(N)`` zero modes that conservation laws force.
 
-Pure PyTorch; importing this module does not import scipy or cantera.
 """
 
 from __future__ import annotations
@@ -39,7 +37,7 @@ _MAX_BACKTRACKS = 40
 
 @dataclass(frozen=True)
 class OracleSpectrum:
-    """Linearization of a reaction system at one state.
+    """Exact Jacobian, eigenvalues, and timescales of a reaction system at one state.
 
     Attributes
     ----------
@@ -79,7 +77,7 @@ class OracleSpectrum:
         Tensor
             ``float64`` tensor aligned with :attr:`dynamic_eigenvalues`:
             positive for decaying modes, ``inf`` when ``|Re(λ)|`` is within
-            :attr:`zero_tolerance` (a neutral centre, or a species drained
+            :attr:`zero_tolerance` (a neutral center, or a species drained
             onto a zero-flux boundary), and negative for growing modes.
             ``zero_tolerance = 0`` compares exactly.
         """
@@ -136,7 +134,7 @@ _ZERO_EIGENVALUE_RTOL = 100.0 * torch.finfo(torch.float64).eps
 def eigenvalue_timescales(
     eigenvalues: Tensor, *, zero_tolerance: float | None = None
 ) -> Tensor:
-    """Return relaxation timescales ``-1 / Re(λ)`` with numerical zeros as ``inf``.
+    """Convert Jacobian eigenvalues to relaxation times.
 
     Parameters
     ----------
@@ -163,7 +161,7 @@ def eigenvalue_timescales(
 
 
 def stoichiometric_rank(system: ReactionSystem) -> int:
-    """Return the rank of the stoichiometric matrix ``N``.
+    """Return the number of independent reactions.
 
     Parameters
     ----------
@@ -179,7 +177,7 @@ def stoichiometric_rank(system: ReactionSystem) -> int:
 
 
 def conservation_laws(system: ReactionSystem) -> Tensor:
-    """Return an orthonormal basis of conserved linear combinations.
+    """Return the combinations of concentrations that no reaction changes.
 
     Parameters
     ----------
@@ -200,11 +198,11 @@ def conservation_laws(system: ReactionSystem) -> Tensor:
     valid, and the one an SVD returns depends on the LAPACK build. The rows
     here are canonical instead: Gram-Schmidt in species order on the
     columns of the projector ``P = WᵀW``, which does not depend on the
-    starting basis. Row ``k`` is the normalized component of the ``k``-th
-    independent species unit vector inside the conserved subspace, with a
-    positive entry for that species. The same network therefore gives the
-    same ``W`` (to rounding) on every platform, which keeps dataset cards
-    reproducible.
+    starting basis. Row ``k`` is the ``k``-th independent species unit vector,
+    projected onto the conserved subspace, without its part along the earlier
+    rows, and normalized. Its entry for that species is positive. The same
+    network therefore gives the same ``W`` (to rounding) on every platform,
+    which keeps dataset cards reproducible.
     """
     return _stoichiometric_basis(system)[2]
 
@@ -217,7 +215,7 @@ def equilibrium(
     tol: float = 1e-12,
     max_iter: int = 100,
 ) -> Tensor:
-    """Return a steady state in the compatibility class of ``initial``.
+    """Return the steady state that has the same conserved totals as ``initial``.
 
     Parameters
     ----------
@@ -246,11 +244,13 @@ def equilibrium(
         ``P0`` the spectral projector onto the kernel of ``A``. That is the
         ``t → ∞`` limit from ``initial`` whenever the nonzero modes decay,
         also when the steady state in the class is not unique (e.g.
-        ``A → B`` and ``A → C`` split ``A`` in the ratio of their rates).
-        Entries within rounding of zero are set to zero.
+        ``A → B`` and ``A → C`` split ``A`` in the ratio of their rates),
+        and entries within rounding of zero are set to zero.
 
     Raises
     ------
+    TypeError
+        If ``initial`` or ``guess`` is not a floating tensor.
     ValueError
         If a linear system has no steady state (e.g. a feed accumulating
         into a species with no outflow) or no limiting one (a defective
@@ -286,12 +286,15 @@ def equilibrium(
 
         Parameters
         ----------
-        c
-            See signature.
+        c : Tensor
+            Concentrations ``(num_species,)``.
 
         Returns
         -------
-            See signature."""
+        Tensor
+            ``(num_species,)``: ``rank(N)`` projected rates, then the
+            conservation-law mismatches.
+        """
         return torch.cat([q.T @ system.time_derivative(c), w @ c - targets])
 
     start = c0 if guess is None else _state(system, guess, "guess")
@@ -335,7 +338,7 @@ def equilibrium(
 
 
 def oracle_spectrum(system: ReactionSystem, state: Tensor) -> OracleSpectrum:
-    """Linearize the mass-action field at ``state`` and split its spectrum.
+    """Compute the Jacobian of a reaction system at a state, and its eigenvalues.
 
     Parameters
     ----------
@@ -348,6 +351,13 @@ def oracle_spectrum(system: ReactionSystem, state: Tensor) -> OracleSpectrum:
     -------
     OracleSpectrum
         Jacobian, dynamic and conservation eigenvalues, and timescales.
+
+    Raises
+    ------
+    TypeError
+        If ``state`` is not a floating tensor.
+    ValueError
+        If ``state`` has the wrong shape or is not finite.
 
     Notes
     -----
@@ -376,7 +386,7 @@ def oracle_spectrum(system: ReactionSystem, state: Tensor) -> OracleSpectrum:
 
 
 def oracle_timescales(system: ReactionSystem, state: Tensor) -> Tensor:
-    """Return relaxation timescales at ``state``, slowest first.
+    """Return the relaxation times at a state, slowest first.
 
     Parameters
     ----------
@@ -404,14 +414,16 @@ def _gross_turnover(system: ReactionSystem, c: Tensor) -> Tensor:
 
     Parameters
     ----------
-    system
-        See signature.
-    c
-        See signature.
+    system : ReactionSystem
+        Reaction system.
+    c : Tensor
+        Concentrations with shape ``(num_species,)``.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Turnover with shape ``(num_species,)``.
+    """
     rates = system.reaction_rates(c)
     return rates @ (system.reactant_stoichiometry + system.product_stoichiometry)
 
@@ -428,12 +440,18 @@ def _require_stationary(
 
     Parameters
     ----------
-    system
-        See signature.
-    c
-        See signature.
-    flux_scale
-        See signature."""
+    system : ReactionSystem
+        Reaction system.
+    c : Tensor
+        Candidate steady state.
+    flux_scale : float, optional
+        Extra absolute scale for the tolerance. Default is ``0.0``.
+
+    Raises
+    ------
+    RuntimeError
+        If ``c`` is not a steady state of ``system``.
+    """
     net = system.time_derivative(c).abs()
     gross = _gross_turnover(system, c)
     allowed = _STATIONARY_RTOL * gross + _STATIONARY_ATOL * flux_scale
@@ -453,14 +471,15 @@ def _stoichiometric_basis(system: ReactionSystem) -> tuple[int, Tensor, Tensor]:
 
     Parameters
     ----------
-    system
-        See signature.
+    system : ReactionSystem
+        Reaction system.
 
     Returns
     -------
         ``(rank, q, w)`` with ``q`` of shape ``(num_species, rank)`` and the
         conservation laws ``w`` of shape ``(num_species - rank, num_species)``,
-        from one SVD; ``w`` is canonicalized (see :func:`conservation_laws`)."""
+        from one SVD; ``w`` is canonicalized (see :func:`conservation_laws`).
+    """
     _require_system(system)
     u, _vh, rank = _svd_rank(system.stoichiometric_matrix)
     return rank, u[:, :rank], _canonical_row_basis(u[:, rank:].T.contiguous())
@@ -479,15 +498,16 @@ def _canonical_row_basis(w: Tensor) -> Tensor:
 
     Parameters
     ----------
-    w
-        See signature.
+    w : Tensor
+        Matrix with orthonormal rows.
 
     Returns
     -------
         Orthonormal rows spanning the same subspace, chosen by Gram-Schmidt in
         coordinate order on the projector ``wᵀw`` (independent of which
         orthonormal ``w`` was passed), with round-off entries below
-        ``1e-12`` set to exactly zero."""
+        ``1e-12`` set to exactly zero.
+    """
     num_laws, num_species = int(w.shape[0]), int(w.shape[1])
     if num_laws == 0:
         return w
@@ -511,13 +531,14 @@ def _svd_rank(matrix: Tensor) -> tuple[Tensor, Tensor, int]:
 
     Parameters
     ----------
-    matrix
-        See signature.
+    matrix : Tensor
+        Matrix to decompose.
 
     Returns
     -------
         ``(u, vh, rank)``, with the ``torch.linalg.matrix_rank`` default
-        tolerance ``max(m, n) eps σ_max``."""
+        tolerance ``max(m, n) eps σ_max``.
+    """
     u, singular, vh = torch.linalg.svd(matrix, full_matrices=True)
     eps = torch.finfo(matrix.dtype).eps
     cutoff = max(matrix.shape) * eps * float(singular.max())
@@ -529,14 +550,21 @@ def _linear_equilibrium(system: ReactionSystem, c0: Tensor) -> Tensor:
 
     Parameters
     ----------
-    system
-        See signature.
-    c0
-        See signature.
+    system : ReactionSystem
+        Reaction system.
+    c0 : Tensor
+        Initial state.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Steady state reached from ``c0``.
+
+    Raises
+    ------
+    ValueError
+        If the concentrations do not approach a steady state from ``c0``.
+    """
     a, b = linear_rate_equations(system)
     particular = torch.linalg.lstsq(a, -b.unsqueeze(-1)).solution.squeeze(-1)
     scale = 1.0 + max(float(b.abs().max()), float(c0.abs().max()))
@@ -572,16 +600,26 @@ def _state(system: ReactionSystem, value: Tensor, name: str) -> Tensor:
 
     Parameters
     ----------
-    system
-        See signature.
-    value
-        See signature.
-    name
-        See signature.
+    system : ReactionSystem
+        Reaction system.
+    value : Tensor
+        State to check.
+    name : str
+        Argument name for the error message.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        State in double precision.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a floating-point tensor.
+    ValueError
+        If ``value`` does not have one entry per species, or has values that are not
+        finite.
+    """
     _require_system(system)
     if not isinstance(value, Tensor) or not value.is_floating_point():
         msg = f"{name} must be a floating-point Tensor"
@@ -602,8 +640,14 @@ def _require_system(system: object) -> None:
 
     Parameters
     ----------
-    system
-        See signature."""
+    system : object
+        Value to check.
+
+    Raises
+    ------
+    TypeError
+        If ``system`` is not a :class:`ReactionSystem`.
+    """
     if not isinstance(system, ReactionSystem):
         msg = f"system must be a ReactionSystem, got {type(system).__name__}"
         raise TypeError(msg)

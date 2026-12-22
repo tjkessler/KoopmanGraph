@@ -106,7 +106,7 @@ def test_bind_cochain_operator_on_degree3_tetrahedron() -> None:
         atol=_ATOL,
         rtol=0.0,
     )
-    with pytest.raises(ValueError, match="teaching MVP"):
+    with pytest.raises(ValueError, match="must be in"):
         boundary_operator(complex_, MAX_CELL_COMPLEX_DEGREE + 1)
 
 

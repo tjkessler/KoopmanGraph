@@ -651,8 +651,7 @@ def test_structural_k_cache_matches_forced_reassemble() -> None:
     torch.manual_seed(40)
     op = KoopmanOperator(4, parameterization="odo", init_mode="xavier", init_scale=0.1)
     cached = op.K.detach().clone()
-    op._assembled_k_cache = None
-    op._assembled_k_cache_key = None
+    op.clear_assembled_cache()
     rebuilt = op.K
     torch.testing.assert_close(cached, rebuilt, rtol=0.0, atol=0.0)
 
@@ -663,8 +662,7 @@ def test_structural_advance_matches_uncached_assembly() -> None:
     op = KoopmanOperator(3, parameterization="schur", init_mode="identity")
     z = torch.randn(5, 3)
     out_cached = op.advance(z)
-    op._assembled_k_cache = None
-    op._assembled_k_cache_key = None
+    op.clear_assembled_cache()
     out_fresh = op.advance(z)
     torch.testing.assert_close(out_cached, out_fresh, rtol=1e-6, atol=1e-6)
 

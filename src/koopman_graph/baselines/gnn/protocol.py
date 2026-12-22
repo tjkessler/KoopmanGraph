@@ -1,10 +1,8 @@
-"""Teaching forecaster protocol metadata for spatiotemporal GNN baselines.
+"""Record of how a neural baseline is meant to be evaluated.
 
-``ForecasterProtocol`` records the documented teaching split, horizon, and
-metric together with an explicit **non-empty** ``deviations`` tuple versus the
-primary paper / LibCity-style scripts. An empty deviation list is rejected:
-claiming zero deviation is the overclaim this package forbids for teaching
-ports.
+A :class:`ForecasterProtocol` names the lookback, horizon, split, and metric, and lists
+how the baseline differs from its paper. The list may not be empty, because every
+baseline here is a simplified version.
 """
 
 from __future__ import annotations
@@ -19,40 +17,33 @@ _ALLOWED_METRICS: frozenset[str] = frozenset({"mae", "rmse", "mape"})
 
 
 class EmptyProtocolDeviationsError(ValueError):
-    """Raised when a teaching forecaster protocol has an empty ``deviations`` tuple.
+    """Raised when a forecaster protocol lists no ``deviations``.
 
-    Teaching baselines must name at least one simplification or mismatch versus
-    the paper / reference training script. An empty tuple is treated as an
-    accidental leaderboard-parity claim.
-
-    Notes
-    -----
-    See class definition.
+    Each neural baseline is a simplified version of a published model and has to say how
+    it differs.
     """
 
 
 @dataclass(frozen=True)
 class ForecasterProtocol:
-    """Documented teaching protocol for a spatiotemporal GNN forecaster.
+    """Evaluation setup of a neural baseline, and its differences from the paper.
 
     Parameters
     ----------
     name : str
-        Short baseline identifier (e.g. ``"stgcn"``).
+        Short name, for example ``"stgcn"``.
     history_len : int
-        Temporal lookback length used by the teaching port.
+        Number of input snapshots.
     horizon : int
-        Evaluation forecast horizon the protocol claims (may differ from the
-        in-repo next-frame ``fit`` window objective — list that gap in
-        ``deviations`` when applicable).
+        Number of forecast steps to evaluate. ``fit`` trains on the next frame unless
+        ``rollout_horizon`` is set.
     train_ratio, val_ratio, test_ratio : float
         Temporal split fractions; must each lie in ``(0, 1]`` and sum to ``1``
         within absolute tolerance ``1e-6``.
     metric : {"mae", "rmse", "mape"}
-        Primary teaching metric name.
+        Metric to report.
     deviations : tuple of str
-        Non-empty list of simplifications or mismatches versus the paper /
-        LibCity-style protocol. Empty tuples raise
+        Differences from the paper. An empty tuple raises
         :class:`EmptyProtocolDeviationsError`.
     """
 
@@ -62,21 +53,21 @@ class ForecasterProtocol:
     train_ratio: float
     val_ratio: float
     test_ratio: float
-    """Validate field bounds and the non-empty deviations contract.
-
-Notes
------
-See signature.
-    """
     metric: ForecastMetric
     deviations: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        """Validate field bounds and the non-empty deviations contract.
+        """Check field ranges and that ``deviations`` is not empty.
 
-        Notes
-        -----
-        See signature."""
+        Raises
+        ------
+        ValueError
+            If a field is out of range, or an entry of ``deviations`` is empty.
+        TypeError
+            If a ratio is not a number.
+        EmptyProtocolDeviationsError
+            If ``deviations`` is empty.
+        """
         if not isinstance(self.name, str) or not self.name.strip():
             msg = "ForecasterProtocol.name must be a non-empty string"
             raise ValueError(msg)
@@ -115,9 +106,8 @@ See signature.
             deviations = self.deviations
         if len(deviations) == 0:
             msg = (
-                "ForecasterProtocol.deviations must be non-empty; teaching "
-                "baselines cannot claim zero deviation from a paper / LibCity "
-                "protocol"
+                "ForecasterProtocol.deviations must be non-empty; list how the "
+                "model or its training differs from the published version"
             )
             raise EmptyProtocolDeviationsError(msg)
         for index, item in enumerate(deviations):

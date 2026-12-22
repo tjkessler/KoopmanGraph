@@ -1,4 +1,4 @@
-"""Topology-blind VAMP-2 score precursor (Wu & Noé / VAMPnets).
+"""VAMP-2 score: how well features capture slow dynamics.
 
 Computes the empirical mean-free VAMP-2 score
 
@@ -8,10 +8,8 @@ Computes the empirical mean-free VAMP-2 score
         C_{00}^{-1/2} C_{01} C_{11}^{-1/2}
     \\bigr\\|_F^2
 
-on time-lagged feature matrices. This is a **topology-blind** precursor for
-use as an optional training term on flattened encoder latents. It is **not**
-GraphVAMPnets, a molecular-dynamics / Markov-state-model toolchain, or a
-deeptime interop layer — those belong to the 0.11 roadmap.
+on time-lagged feature matrices. Larger is better. The score needs no graph, and can be
+used on its own or as a training term on flattened latent states.
 
 References
 ----------
@@ -27,6 +25,31 @@ from __future__ import annotations
 
 import torch
 from torch import Tensor
+
+
+def _standardize_columns(centered: Tensor) -> Tensor:
+    """Scale centered columns to unit variance; constant columns become zero.
+
+    The VAMP-2 score is invariant to invertible linear feature transforms, so
+    this changes nothing in exact arithmetic. It makes the ridge a relative
+    one, which keeps the numerical score invariant to feature units too.
+
+    Parameters
+    ----------
+    centered : Tensor
+        Column-mean-centered features ``(n_samples, n_features)``.
+
+    Returns
+    -------
+    Tensor
+        Standardized features with the same shape.
+    """
+    variance = centered.square().mean(dim=0)
+    peak = variance.detach().max()
+    rounding = (10.0 * torch.finfo(centered.dtype).eps) ** 2
+    active = variance.detach() > rounding * peak
+    scale = torch.where(active, variance, torch.ones_like(variance)).sqrt()
+    return torch.where(active, centered / scale, torch.zeros_like(centered))
 
 
 def _symmetric_inverse_sqrt(matrix: Tensor, *, epsilon: float) -> Tensor:
@@ -57,12 +80,14 @@ def vamp2_score(
     *,
     epsilon: float = 1e-6,
 ) -> Tensor:
-    """Compute the mean-free empirical VAMP-2 score on lag pairs.
+    """Return the VAMP-2 score of two feature matrices one lag apart.
 
-    Feature matrices are column-mean-centered. Covariances use the ``1/n``
-    normalization common in VAMPnet implementations:
-
-    ``C00 = (X^T X) / n``, ``C01 = (X^T Y) / n``, ``C11 = (Y^T Y) / n``.
+    Feature matrices are column-mean-centered and scaled to unit variance.
+    Covariances use the ``1/n`` normalization common in VAMPnet
+    implementations: ``C00 = (X^T X) / n``, ``C01 = (X^T Y) / n``,
+    ``C11 = (Y^T Y) / n``. The scaling leaves the exact score unchanged and
+    makes ``epsilon`` relative, so rescaling a feature does not change the
+    result.
 
     Parameters
     ----------
@@ -71,8 +96,8 @@ def vamp2_score(
     y : Tensor
         Time-lagged features with the same shape as ``x``.
     epsilon : float, optional
-        Ridge on ``C00`` / ``C11`` and eigenvalue floor for the inverse
-        square-root. Default ``1e-6``.
+        Ridge on the unit-diagonal ``C00`` / ``C11`` and eigenvalue floor for
+        the inverse square-root (dimensionless). Default ``1e-6``.
 
     Returns
     -------
@@ -104,8 +129,14 @@ def vamp2_score(
         msg = "n_features must be positive"
         raise ValueError(msg)
 
-    x_centered = x - x.mean(dim=0, keepdim=True)
-    y_centered = y - y.mean(dim=0, keepdim=True)
+    # Covariances square the condition number, and in single precision nearly
+    # collinear features can score above their number.
+    dtype, device = x.dtype, x.device
+    if device.type == "mps":  # Apple GPUs have no double precision
+        x, y = x.cpu(), y.cpu()
+    x, y = x.double(), y.double()
+    x_centered = _standardize_columns(x - x.mean(dim=0, keepdim=True))
+    y_centered = _standardize_columns(y - y.mean(dim=0, keepdim=True))
     scale = 1.0 / float(n_samples)
     c00 = scale * (x_centered.mT @ x_centered)
     c01 = scale * (x_centered.mT @ y_centered)
@@ -113,7 +144,7 @@ def vamp2_score(
     c00_inv_sqrt = _symmetric_inverse_sqrt(c00, epsilon=epsilon)
     c11_inv_sqrt = _symmetric_inverse_sqrt(c11, epsilon=epsilon)
     koopman = c00_inv_sqrt @ c01 @ c11_inv_sqrt
-    return torch.sum(koopman * koopman)
+    return torch.sum(koopman * koopman).to(dtype=dtype, device=device)
 
 
 def vamp2_loss(
@@ -122,7 +153,7 @@ def vamp2_loss(
     *,
     epsilon: float = 1e-6,
 ) -> Tensor:
-    """Return ``-vamp2_score`` so gradient descent maximizes VAMP-2.
+    """Return the negative VAMP-2 score, to be minimized.
 
     Parameters
     ----------

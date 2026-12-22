@@ -1,11 +1,4 @@
-"""Identification backend protocol and encoding / operator snapshots.
-
-:class:`IdentificationBackend.fit_operator` is the plug-in for closed-form
-solvers. The default Adam ``fit`` path does not call this protocol.
-
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`.
-"""
+"""Input and output types of closed-form operator fits."""
 
 from __future__ import annotations
 
@@ -25,32 +18,31 @@ __all__ = [
 
 @dataclass(frozen=True)
 class LatentPairs:
-    """Consecutive latent encodings for a linear operator fit.
+    """Pairs of latent states one step apart.
 
-    ``z_t`` and ``z_next`` share ``shape``, dtype, and device. Trailing
-    width is the latent dimension :math:`d` (or :math:`N\\cdot d` when
-    flattened).
+    Both tensors have the same shape, data type, and device. The last axis is the latent
+    width :math:`d`, or :math:`N\\cdot d` for flattened networks.
 
     Attributes
     ----------
     z_t : Tensor
-        Encodings at time :math:`t`.
+        Latent states at time :math:`t`.
     z_next : Tensor
-        Encodings at time :math:`t+1`, same shape as ``z_t``.
+        Latent states at time :math:`t+1`.
     """
 
     z_t: Tensor
     z_next: Tensor
 
     def __post_init__(self) -> None:
-        """Validate matching shape, dtype, and device.
+        """Check that shape, data type, and device agree.
 
         Raises
         ------
         TypeError
             If either field is not a ``Tensor``.
         ValueError
-            If shape, dtype, or device differ.
+            If they differ.
         """
         z_t = self.z_t
         z_next = self.z_next
@@ -75,19 +67,18 @@ class LatentPairs:
 
 @dataclass(frozen=True)
 class OperatorSnapshot:
-    """Identified operator factors or a dense matrix.
+    """Operator found by a closed-form fit.
 
-    At least one of ``matrix``, ``k_self``, or ``k_nbr`` must be set.
-    Tensors are borrowed, not cloned.
+    At least one field is set. The tensors are not copied.
 
     Attributes
     ----------
     matrix : Tensor or None
-        Dense :math:`(n, n)` map on flattened latents.
+        Matrix with shape :math:`(n, n)` that advances latent states.
     k_self : Tensor or None
-        Shared self factor :math:`(d, d)`.
+        Matrix with shape :math:`(d, d)` acting on a node's own state.
     k_nbr : Tensor or None
-        Shared neighbor factor :math:`(d, d)`.
+        Matrix with shape :math:`(d, d)` acting on its neighbors.
     """
 
     matrix: Tensor | None = None
@@ -95,14 +86,14 @@ class OperatorSnapshot:
     k_nbr: Tensor | None = None
 
     def __post_init__(self) -> None:
-        """Validate presence and types of factor slots.
+        """Check that at least one field is a tensor.
 
         Raises
         ------
         TypeError
-            If a provided slot is not a ``Tensor``.
+            If a field is neither a tensor nor ``None``.
         ValueError
-            If every slot is ``None``.
+            If all fields are ``None``.
         """
         for name, value in (
             ("matrix", self.matrix),
@@ -119,13 +110,10 @@ class OperatorSnapshot:
 
 @runtime_checkable
 class IdentificationBackend(Protocol):
-    """Closed-form operator estimator on frozen encodings.
+    """Interface of classes that fit an operator to latent pairs.
 
-    Notes
-    -----
-    Implementers return an :class:`OperatorSnapshot`. Opt-in
-    ``fit(..., identification=...)`` calls
-    :func:`~koopman_graph.identification.identify_operator` by default.
+    :class:`~koopman_graph.identification.ClosedFormBackend` implements it with the
+    solvers of this package.
     """
 
     def fit_operator(
@@ -133,18 +121,18 @@ class IdentificationBackend(Protocol):
         encodings: LatentPairs,
         config: IdentificationConfig,
     ) -> OperatorSnapshot:
-        """Fit an operator snapshot from consecutive latent encodings.
+        """Fit an operator to latent pairs.
 
         Parameters
         ----------
         encodings : LatentPairs
-            Frozen ``z_t`` / ``z_next`` pairs.
+            Latent states before and after each step.
         config : IdentificationConfig
-            Solver name and ridge / selection options.
+            Solver and its options.
 
         Returns
         -------
         OperatorSnapshot
-            Dense map and/or factorized :math:`d\\times d` blocks.
+            The fitted operator.
         """
         ...

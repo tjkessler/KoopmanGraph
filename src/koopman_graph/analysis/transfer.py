@@ -1,35 +1,18 @@
-"""Measured cross-topology transfer evaluation.
+"""Measure how a model trained on one graph forecasts on another.
 
-Honesty contract
-----------------
-This module **measures** zero-shot and fine-tune transfer of factorized
-graph Koopman operators across a change in node count. It does **not**
-claim that transfer succeeds. Naming is deliberately
-``evaluate_topology_transfer`` rather than ``transfer()`` so callers cannot
-read the API as a success path.
+:func:`~koopman_graph.analysis.evaluate_topology_transfer` trains a graph operator and a
+per-node operator on the same data and scores both on a graph with a different number of
+nodes. The per-node operator has no coupling between nodes, so the comparison shows
+whether the learned coupling carries over to the new graph.
 
-The report always includes a mandatory ``pernode`` control. Transfer
-advantage follows the Appendix B contract: the subject configuration beats
-``pernode`` only when its transfer MSE is strictly less than the control by
-a documented tolerance :data:`TRANSFER_ADVANTAGE_EPSILON`. Negative advantage
-(``False``) is an expected and reportable outcome — as on the seeded
-path-diffusion fixture used by example 37.
+Three settings depend on the number of nodes and cannot be transferred:
 
-Incompatible configurations
----------------------------
-Some operator settings bind node cardinality and cannot transfer across a
-change in :math:`N`:
+* ``self_adaptive``: ``learn_topology="self_adaptive"``
+* ``orbit_partition``: explicit orbit ties or ``koopman_auto_orbits``
+* ``isotypic``: ``koopman_symmetry="isotypic"``
 
-* ``self_adaptive`` — ``learn_topology="self_adaptive"``
-* ``orbit_partition`` — explicit orbit ties or ``koopman_auto_orbits``
-* ``isotypic`` — ``koopman_symmetry="isotypic"`` (Aut orbit / isotypic ties)
-
-**Implicit presence** on the template model is listed in
-:attr:`TopologyTransferReport.excluded_configs` and evaluation continues
-without propagating those settings into rebuilt control models.
-
-**Explicit request** via ``request_excluded`` raises: callers cannot force
-an incompatible path into the transfer protocol.
+If the model you pass uses one of them, the evaluation runs without it and lists it in
+:attr:`TopologyTransferReport.excluded_configs`.
 """
 
 from __future__ import annotations
@@ -46,12 +29,11 @@ from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
 from koopman_graph.model import GraphKoopmanModel
 from koopman_graph.model.online_adaptation import freeze_modules
 
-# Absolute tolerance in the Appendix B transfer-advantage inequality.
-# Single source of truth — tests import this constant rather than duplicating.
+# Smallest reduction in transfer MSE that counts as an advantage.
 TRANSFER_ADVANTAGE_EPSILON: float = 1e-6
 
 _SUPPORTED_CONTROLS: frozenset[str] = frozenset({"graph", "pernode"})
-# Stable report / raise labels for N-binding configurations.
+# Settings that depend on the number of nodes, as named in reports and errors.
 _KNOWN_INCOMPATIBLE: tuple[str, ...] = (
     "self_adaptive",
     "orbit_partition",
@@ -69,31 +51,27 @@ __all__ = [
 
 @dataclass(frozen=True)
 class TopologyTransferReport:
-    """Structured result of a measured topology-transfer evaluation.
+    """Forecast errors on the training graph and on a new graph.
 
     Attributes
     ----------
     in_dist_mse : dict[str, float]
-        Mean multi-step MSE on the in-distribution holdout, keyed by control
-        kind (e.g. ``"graph"``, ``"pernode"``).
+        Mean squared forecast error on held-out data from the training graph, for each
+        operator kind (``"graph"``, ``"pernode"``).
     transfer_mse : dict[str, float]
-        Mean multi-step MSE on the transfer holdout (or finetune scored
-        suffix), keyed by control kind.
+        Mean squared forecast error on the new graph, for each operator kind.
     transfer_advantage : bool
-        ``True`` only when the subject configuration's transfer MSE beats the
-        ``pernode`` control by :data:`TRANSFER_ADVANTAGE_EPSILON` (Appendix B).
-        ``False`` is a valid measured outcome, not a failure of this API.
+        ``True`` when the graph operator beats the per-node operator on the new graph by
+        more than :data:`TRANSFER_ADVANTAGE_EPSILON`.
     excluded_configs : tuple[str, ...]
-        Incompatible configurations detected on the architecture template
-        (e.g. ``"self_adaptive"``, ``"orbit_partition"``, ``"isotypic"``).
-        Implicit presence is listed here and evaluation continues without
-        those settings; use ``request_excluded`` to raise instead of listing.
+        Settings of the model that were left out because they depend on the number of
+        nodes: ``"self_adaptive"``, ``"orbit_partition"``, or ``"isotypic"``.
     transfer_mode : {"zero_shot", "finetune_koopman"}
-        Evaluation mode that produced the report.
+        Whether the operator was used as trained or fine-tuned on the new graph.
     seed : int
-        RNG seed used for model construction and training.
+        Random seed for initialization and training.
     steps : int
-        Autoregressive rollout horizon used for MSE.
+        Number of forecast steps scored.
     """
 
     in_dist_mse: Mapping[str, float]
@@ -124,111 +102,89 @@ def evaluate_topology_transfer(
     finetune_lr: float | None = None,
     **fit_kwargs: Any,
 ) -> TopologyTransferReport:
-    """Measure topology transfer against a mandatory per-node control.
+    """Compare transfer to a new graph with and without node coupling.
 
-    Honesty contract
-    ----------------
-    This function evaluates transfer; it does **not** promise a transfer
-    advantage. The returned :attr:`TopologyTransferReport.transfer_advantage`
-    may be ``False``. Callers must not wrap this entry point as a success API.
+    Trains one model per entry of ``controls`` on ``train_sequence`` and scores it on
+    held-out data from the same graph and from a graph with another number of nodes. If
+    ``transfer_advantage`` is ``False``, the learned coupling does not help on the new
+    graph.
 
-    The ``model`` argument is an **architecture template**. For each kind in
-    ``controls``, a fresh :class:`~koopman_graph.model.GraphKoopmanModel` is
-    built (reinitialized encoder/decoder copies) and trained on
-    ``train_sequence``. Pre-trained weights on the template are not reused.
+    ``model`` supplies only the architecture. Every operator kind starts from newly
+    initialized weights, so weights already in ``model`` are not used.
 
-    Transfer modes
-    --------------
+    ``transfer_mode`` selects how the new graph is used:
+
     ``zero_shot``
-        Train on :math:`N_1`, score in-distribution and transfer holdouts with
-        no further adaptation.
+        Score the trained models on the new graph as they are.
     ``finetune_koopman``
-        Train on :math:`N_1`, freeze the encoder and decoder, fine-tune only
-        operator factors on a short :math:`N_2` burn-in prefix of
-        ``holdout_transfer``, then score the disjoint suffix. Every control
-        (including ``pernode``) receives the same burn-in budget.
+        Freeze the encoder and decoder, train the operator on the first
+        ``burn_in_timesteps`` snapshots of ``holdout_transfer``, and score the rest.
+        Every operator kind gets the same snapshots for fine-tuning.
 
-    Leakage rules (``finetune_koopman``)
-    ------------------------------------
-    The burn-in prefix and scored suffix are a contiguous split of
-    ``holdout_transfer`` and are therefore disjoint by construction. Fine-tune
-    uses only the burn-in prefix; transfer MSE uses only the scored suffix.
-    In-distribution MSE is measured after :math:`N_1` training and **before**
-    the :math:`N_2` fine-tune. Overlapping or empty slices raise.
+    The snapshots for fine-tuning and for scoring do not overlap. The error on the
+    training graph is measured before fine-tuning.
 
-    Incompatible configurations (raise vs list)
-    -------------------------------------------
-    Settings that bind node cardinality
-    (``self_adaptive``, ``orbit_partition``, ``isotypic``) cannot transfer
-    across a change in :math:`N`. Detection reads the template model — not
-    caller-supplied labels on ``controls``.
-
-    * **Implicit presence** on the template is recorded in
-      :attr:`TopologyTransferReport.excluded_configs` and evaluation continues
-      without propagating those settings into rebuilt control models.
-    * **Explicit request** via ``request_excluded`` raises
-      :class:`ValueError` naming the incompatible configuration.
+    ``self_adaptive``, ``orbit_partition``, and ``isotypic`` cannot be transferred. If
+    ``model`` uses them, they are left out and listed in
+    :attr:`TopologyTransferReport.excluded_configs`. Naming one in ``request_excluded``
+    raises an error instead.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Architecture template providing encoder/decoder structure and
-        ``latent_dim`` / ``time_step`` (and related construction attributes).
+        Model whose encoder, decoder, ``latent_dim``, ``time_step``, and operator
+        settings are copied.
     train_sequence : GraphSnapshotSequence or sequence
-        Training snapshots at the source node count :math:`N_1`.
+        Training snapshots on a graph with :math:`N_1` nodes.
     holdout_in_distribution : GraphSnapshotSequence or sequence
-        In-distribution holdout at :math:`N_1`.
+        Held-out snapshots on the training graph.
     holdout_transfer : GraphSnapshotSequence or sequence
-        Transfer holdout at a different node count :math:`N_2`. For
-        ``finetune_koopman``, the first ``burn_in_timesteps`` snapshots are the
-        burn-in prefix and the remainder is the scored suffix.
+        Snapshots on a graph with another number of nodes. For ``"finetune_koopman"``
+        they must cover ``burn_in_timesteps + steps + 1`` snapshots.
     steps : int, optional
-        Autoregressive rollout horizon for MSE. Default ``8``.
+        Number of forecast steps to score, starting from the first snapshot. Default is
+        ``8``.
     controls : tuple of str, optional
-        Operator kinds to train and compare. Must include ``"pernode"`` and at
-        least one subject kind (default ``("graph", "pernode")``). Supported
-        kinds for this MVP are ``"graph"`` and ``"pernode"``.
+        Operator kinds to train: ``"pernode"`` and ``"graph"``. Both are needed for the
+        comparison. Default is ``("graph", "pernode")``.
     transfer_mode : {"zero_shot", "finetune_koopman"}, optional
-        Evaluation mode. Default ``"zero_shot"``.
+        Whether to fine-tune on the new graph. Default is ``"zero_shot"``.
     seed : int, optional
-        RNG seed for model construction and training. Default ``0``.
+        Random seed for initialization and training. Default is ``0``.
     epochs : int, optional
-        :math:`N_1` training epochs forwarded to :meth:`GraphKoopmanModel.fit`.
-        Default ``100`` (example-37 protocol).
+        Training epochs on the first graph. Default is ``100``.
     lr : float, optional
-        Learning rate for :math:`N_1` training. Default ``5e-3``.
+        Learning rate on the first graph. Default is ``5e-3``.
     device : str or torch.device, optional
-        Training device. Default ``"cpu"``.
+        Device for training. Default is ``"cpu"``.
     request_excluded : tuple of str, optional
-        Explicit request to evaluate under named incompatible configurations.
-        Any known incompatible name raises. Default ``()``.
+        Settings that must be transferred. Naming one of the three settings above raises
+        an error, because none of them can be. Default is ``()``.
     burn_in_timesteps : int, optional
-        Length of the :math:`N_2` burn-in prefix for ``finetune_koopman``.
-        Ignored for ``zero_shot``. Default ``8``.
+        Number of snapshots used for fine-tuning, at least 2. Ignored for
+        ``"zero_shot"``. Default is ``8``.
     finetune_epochs : int, optional
-        Fine-tune epochs on the burn-in prefix. Default ``20``.
+        Epochs of fine-tuning. Default is ``20``.
     finetune_lr : float or None, optional
-        Learning rate for the operator-only fine-tune. When ``None``, uses
-        ``lr``. Default ``None``.
+        Learning rate of fine-tuning. ``None`` (default) uses ``lr``.
     **fit_kwargs
-        Additional keyword arguments forwarded to ``fit`` (both phases).
+        Further arguments for :meth:`~koopman_graph.model.GraphKoopmanModel.fit`, used
+        in both phases.
 
     Returns
     -------
     TopologyTransferReport
-        Frozen report with per-control MSEs, the Appendix B advantage flag,
-        and any implicitly excluded configs detected on the template.
+        Errors per operator kind and whether the graph operator had an advantage.
 
     Raises
     ------
     ValueError
-        If ``steps < 1``, ``controls`` omits ``"pernode"``, ``controls`` has no
-        subject kind, a control kind is unsupported, a holdout is too short,
-        burn-in / score slices would overlap or be empty, ``transfer_mode`` is
-        unknown, or ``request_excluded`` names a known incompatible
-        configuration.
+        If ``steps``, ``controls``, ``transfer_mode``, ``burn_in_timesteps``, or
+        ``finetune_epochs`` is invalid, a held-out sequence is too short, or
+        ``request_excluded`` is not empty.
     TypeError
-        If ``model`` is not a :class:`~koopman_graph.model.GraphKoopmanModel`.
+        If ``model`` is not a :class:`~koopman_graph.model.GraphKoopmanModel`, or a
+        sequence has several node types.
     """
     if not isinstance(model, GraphKoopmanModel):
         msg = (
@@ -325,37 +281,37 @@ def _run_zero_shot(
     device: str | torch.device,
     fit_kwargs: Mapping[str, Any],
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Train on N1 and score both holdouts with no further adaptation.
+    """Train on the first graph and score both held-out sequences.
 
     Parameters
     ----------
     template : GraphKoopmanModel
-        Architecture template for rebuilt control models.
+        Model that supplies the architecture.
     train : GraphSnapshotSequence
-        Source-topology training snapshots.
+        Training snapshots.
     hold_in : GraphSnapshotSequence
-        In-distribution holdout at the source node count.
+        Held-out snapshots on the training graph.
     hold_xfer : GraphSnapshotSequence
-        Transfer holdout at the target node count.
+        Snapshots on the new graph.
     control_kinds : tuple of str
         Operator kinds to train and score.
     steps : int
-        Autoregressive rollout horizon for MSE.
+        Number of forecast steps to score.
     seed : int
-        RNG seed for model construction and training.
+        Random seed for initialization and training.
     epochs : int
-        Training epochs forwarded to :meth:`GraphKoopmanModel.fit`.
+        Training epochs.
     lr : float
         Learning rate for training.
     device : str or torch.device
-        Training device.
+        Device for training.
     fit_kwargs : mapping
-        Additional keyword arguments forwarded to ``fit``.
+        Further arguments for ``fit``.
 
     Returns
     -------
     tuple of dict[str, float]
-        In-distribution and transfer MSE maps keyed by control kind.
+        Errors on the training graph and on the new graph, by operator kind.
     """
     in_dist_mse: dict[str, float] = {}
     transfer_mse: dict[str, float] = {}
@@ -385,43 +341,48 @@ def _run_finetune_koopman(
     finetune_lr: float,
     fit_kwargs: Mapping[str, Any],
 ) -> tuple[dict[str, float], dict[str, float]]:
-    """Train on N1, freeze encode/decode, fine-tune K on burn-in, score suffix.
+    """Train on the first graph, fine-tune the operator on the second, and score.
 
     Parameters
     ----------
     template : GraphKoopmanModel
-        Architecture template for rebuilt control models.
+        Model that supplies the architecture.
     train : GraphSnapshotSequence
-        Source-topology training snapshots.
+        Training snapshots.
     hold_in : GraphSnapshotSequence
-        In-distribution holdout scored before fine-tuning.
+        Held-out snapshots on the training graph, scored before fine-tuning.
     burn_in : GraphSnapshotSequence
-        Target-topology burn-in prefix for operator-only fine-tuning.
+        First snapshots on the new graph, used for fine-tuning.
     scored : GraphSnapshotSequence
-        Disjoint target-topology suffix used for transfer MSE.
+        Later snapshots on the new graph, used for scoring.
     control_kinds : tuple of str
         Operator kinds to train and score.
     steps : int
-        Autoregressive rollout horizon for MSE.
+        Number of forecast steps to score.
     seed : int
-        RNG seed for model construction and training.
+        Random seed for initialization and training.
     epochs : int
-        Initial training epochs on the source topology.
+        Training epochs on the first graph.
     lr : float
-        Learning rate for initial training.
+        Learning rate on the first graph.
     device : str or torch.device
-        Training device.
+        Device for training.
     finetune_epochs : int
-        Operator-only fine-tune epochs on ``burn_in``.
+        Epochs of fine-tuning, at least 1.
     finetune_lr : float
-        Learning rate for the fine-tune phase.
+        Learning rate of fine-tuning.
     fit_kwargs : mapping
-        Additional keyword arguments forwarded to ``fit``.
+        Further arguments for ``fit``.
 
     Returns
     -------
     tuple of dict[str, float]
-        In-distribution and transfer MSE maps keyed by control kind.
+        Errors on the training graph and on the new graph, by operator kind.
+
+    Raises
+    ------
+    ValueError
+        If ``finetune_epochs`` is below 1.
     """
     if finetune_epochs < 1:
         msg = f"finetune_epochs must be >= 1, got {finetune_epochs}"
@@ -453,21 +414,27 @@ def _split_burn_in_and_score(
     burn_in_timesteps: int,
     steps: int,
 ) -> tuple[GraphSnapshotSequence, GraphSnapshotSequence]:
-    """Split transfer holdout into disjoint burn-in prefix and scored suffix.
+    """Split a sequence into snapshots for fine-tuning and for scoring.
 
     Parameters
     ----------
     holdout_transfer : GraphSnapshotSequence
-        Full transfer holdout at the target node count.
+        Snapshots on the new graph.
     burn_in_timesteps : int
-        Length of the burn-in prefix (must be >= 2).
+        Number of snapshots for fine-tuning, at least 2.
     steps : int
-        Rollout horizon required on the scored suffix.
+        Number of forecast steps to score.
 
     Returns
     -------
     tuple[GraphSnapshotSequence, GraphSnapshotSequence]
-        ``(burn_in, scored)`` contiguous slices.
+        ``(burn_in, scored)``, consecutive and without overlap.
+
+    Raises
+    ------
+    ValueError
+        If ``burn_in_timesteps`` is below 2, or ``holdout_transfer`` has fewer than
+        ``burn_in_timesteps + steps + 1`` snapshots.
     """
     if burn_in_timesteps < 2:
         msg = (
@@ -486,8 +453,7 @@ def _split_burn_in_and_score(
         )
         raise ValueError(msg)
 
-    # Contiguous split [0, burn_in_timesteps) | [burn_in_timesteps, n) is
-    # disjoint by construction; the length check above is the leakage guard.
+    # The two slices share no snapshot; the length check above keeps both usable.
     burn_in = holdout_transfer.slice(0, burn_in_timesteps)
     scored = holdout_transfer.slice(burn_in_timesteps, n)
     _require_rollout_length(scored, steps=steps, name="scored transfer holdout")
@@ -495,17 +461,23 @@ def _split_burn_in_and_score(
 
 
 def _validate_controls(controls: tuple[str, ...]) -> tuple[str, ...]:
-    """Validate and return the control kinds tuple.
+    """Check the operator kinds to compare.
 
     Parameters
     ----------
     controls : tuple of str
-        Requested operator kinds; must include ``\"pernode\"`` and a subject.
+        Requested operator kinds. Must include ``"pernode"`` and one other kind.
 
     Returns
     -------
     tuple of str
-        Validated control kinds unchanged.
+        The same kinds.
+
+    Raises
+    ------
+    ValueError
+        If ``controls`` lacks ``"pernode"``, lists no other kind, or contains an unknown
+        kind.
     """
     if not controls:
         msg = "controls must be a non-empty tuple of operator kind strings"
@@ -526,26 +498,23 @@ def _validate_controls(controls: tuple[str, ...]) -> tuple[str, ...]:
     unknown = sorted({kind for kind in controls if kind not in _SUPPORTED_CONTROLS})
     if unknown:
         supported = ", ".join(sorted(_SUPPORTED_CONTROLS))
-        msg = (
-            f"unsupported control kind(s) {unknown!r}; "
-            f"supported for this MVP: {supported}"
-        )
+        msg = f"unsupported control kind(s) {unknown!r}; supported kinds: {supported}"
         raise ValueError(msg)
     return controls
 
 
 def _reject_requested_excluded(request_excluded: tuple[str, ...]) -> None:
-    """Raise when the caller explicitly requests an incompatible configuration.
+    """Raise when a setting that cannot be transferred is requested.
 
     Parameters
     ----------
     request_excluded : tuple of str
-        Incompatible configuration names explicitly requested by the caller.
+        Names of the requested settings.
 
     Raises
     ------
     ValueError
-        If any requested name is unknown or known to be incompatible.
+        If any name is given, whether known or unknown.
     """
     if not request_excluded:
         return
@@ -571,17 +540,17 @@ def _reject_requested_excluded(request_excluded: tuple[str, ...]) -> None:
 
 
 def _detect_excluded_configs(model: GraphKoopmanModel) -> tuple[str, ...]:
-    """Detect N-binding configs from the template model (not caller labels).
+    """List the settings of a model that depend on the number of nodes.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Architecture template inspected for incompatible settings.
+        Model to inspect.
 
     Returns
     -------
     tuple of str
-        Stable labels for detected incompatible configurations.
+        Names of the settings, as used in reports.
     """
     found: list[str] = []
     if getattr(model, "learn_topology", None) == "self_adaptive":
@@ -590,8 +559,7 @@ def _detect_excluded_configs(model: GraphKoopmanModel) -> tuple[str, ...]:
     koopman = getattr(model, "koopman", None)
     isotypic = bool(getattr(koopman, "isotypic_symmetry", False))
     if isotypic:
-        # Prefer the isotypic label; internal auto_orbits=True must not also
-        # report as a plain orbit_partition exclusion.
+        # Isotypic models also set auto_orbits; report them only once.
         found.append("isotypic")
     else:
         has_orbit = getattr(koopman, "orbit_partition", None) is not None
@@ -607,24 +575,24 @@ def _as_homogeneous_sequence(
     *,
     name: str,
 ) -> GraphSnapshotSequence:
-    """Resolve a sequence and require a homogeneous GraphSnapshotSequence.
+    """Convert the input to a sequence with one node type.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or sequence
-        Input snapshots or an already-resolved container.
+        Snapshots, as a sequence object or a list.
     name : str
-        Parameter name used in error messages.
+        Argument name used in the error message.
 
     Returns
     -------
     GraphSnapshotSequence
-        Resolved homogeneous snapshot sequence.
+        The snapshots as a sequence object.
 
     Raises
     ------
     TypeError
-        If resolution does not yield a :class:`GraphSnapshotSequence`.
+        If the snapshots have several node types.
     """
     resolved = resolve_sequence(sequence)
     if not isinstance(resolved, GraphSnapshotSequence):
@@ -642,21 +610,21 @@ def _require_rollout_length(
     steps: int,
     name: str,
 ) -> None:
-    """Require ``len(sequence) >= steps + 1`` for origin-0 rollout scoring.
+    """Check that a sequence is long enough to score ``steps`` steps.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence
-        Holdout sequence to validate.
+        Sequence to check.
     steps : int
-        Required rollout horizon.
+        Number of forecast steps to score.
     name : str
-        Parameter name used in error messages.
+        Argument name used in the error message.
 
     Raises
     ------
     ValueError
-        If the sequence is too short for an origin-0 rollout.
+        If the sequence has fewer than ``steps + 1`` snapshots.
     """
     if len(sequence) < steps + 1:
         msg = (
@@ -671,19 +639,19 @@ def _build_control_model(
     *,
     koopman: str,
 ) -> GraphKoopmanModel:
-    """Build a fresh model for ``koopman`` from an architecture template.
+    """Build a newly initialized model with another operator kind.
 
     Parameters
     ----------
     template : GraphKoopmanModel
-        Architecture template providing encoder/decoder structure.
+        Model that supplies the architecture.
     koopman : str
-        Built-in operator kind for the rebuilt model.
+        Operator kind of the new model.
 
     Returns
     -------
     GraphKoopmanModel
-        Fresh model with reinitialized encoder and decoder weights.
+        Model with new encoder, decoder, and operator weights.
     """
     encoder = copy.deepcopy(template.encoder)
     decoder = copy.deepcopy(template.decoder)
@@ -704,29 +672,84 @@ def _build_control_model(
         physics_preset=template.physics_preset,
         physics_lifting_fn=template.physics_lifting_fn,
         physics_position=template.physics_position,
+        **_operator_options(template, koopman),
     )
 
 
+def _operator_options(template: GraphKoopmanModel, koopman: str) -> dict[str, Any]:
+    """Return the template's operator settings that apply to another kind.
+
+    Parameters
+    ----------
+    template : GraphKoopmanModel
+        Model whose settings are copied.
+    koopman : str
+        Operator kind of the rebuilt model.
+
+    Returns
+    -------
+    dict
+        Arguments for the operator. Coupling settings are left out for kinds without
+        coupling.
+    """
+    names = {
+        "init_mode": "koopman_init_mode",
+        "init_scale": "koopman_init_scale",
+        "parameterization": "koopman_parameterization",
+        "max_spectral_radius": "koopman_max_spectral_radius",
+    }
+    if koopman in {"graph", "continuous_graph"}:
+        names |= {
+            "adjacency": "koopman_adjacency",
+            "filter_degree": "koopman_filter_degree",
+            "sparsity": "koopman_sparsity",
+        }
+    return {
+        argument: getattr(template.koopman, name)
+        for name, argument in names.items()
+        if hasattr(template.koopman, name)
+    }
+
+
 def _reinitialize_parameters(module: nn.Module) -> None:
-    """Reset parameters on every submodule that exposes ``reset_parameters``.
+    """Call ``reset_parameters`` on every submodule that has it.
 
     Parameters
     ----------
     module : nn.Module
-        Root module whose subtree is reinitialized.
+        Module to reinitialize.
+
+    Raises
+    ------
+    TypeError
+        If a submodule has parameters and no ``reset_parameters``, because it would keep
+        trained weights.
     """
 
     def _reset(sub: nn.Module) -> None:
-        """Call ``reset_parameters`` when present on a submodule.
+        """Reset one submodule if it supports it.
 
         Parameters
         ----------
         sub : nn.Module
-            Submodule visited during ``module.apply``.
+            Submodule to reset.
+
+        Raises
+        ------
+        TypeError
+            If it has parameters and cannot be reset.
         """
         reset = getattr(sub, "reset_parameters", None)
         if callable(reset):
             reset()
+        elif sub._parameters and not isinstance(
+            sub, (nn.ParameterList, nn.ParameterDict)
+        ):
+            msg = (
+                f"{type(sub).__name__} has parameters but no reset_parameters(), so it "
+                "would keep the weights of the trained model"
+            )
+            raise TypeError(msg)
 
     module.apply(_reset)
 
@@ -738,24 +761,34 @@ def _rollout_mse(
     *,
     steps: int,
 ) -> float:
-    """Mean per-step MSE over an origin-0 autoregressive rollout of ``steps``.
+    """Compute the mean squared error of one forecast.
 
     Parameters
     ----------
     model : GraphKoopmanModel
-        Fitted model used for prediction.
+        Fitted model.
     sequence : GraphSnapshotSequence
-        Holdout snapshots with at least ``steps + 1`` frames.
+        Snapshots, at least ``steps + 1``. The forecast starts from the first.
     steps : int
-        Rollout horizon.
+        Number of forecast steps.
 
     Returns
     -------
     float
-        Mean squared error averaged over rollout steps.
+        Mean squared error averaged over the steps.
+
+    Raises
+    ------
+    ValueError
+        If a predicted or observed snapshot has no node features.
     """
     model.eval()
-    preds = model.predict(sequence[0], steps)
+    controls = (
+        [sequence.control_at(step) for step in range(steps)]
+        if sequence.has_controls
+        else None
+    )
+    preds = model.predict(sequence[0], steps, controls=controls)
     errors: list[torch.Tensor] = []
     for horizon in range(steps):
         target = sequence[horizon + 1].x
@@ -766,5 +799,5 @@ def _rollout_mse(
                 f"and targets (horizon={horizon + 1})"
             )
             raise ValueError(msg)
-        errors.append(torch.mean((pred - target) ** 2))
+        errors.append(torch.mean((pred - target.to(pred.device)) ** 2))
     return float(torch.stack(errors).mean().item())

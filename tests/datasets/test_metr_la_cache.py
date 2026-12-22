@@ -87,16 +87,19 @@ def test_build_adjacency_matrix_skips_unknown_sensor_ids() -> None:
     assert adj[0, 1] > 0.0
 
 
-def test_adjacency_to_edge_index_builds_bidirectional_edges() -> None:
-    """Verify one-sided adjacency is mirrored into bidirectional edges."""
-    adj = np.array([[0.0, 1.0], [0.0, 0.0]], dtype=np.float32)
-    edge_index = adjacency_to_edge_index(adj)
-    edge_weight = adjacency_to_edge_weight(adj)
-    assert edge_index.shape == (2, 2)
-    assert edge_weight.shape == (2,)
-    assert edge_index[0, 0].item() == 0
-    assert edge_index[1, 0].item() == 1
-    assert edge_weight.tolist() == pytest.approx([1.0, 1.0])
+def test_adjacency_to_edge_index_keeps_one_way_links_unless_mirrored() -> None:
+    """One-way road links stay directed; mirroring is an explicit choice."""
+    adj = np.array(
+        [[0.0, 1.0, 0.0], [0.0, 0.0, 0.5], [0.0, 0.25, 0.0]],
+        dtype=np.float32,
+    )
+    assert adjacency_to_edge_index(adj).tolist() == [[0, 1, 2], [1, 2, 1]]
+    assert adjacency_to_edge_weight(adj).tolist() == pytest.approx([1.0, 0.5, 0.25])
+
+    mirrored = adjacency_to_edge_index(adj, mirror_one_way=True)
+    weight = adjacency_to_edge_weight(adj, mirror_one_way=True)
+    assert mirrored.tolist() == [[0, 1, 1, 2], [1, 0, 2, 1]]
+    assert weight.tolist() == pytest.approx([1.0, 1.0, 0.5, 0.25])
 
 
 def test_adjacency_to_edge_weight_aligns_with_edge_index() -> None:

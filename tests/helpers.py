@@ -38,7 +38,9 @@ def loaded_modules_after_import(module: str, roots: Iterable[str]) -> list[str]:
     """Import ``module`` in a fresh interpreter and report loaded ``roots``.
 
     A fresh interpreter is needed because the test session may already have
-    imported the modules under test through other tests.
+    imported the modules under test through other tests. Modules that PyTorch
+    Geometric loads by itself are left out: whether it loads SciPy depends on the
+    environment.
 
     Parameters
     ----------
@@ -54,10 +56,12 @@ def loaded_modules_after_import(module: str, roots: Iterable[str]) -> list[str]:
     """
     code = (
         "import importlib, json, sys\n"
+        "import torch_geometric\n"
+        "before = set(sys.modules)\n"
         f"importlib.import_module({module!r})\n"
         f"roots = {tuple(roots)!r}\n"
         "print(json.dumps(sorted(\n"
-        "    m for m in sys.modules\n"
+        "    m for m in set(sys.modules) - before\n"
         "    if m.split('.')[0] in roots\n"
         ")))\n"
     )

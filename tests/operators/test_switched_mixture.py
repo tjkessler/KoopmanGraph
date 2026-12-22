@@ -34,7 +34,8 @@ def test_switched_and_mixture_operator_surface() -> None:
     mixture = MixtureKoopmanOperator(3, num_modes=2)
     assert mixture.matrix.shape == (3, 3)
     assert mixture.bound_metric().ndim == 0
-    assert mixture.inverse_advance(z).shape == z.shape
+    with pytest.raises(ValueError, match="no inverse step"):
+        mixture.inverse_advance(z)
     assert mixture(z).shape == z.shape
 
 

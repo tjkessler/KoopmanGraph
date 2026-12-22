@@ -1,41 +1,20 @@
-"""Cell-complex boundary operators and Hodge Laplacians (teaching MVP).
+"""Cell complexes: graphs with triangles and tetrahedra.
 
-Supports oriented 0-, 1-, and 2-cells plus optional tetrahedral
-3-cells. Degrees above :data:`MAX_CELL_COMPLEX_DEGREE` (3) are
-refused. That ceiling is the in-repo TDL teaching depth — **not**
-TopologicX / TDA ecosystem parity (``TopoX2024``). Boundary ``B_1``
-reuses :func:`~koopman_graph.observables.boundary_incidence_b1`; the
-combinatorial graph Laplacian on 0-cells reuses
-:func:`~koopman_graph.observables.simplicial_one_laplacian_matvec`
-(the 0.10 simplicial helper named ``L_1 = B_1 B_1^T`` on node
-features — Hodge degree ``L_0`` here).
+:class:`~koopman_graph.nn.CellComplex` stores the cells.
+:func:`~koopman_graph.nn.boundary_operator` and
+:func:`~koopman_graph.nn.hodge_laplacian` return the matrices ``B_k`` and ``L_k`` of
+degree 0 to 3. :class:`~koopman_graph.nn.CellComplexGNNEncoder` and
+:class:`~koopman_graph.nn.CellComplexGNNDecoder` work on node features. For larger
+complexes use a dedicated library such as TopologicX (``TopoX2024``).
 
-:func:`order2_cochain_teaching` binds
-:class:`~koopman_graph.operators.CochainKoopmanOperator` to a filled
-triangle. The operator advances :math:`k\\le 1`; face latents may be
-stored. Sheaf restriction maps stay learned-optional on the sheaf
-peers (default diagonal).
+Orientation:
 
-Orientation convention
-----------------------
-* **1-cells.** Oriented ``edge_index`` columns ``(i → j)`` use the same
-  signed incidence as :func:`~koopman_graph.observables.boundary_incidence_b1`:
-  ``+1`` at the tail ``i`` and ``-1`` at the head ``j`` (one column per
-  undirected edge).
-* **2-cells.** Ordered triangular ``face_index`` columns ``(a, b, c)`` induce
-  the boundary cycle ``(a → b) + (b → c) + (c → a)``. Each induced edge
-  contributes ``+1`` / ``-1`` according to whether it agrees with the stored
-  1-cell orientation.
-* **3-cells.** Optional ``tetra_index`` columns ``(a, b, c, d)`` induce
-  the four triangular faces of a tetrahedron. This is the teaching
-  ceiling, not a general 3-complex library.
-
-Factory ``encoder="cell_complex"`` builds matched
-:class:`CellComplexGNNEncoder` / :class:`CellComplexGNNDecoder` peers that
-mix with Hodge ``L_0`` (reusing the 0.10 simplicial matvec). ``Data`` inputs
-**require** non-empty ``face_index`` (cell-complex identity); missing faces
-raise rather than silently behaving like a plain GNN. Checkpoint types are
-``cell_enc`` / ``cell_dec``. Latent Koopman operators stay linear.
+* An edge ``(i, j)`` has ``+1`` at ``i`` and ``-1`` at ``j``. Each undirected edge
+  is listed once.
+* A triangle ``(a, b, c)`` in ``face_index`` runs ``a → b → c → a``. Its three edges
+  must exist; an edge stored in the opposite direction counts as ``-1``.
+* A tetrahedron ``(a, b, c, d)`` in ``tetra_index`` has four triangles, which must
+  exist.
 """
 
 from __future__ import annotations
@@ -51,6 +30,8 @@ from torch_geometric.data import Data
 from koopman_graph.nn.gnn import (
     ActivationName,
     BaseGNNModule,
+    laplacian_scale,
+    layer_channels,
     validate_positive_dims,
 )
 from koopman_graph.observables import (
@@ -67,48 +48,44 @@ if TYPE_CHECKING:
 
 DecoderFn = Callable[[Tensor, Tensor, Tensor | None], Tensor]
 
-# Teaching MVP: 0-/1-/2-cells, optional 3-cells via tetra_index.
+# Vertices, edges, triangles, and tetrahedra.
 MAX_CELL_COMPLEX_DEGREE = 3
 
 
 def _validate_degree(k: int) -> None:
-    """Refuse degrees outside the teaching MVP range.
+    """Raise an error unless a cell degree is between 0 and 3.
 
     Parameters
     ----------
     k : int
-        Requested cell degree.
+        Degree to check.
 
     Raises
     ------
     ValueError
-        If ``k`` is outside ``[0, MAX_CELL_COMPLEX_DEGREE]``.
+        If ``k`` is out of range.
     """
     if k < 0 or k > MAX_CELL_COMPLEX_DEGREE:
         msg = (
-            f"cell-complex degree k must be in "
-            f"[0, {MAX_CELL_COMPLEX_DEGREE}], got {k}; "
-            f"teaching MVP supports 0-/1-/2-cells and optional 3-cells"
+            f"cell-complex degree k must be in [0, {MAX_CELL_COMPLEX_DEGREE}], got {k}"
         )
         raise ValueError(msg)
 
 
 @dataclass
 class CellComplex:
-    """Oriented cell complex with 0-/1-/2-cells and optional 3-cells.
+    """Nodes, oriented edges, triangles, and optional tetrahedra.
 
     Parameters
     ----------
     num_nodes : int
-        Number of 0-cells.
+        Number of nodes.
     edge_index : Tensor
-        Oriented 1-cells with shape ``(2, num_edges)``.
+        Edges with shape ``(2, num_edges)``, each listed once.
     face_index : Tensor or None, optional
-        Ordered triangular 2-cells with shape ``(3, num_faces)``, or
-        ``None`` / empty for a pure 1-skeleton.
+        Triangles with shape ``(3, num_faces)``. ``None`` means that there are none.
     tetra_index : Tensor or None, optional
-        Ordered tetrahedral 3-cells with shape ``(4, num_tets)``. The
-        teaching ceiling is :data:`MAX_CELL_COMPLEX_DEGREE`.
+        Tetrahedra with shape ``(4, num_tets)``. ``None`` means that there are none.
     """
 
     num_nodes: int
@@ -117,11 +94,13 @@ class CellComplex:
     tetra_index: Tensor | None = None
 
     def __post_init__(self) -> None:
-        """Validate topology tensors and freeze cloned copies.
+        """Check the cells and store copies of the tensors.
 
-        Notes
-        -----
-        Clones ``edge_index`` and coerces ``face_index`` in place.
+        Raises
+        ------
+        ValueError
+            If ``num_nodes`` is below 1, ``edge_index`` or ``tetra_index`` has the wrong
+            shape, or an edge uses a node that does not exist.
         """
         if self.num_nodes < 1:
             msg = f"num_nodes must be >= 1, got {self.num_nodes}"
@@ -162,52 +141,52 @@ class CellComplex:
 
     @property
     def num_edges(self) -> int:
-        """Number of oriented 1-cells.
+        """Number of edges.
 
         Returns
         -------
         int
-            Count of columns in ``edge_index``.
+            Number of columns of ``edge_index``.
         """
         return int(self.edge_index.shape[1])
 
     @property
     def num_faces(self) -> int:
-        """Number of ordered triangular 2-cells.
+        """Number of triangles.
 
         Returns
         -------
         int
-            Count of columns in ``face_index``.
+            Number of columns of ``face_index``.
         """
         assert self.face_index is not None
         return int(self.face_index.shape[1])
 
     @property
     def num_tets(self) -> int:
-        """Number of optional tetrahedral 3-cells.
+        """Number of tetrahedra.
 
         Returns
         -------
         int
-            Count of columns in ``tetra_index``, or ``0`` when absent.
+            Number of columns of ``tetra_index``.
         """
         if self.tetra_index is None:
             return 0
         return int(self.tetra_index.shape[1])
 
     def num_cells(self, k: int) -> int:
-        """Return the number of ``k``-cells.
+        """Return the number of cells of degree ``k``.
 
         Parameters
         ----------
         k : int
-            Cell degree in ``{0, 1, 2, 3}``.
+            Degree: 0 for nodes, 1 for edges, 2 for triangles, 3 for tetrahedra.
 
         Returns
         -------
         int
-            Number of ``k``-cells.
+            Number of cells.
         """
         _validate_degree(k)
         if k == 0:
@@ -220,12 +199,18 @@ class CellComplex:
 
 
 def _validate_undirected_edges_unique(edge_index: Tensor) -> None:
-    """Reject duplicate undirected edges (ambiguous ``B_2`` signs).
+    """Raise an error if an undirected edge is listed twice.
 
     Parameters
     ----------
-    edge_index
-        See signature."""
+    edge_index : Tensor
+        Edges with shape ``(2, num_edges)``.
+
+    Raises
+    ------
+    ValueError
+        If ``edge_index`` lists an edge twice, in the same or in opposite directions.
+    """
     num_edges = int(edge_index.shape[1])
     seen: set[tuple[int, int]] = set()
     for e in range(num_edges):
@@ -244,16 +229,18 @@ def _validate_undirected_edges_unique(edge_index: Tensor) -> None:
 def _oriented_edge_lookup(
     edge_index: Tensor,
 ) -> dict[tuple[int, int], tuple[int, float]]:
-    """Map oriented node pairs to ``(edge_column, sign)``.
+    """Map node pairs to the edge that joins them and its orientation.
 
     Parameters
     ----------
-    edge_index
-        See signature.
+    edge_index : Tensor
+        Edges with shape ``(2, num_edges)``.
 
     Returns
     -------
-        See signature."""
+    dict
+        From ``(i, j)`` to the column of the edge and ``+1`` or ``-1``.
+    """
     lookup: dict[tuple[int, int], tuple[int, float]] = {}
     for e in range(int(edge_index.shape[1])):
         i = int(edge_index[0, e])
@@ -269,29 +256,29 @@ def boundary_incidence_b2(
     *,
     num_nodes: int,
 ) -> Tensor:
-    """Build the signed boundary incidence ``B_2`` with shape ``(E, F)``.
+    """Return the matrix ``B_2`` that maps triangles to their edges.
 
-    Column ``f`` for ordered triangle ``(a, b, c)`` encodes the induced cycle
-    ``(a → b) + (b → c) + (c → a)`` relative to stored 1-cell orientations.
+    Column ``f`` has ``+1`` or ``-1`` for the three edges of triangle ``f``, depending
+    on whether the edge is stored in the direction in which the triangle runs.
 
     Parameters
     ----------
     edge_index : Tensor
-        Oriented 1-cells ``(2, E)``.
+        Edges with shape ``(2, E)``, each listed once.
     face_index : Tensor
-        Ordered triangles ``(3, F)``.
+        Triangles with shape ``(3, F)``.
     num_nodes : int
-        Number of 0-cells (used to validate ``face_index``).
+        Number of nodes, used to check the triangles.
 
     Returns
     -------
     Tensor
-        Dense signed incidence of shape ``(num_edges, num_faces)``.
+        Matrix with shape ``(num_edges, num_faces)``.
 
     Raises
     ------
     ValueError
-        If topology is invalid or a face edge is missing from ``edge_index``.
+        If the cells are invalid or an edge of a triangle is missing.
     """
     complex_ = CellComplex(
         num_nodes=num_nodes,
@@ -302,26 +289,25 @@ def boundary_incidence_b2(
 
 
 def boundary_operator(complex_: CellComplex, k: int) -> Tensor:
-    """Return the dense boundary matrix ``B_k`` of shape ``(n_{k-1}, n_k)``.
+    """Return the boundary matrix ``B_k``, which maps cells to their boundary cells.
 
     Parameters
     ----------
     complex_ : CellComplex
-        Oriented cell complex.
+        The complex.
     k : int
-        Boundary degree. ``k = 0`` returns an empty ``(0, n_0)`` matrix
-        (no ``(-1)``-cells). ``k ∈ {1, 2, 3}`` return ``B_1`` /
-        ``B_2`` / ``B_3``. ``k > 3`` is refused.
+        Degree of the cells. ``B_1`` maps edges to nodes, ``B_2`` triangles to edges,
+        and ``B_3`` tetrahedra to triangles. ``B_0`` has no rows.
 
     Returns
     -------
     Tensor
-        Dense ``float32`` boundary operator.
+        ``float32`` matrix with shape ``(n_{k-1}, n_k)``.
 
     Raises
     ------
     ValueError
-        If ``k`` is outside the teaching MVP range.
+        If ``k`` is not in 0 to 3.
     """
     _validate_degree(k)
     device = complex_.edge_index.device
@@ -333,7 +319,7 @@ def boundary_operator(complex_: CellComplex, k: int) -> Tensor:
             device=device,
         )
     if k == 1:
-        # Reuse 0.10 simplicial incidence — do not reimplement signs.
+        # The same signs as everywhere else in the package.
         return boundary_incidence_b1(
             complex_.edge_index,
             num_nodes=complex_.num_nodes,
@@ -371,21 +357,25 @@ def boundary_operator(complex_: CellComplex, k: int) -> Tensor:
 
 
 def _boundary_b3(complex_: CellComplex) -> Tensor:
-    """Build ``B_3`` with shape ``(n_faces, n_tets)``.
+    """Return the matrix ``B_3`` that maps tetrahedra to their triangles.
 
-    Each tetrahedron ``(a, b, c, d)`` contributes the four triangular faces
-    ``(a,b,c)``, ``(a,b,d)``, ``(a,c,d)``, ``(b,c,d)`` with alternating sign.
-    Missing faces raise.
+    Tetrahedron ``(a, b, c, d)`` has the triangles ``(a,b,c)``, ``(a,b,d)``,
+    ``(a,c,d)``, and ``(b,c,d)`` with alternating signs. A missing triangle is an error.
 
     Parameters
     ----------
     complex_ : CellComplex
-        Oriented cell complex with optional ``tetra_index``.
+        The complex.
 
     Returns
     -------
     Tensor
-        Incidence of shape ``(n_faces, n_tets)``.
+        Matrix with shape ``(n_faces, n_tets)``.
+
+    Raises
+    ------
+    ValueError
+        If a side of a tetrahedron is not listed in ``face_index``.
     """
     device = complex_.edge_index.device
     num_faces = complex_.num_faces
@@ -418,37 +408,37 @@ def _boundary_b3(complex_: CellComplex) -> Tensor:
 
 
 def hodge_laplacian(complex_: CellComplex, k: int) -> Tensor:
-    """Return the dense Hodge Laplacian ``L_k`` of shape ``(n_k, n_k)``.
+    """Return the Hodge Laplacian ``L_k`` on cells of degree ``k``.
 
-    Uses the standard combinatorial formula::
+    The definition is::
 
         L_k = B_k^T B_k + B_{k+1} B_{k+1}^T
 
-    with ``B_4 = 0``. Empty ``tetra_index`` keeps ``B_3`` empty so ``L_2``
-    matches the 2-cell MVP.
+    with ``B_4 = 0``. Its kernel counts holes: for ``k = 0`` connected components, for
+    ``k = 1`` loops that are not filled by triangles.
 
     Parameters
     ----------
     complex_ : CellComplex
-        Oriented cell complex.
+        The complex.
     k : int
-        Form degree in ``{0, 1, 2, 3}``.
+        Degree, from 0 to 3.
 
     Returns
     -------
     Tensor
-        Dense ``float32`` Hodge Laplacian.
+        ``float32`` matrix with shape ``(n_k, n_k)``.
 
     Raises
     ------
     ValueError
-        If ``k`` is outside ``[0, MAX_CELL_COMPLEX_DEGREE]``.
+        If ``k`` is not in 0 to 3.
     """
     _validate_degree(k)
     b_k = boundary_operator(complex_, k)
     down = b_k.transpose(0, 1) @ b_k
     if k == MAX_CELL_COMPLEX_DEGREE:
-        # No 3-cells: up-Laplacian vanishes.
+        # Without tetrahedra the second term is zero.
         return down
     b_next = boundary_operator(complex_, k + 1)
     up = b_next @ b_next.transpose(0, 1)
@@ -460,26 +450,30 @@ def hodge_laplacian_matvec(
     k: int,
     x: Tensor,
 ) -> Tensor:
-    """Apply ``L_k`` to cochain features without assembling when ``k = 0``.
+    """Multiply the Hodge Laplacian ``L_k`` by a vector or matrix.
 
-    For ``k = 0``, delegates to
-    :func:`~koopman_graph.observables.simplicial_one_laplacian_matvec` so the
-    0.10 simplicial path is not duplicated. For ``k ∈ {1, 2}`` uses the dense
-    :func:`hodge_laplacian`. For ``k = 3`` uses dense ``L_3``.
+    For ``k = 0`` the matrix is not built, so large graphs are possible. Other degrees
+    build the dense matrix.
 
     Parameters
     ----------
     complex_ : CellComplex
-        Oriented cell complex.
+        The complex.
     k : int
-        Form degree in ``{0, 1, 2, 3}``.
+        Degree, from 0 to 3.
     x : Tensor
-        Cochain features ``(n_k, channels)`` or ``(n_k,)``.
+        Values on the cells, with shape ``(n_k, channels)`` or ``(n_k,)``.
 
     Returns
     -------
     Tensor
         ``L_k @ x`` with the same shape as ``x``.
+
+    Raises
+    ------
+    ValueError
+        If ``x`` is not one- or two-dimensional, or does not have one row per cell of
+        dimension ``k``.
     """
     _validate_degree(k)
     if x.ndim == 1:
@@ -496,7 +490,7 @@ def hodge_laplacian_matvec(
         msg = f"Expected x with leading dim n_{k}={n_k}, got {x_mat.shape[0]}"
         raise ValueError(msg)
     if k == 0:
-        # Package 0.10 name ``L_1 = B_1 B_1^T`` on nodes == Hodge L_0 here.
+        # On nodes this function, despite its name, applies L_0 = B_1 B_1^T.
         out = simplicial_one_laplacian_matvec(
             complex_.edge_index,
             x_mat,
@@ -509,16 +503,19 @@ def hodge_laplacian_matvec(
 
 
 class CellComplexConv(nn.Module):
-    """One Hodge-``L_0`` mixing layer: ``Linear(L_0 @ x)``.
+    """Graph layer ``Linear(L_0 x)`` with the graph Laplacian ``L_0``.
 
     Parameters
     ----------
     in_channels : int
-        Input feature width.
+        Number of input features per node.
     out_channels : int
-        Output feature width.
+        Number of output features per node.
     residual : bool, optional
-        Add a residual skip when widths match. Default is ``False``.
+        Add the input to the output if both have the same width. Default is ``False``.
+    normalized : bool, optional
+        Divide by an upper bound on the largest eigenvalue of ``L_0``, so that stacked
+        layers do not amplify the signal. Default is ``False``.
     """
 
     def __init__(
@@ -527,41 +524,52 @@ class CellComplexConv(nn.Module):
         out_channels: int,
         *,
         residual: bool = False,
+        normalized: bool = False,
     ) -> None:
-        """Initialize the linear map after Hodge ``L_0`` mixing.
+        """Create the layer.
 
         Parameters
         ----------
-        in_channels
-            See signature.
-        out_channels
-            See signature.
-        residual
-            See signature."""
+        in_channels : int
+            Number of input features per node.
+        out_channels : int
+            Number of output features per node.
+        residual : bool, optional
+            Add the input to the output if both have the same width. Default is
+            ``False``.
+        normalized : bool, optional
+            Divide by an upper bound on the largest eigenvalue of ``L_0``. Default is
+            ``False``.
+        """
         super().__init__()
         self.in_channels = in_channels
         self.out_channels = out_channels
         self.residual = bool(residual) and in_channels == out_channels
+        self.normalized = normalized
         self.lin = nn.Linear(in_channels, out_channels)
 
     def forward(self, x: Tensor, edge_index: Tensor) -> Tensor:
-        """Apply Hodge ``L_0`` then a learned linear map.
+        """Apply the Laplacian and the linear map.
 
         Parameters
         ----------
-        x
-            See signature.
-        edge_index
-            See signature.
+        x : Tensor
+            Node features ``(num_nodes, in_channels)``.
+        edge_index : Tensor
+            Edges ``(2, num_edges)``, each listed once.
 
         Returns
         -------
-            See signature."""
+        Tensor
+            Node features ``(num_nodes, out_channels)``.
+        """
         mixed = simplicial_one_laplacian_matvec(
             edge_index,
             x,
             num_nodes=int(x.size(0)),
         )
+        if self.normalized:
+            mixed = mixed / laplacian_scale(edge_index)
         out = self.lin(mixed)
         if self.residual:
             out = out + x
@@ -575,53 +583,81 @@ def build_cell_complex_convs(
     num_layers: int,
     *,
     residual: bool = False,
+    normalized: bool = False,
 ) -> nn.ModuleList:
-    """Build a stack of :class:`CellComplexConv` layers.
+    """Create a stack of :class:`CellComplexConv` layers.
 
     Parameters
     ----------
-    in_channels
-        See signature.
-    hidden_channels
-        See signature.
-    out_channels
-        See signature.
-    num_layers
-        See signature.
-    residual
-        See signature.
+    in_channels : int
+        Number of input features per node.
+    hidden_channels : int
+        Width between layers. Not used with one layer.
+    out_channels : int
+        Number of output features per node.
+    num_layers : int
+        Number of layers, at least 1.
+    normalized : bool, optional
+        Divide each Laplacian by an upper bound on its largest eigenvalue.
+    residual : bool, optional
+        Add the input of a layer to its output where the widths match, except on the
+        last of several layers.
 
     Returns
     -------
-        See signature."""
+    nn.ModuleList
+        The layers, in order.
+    """
     if num_layers == 1:
         return nn.ModuleList(
-            [CellComplexConv(in_channels, out_channels, residual=residual)]
+            [
+                CellComplexConv(
+                    in_channels, out_channels, residual=residual, normalized=normalized
+                )
+            ]
         )
     layers: list[nn.Module] = [
-        CellComplexConv(in_channels, hidden_channels, residual=residual)
+        CellComplexConv(
+            in_channels, hidden_channels, residual=residual, normalized=normalized
+        )
     ]
     for _ in range(num_layers - 2):
         layers.append(
-            CellComplexConv(hidden_channels, hidden_channels, residual=residual)
+            CellComplexConv(
+                hidden_channels,
+                hidden_channels,
+                residual=residual,
+                normalized=normalized,
+            )
         )
-    layers.append(CellComplexConv(hidden_channels, out_channels, residual=False))
+    layers.append(
+        CellComplexConv(
+            hidden_channels, out_channels, residual=False, normalized=normalized
+        )
+    )
     return nn.ModuleList(layers)
 
 
 def _require_face_index(face_index: Tensor | None, *, num_nodes: int) -> Tensor:
-    """Require a non-empty triangular ``face_index`` for cell-complex peers.
+    """Check ``face_index`` and raise an error if it has no triangles.
 
     Parameters
     ----------
-    face_index
-        See signature.
-    num_nodes
-        See signature.
+    face_index : Tensor or None
+        Triangles with shape ``(3, num_faces)``.
+    num_nodes : int
+        Number of nodes.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        The checked triangles.
+
+    Raises
+    ------
+    ValueError
+        If ``face_index`` is ``None`` or has no triangles.
+    """
     if face_index is None:
         msg = (
             "data.face_index is required for CellComplexGNNEncoder / "
@@ -646,23 +682,30 @@ def _resolve_cell_complex_forward_inputs(
     *,
     require_faces: bool,
 ) -> tuple[Tensor, Tensor]:
-    """Resolve node features and oriented edges; optionally require faces.
+    """Return node features and edges, and check the triangles.
 
     Parameters
     ----------
-    x_or_data
-        See signature.
-    edge_index
-        See signature.
-    edge_weight
-        See signature.
-    require_faces
-        See signature.
+    x_or_data : Tensor or Data
+        Snapshot or node features.
+    edge_index : Tensor or None
+        Edges, for tensor input.
+    edge_weight : Tensor or None
+        Ignored.
+    require_faces : bool
+        Whether a snapshot must have triangles.
 
     Returns
     -------
-        See signature."""
-    del edge_weight  # unused — Hodge L_0 on the 1-skeleton
+    tuple of Tensor
+        Node features and edges.
+
+    Raises
+    ------
+    ValueError
+        If the node features or the edges are missing.
+    """
+    del edge_weight  # The Laplacian has no weights.
     if isinstance(x_or_data, Data):
         if x_or_data.x is None:
             msg = "data.x is required for CellComplexGNNEncoder / CellComplexGNNDecoder"
@@ -679,7 +722,7 @@ def _resolve_cell_complex_forward_inputs(
                 getattr(x_or_data, "face_index", None),
                 num_nodes=num_nodes,
             )
-            # Validate oriented complex (skeleton + faces) before mixing.
+            # Raises an error if triangles and edges do not fit together.
             CellComplex(
                 num_nodes=num_nodes,
                 edge_index=x_or_data.edge_index,
@@ -700,20 +743,30 @@ def _cell_complex_message_passing(
     x: Tensor,
     edge_index: Tensor,
 ) -> Tensor:
-    """Run stacked :class:`CellComplexConv` layers with hidden activations.
+    """Apply the Laplacian layers of an encoder or decoder.
 
     Parameters
     ----------
-    module
-        See signature.
-    x
-        See signature.
-    edge_index
-        See signature.
+    module : BaseGNNModule
+        Encoder or decoder that owns the layers.
+    x : Tensor
+        Node features ``(num_nodes, channels)``.
+    edge_index : Tensor
+        Edges ``(2, num_edges)``, each listed once.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Node features after the last layer.
+
+    Raises
+    ------
+    ValueError
+        If ``x`` is not two-dimensional, or does not have the number of columns that
+        ``module`` expects.
+    TypeError
+        If ``module`` contains another kind of layer.
+    """
     if x.ndim != 2:
         msg = (
             f"Expected x with shape (num_nodes, {module.input_dim_name}), "
@@ -733,18 +786,31 @@ def _cell_complex_message_passing(
                 f"got {type(conv).__name__}"
             )
             raise TypeError(msg)
-        x = conv(x, edge_index)
+        x = module.add_root_term(layer_idx, x, conv(x, edge_index))
         if layer_idx < len(module.convs) - 1:
             x = module.activation(x)
     return x
 
 
 class CellComplexGNNEncoder(BaseGNNModule):
-    """Cell-complex encoder mixing with Hodge ``L_0`` on node features.
+    """Encoder with graph Laplacian layers, for snapshots that carry triangles.
 
-    Notes
-    -----
-    See class definition."""
+    The layers are those of :class:`~koopman_graph.nn.SimplicialEncoder`: they act on
+    node features through ``L_0``. Snapshots need a non-empty ``face_index`` and must
+    list each undirected edge once. ``koopman="graph"`` expects both directions by
+    default, so use this encoder with ``koopman="pernode"``. The triangles are checked
+    but do not change the result. For operators on edges and triangles see
+    :func:`~koopman_graph.nn.hodge_laplacian`.
+
+    Attributes
+    ----------
+    in_channels : int
+        Number of features per node.
+    hidden_channels : int
+        Width between layers.
+    latent_dim : int
+        Number of latent coordinates per node.
+    """
 
     def __init__(
         self,
@@ -755,23 +821,32 @@ class CellComplexGNNEncoder(BaseGNNModule):
         num_layers: int = 2,
         activation: ActivationName = "relu",
         residual: bool = False,
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the cell-complex encoder stack.
+        """Create the encoder.
 
         Parameters
         ----------
-        in_channels
-            See signature.
-        hidden_channels
-            See signature.
-        latent_dim
-            See signature.
-        num_layers
-            See signature.
-        activation
-            See signature.
-        residual
-            See signature."""
+        in_channels : int
+            Number of features per node.
+        hidden_channels : int
+            Width between layers.
+        latent_dim : int
+            Number of latent coordinates per node.
+        num_layers : int, optional
+            Number of layers. Default is ``2``.
+        activation : {"relu", "sigmoid", "tanh"}, optional
+            Activation between layers. Default is ``"relu"``.
+        residual : bool, optional
+            Add the input of a layer to its output where the widths match, except on the
+            last of several layers. Default is ``False``.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features and
+            divides the Laplacian by a bound on its largest eigenvalue. Default is
+            ``True``. The Laplacian alone maps constant signals to zero, so the mean of
+            the state would be lost; ``False`` rebuilds models trained with release 0.16
+            or earlier.
+        """
         validate_positive_dims(
             in_channels=in_channels,
             hidden_channels=hidden_channels,
@@ -779,6 +854,7 @@ class CellComplexGNNEncoder(BaseGNNModule):
             num_layers=num_layers,
         )
         self.in_channels = in_channels
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.latent_dim = latent_dim
         self.residual = bool(residual)
@@ -793,6 +869,12 @@ class CellComplexGNNEncoder(BaseGNNModule):
                 latent_dim,
                 num_layers,
                 residual=residual,
+                normalized=root_weight,
+            ),
+            root_channels=(
+                layer_channels(in_channels, hidden_channels, latent_dim, num_layers)
+                if root_weight
+                else None
             ),
         )
 
@@ -802,20 +884,24 @@ class CellComplexGNNEncoder(BaseGNNModule):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Encode node features with Hodge ``L_0`` mixing.
+        """Map node features to latent coordinates.
 
         Parameters
         ----------
-        x_or_data
-            See signature.
-        edge_index
-            See signature.
-        edge_weight
-            See signature.
+        x_or_data : Tensor or Data
+            Snapshot with a non-empty ``face_index``, or node features ``(num_nodes,
+            in_channels)``.
+        edge_index : Tensor or None, optional
+            Edges ``(2, num_edges)``, each listed once. Required for tensor input,
+            ignored for ``Data``.
+        edge_weight : Tensor or None, optional
+            Ignored.
 
         Returns
         -------
-            See signature."""
+        Tensor
+            Latent coordinates ``(num_nodes, latent_dim)``.
+        """
         x, resolved_edges = _resolve_cell_complex_forward_inputs(
             x_or_data,
             edge_index,
@@ -826,11 +912,19 @@ class CellComplexGNNEncoder(BaseGNNModule):
 
 
 class CellComplexGNNDecoder(BaseGNNModule):
-    """Cell-complex decoder mixing with Hodge ``L_0`` on latent features.
+    """Decoder with graph Laplacian layers, for snapshots that carry triangles.
 
-    Notes
-    -----
-    See class definition."""
+    Counterpart of :class:`~koopman_graph.nn.CellComplexGNNEncoder`.
+
+    Attributes
+    ----------
+    latent_dim : int
+        Number of latent coordinates per node.
+    hidden_channels : int
+        Width between layers.
+    out_channels : int
+        Number of features per node.
+    """
 
     def __init__(
         self,
@@ -841,23 +935,32 @@ class CellComplexGNNDecoder(BaseGNNModule):
         num_layers: int = 2,
         activation: ActivationName = "relu",
         residual: bool = False,
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the cell-complex decoder stack.
+        """Create the decoder.
 
         Parameters
         ----------
-        latent_dim
-            See signature.
-        hidden_channels
-            See signature.
-        out_channels
-            See signature.
-        num_layers
-            See signature.
-        activation
-            See signature.
-        residual
-            See signature."""
+        latent_dim : int
+            Number of latent coordinates per node.
+        hidden_channels : int
+            Width between layers.
+        out_channels : int
+            Number of features per node.
+        num_layers : int, optional
+            Number of layers. Default is ``2``.
+        activation : {"relu", "sigmoid", "tanh"}, optional
+            Activation between layers. Default is ``"relu"``.
+        residual : bool, optional
+            Add the input of a layer to its output where the widths match, except on the
+            last of several layers. Default is ``False``.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features and
+            divides the Laplacian by a bound on its largest eigenvalue. Default is
+            ``True``. The Laplacian alone maps constant signals to zero, so the mean of
+            the state would be lost; ``False`` rebuilds models trained with release 0.16
+            or earlier.
+        """
         validate_positive_dims(
             latent_dim=latent_dim,
             hidden_channels=hidden_channels,
@@ -865,6 +968,7 @@ class CellComplexGNNDecoder(BaseGNNModule):
             num_layers=num_layers,
         )
         self.latent_dim = latent_dim
+        self.root_weight = root_weight
         self.hidden_channels = hidden_channels
         self.out_channels = out_channels
         self.residual = bool(residual)
@@ -879,6 +983,12 @@ class CellComplexGNNDecoder(BaseGNNModule):
                 out_channels,
                 num_layers,
                 residual=residual,
+                normalized=root_weight,
+            ),
+            root_channels=(
+                layer_channels(latent_dim, hidden_channels, out_channels, num_layers)
+                if root_weight
+                else None
             ),
         )
 
@@ -888,20 +998,24 @@ class CellComplexGNNDecoder(BaseGNNModule):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Decode latent features with Hodge ``L_0`` mixing.
+        """Map latent coordinates back to node features.
 
         Parameters
         ----------
-        x_or_data
-            See signature.
-        edge_index
-            See signature.
-        edge_weight
-            See signature.
+        x_or_data : Tensor or Data
+            Latent coordinates ``(num_nodes, latent_dim)``, or a snapshot that holds
+            them in ``x`` and has a non-empty ``face_index``.
+        edge_index : Tensor or None, optional
+            Edges ``(2, num_edges)``, each listed once. Required for tensor input,
+            ignored for ``Data``.
+        edge_weight : Tensor or None, optional
+            Ignored.
 
         Returns
         -------
-            See signature."""
+        Tensor
+            Node features ``(num_nodes, out_channels)``.
+        """
         x, resolved_edges = _resolve_cell_complex_forward_inputs(
             x_or_data,
             edge_index,
@@ -916,21 +1030,26 @@ def bind_cell_complex_decoder(
     edge_index: Tensor,
     face_index: Tensor,
 ) -> DecoderFn:
-    """Bind static oriented edges (faces validated at bind time).
+    """Return a decoder function with fixed edges, after checking the triangles.
 
     Parameters
     ----------
     decoder : CellComplexGNNDecoder
-        Cell-complex decoder instance.
+        The decoder.
     edge_index : Tensor
-        Static oriented edges ``(2, num_edges)``.
+        Edges ``(2, num_edges)``, each listed once.
     face_index : Tensor
-        Non-empty triangular faces ``(3, num_faces)``.
+        Triangles ``(3, num_faces)``, at least one.
 
     Returns
     -------
     callable
-        ``decoder(z, edge_index, edge_weight) -> Tensor`` for rollouts.
+        ``decode(z, edge_index, edge_weight) -> Tensor``, for forecasts.
+
+    Raises
+    ------
+    ValueError
+        If ``edge_index`` does not have shape ``(2, num_edges)``.
     """
     edges = edge_index.to(dtype=torch.long)
     if edges.ndim != 2 or edges.shape[0] != 2:
@@ -949,21 +1068,18 @@ def bind_cell_complex_decoder(
 
 @dataclass(frozen=True)
 class Order2CochainTeaching:
-    """Filled triangle bound to a :math:`k\\le 1` cochain operator.
+    """A filled triangle with an operator on its nodes and edges.
 
     Attributes
     ----------
     complex : CellComplex
-        Oriented 2-simplex (3 nodes, 3 edges, 1 face).
+        Three nodes, three edges, and one triangle.
     operator : CochainKoopmanOperator
-        Bound to the 1-skeleton. Not a factory kind; ``k=2`` is not
-        evolved.
+        Operator that advances values on nodes and edges.
     nilpotency : BoundaryNilpotencyReport
-        :math:`B_1 B_2\\approx 0` on this triangle
-        (``Lim2020Hodge``).
+        Check that :math:`B_1 B_2 = 0` (``Lim2020Hodge``).
     max_cell_degree : int
-        Always :data:`MAX_CELL_COMPLEX_DEGREE` (3). Documents the
-        teaching ceiling, not ecosystem parity (``TopoX2024``).
+        Highest supported degree, :data:`MAX_CELL_COMPLEX_DEGREE` (3).
     """
 
     complex: CellComplex
@@ -972,12 +1088,12 @@ class Order2CochainTeaching:
     max_cell_degree: int
 
     def __post_init__(self) -> None:
-        """Validate the documented cell-complex ceiling.
+        """Check ``max_cell_degree``.
 
         Raises
         ------
         ValueError
-            If ``max_cell_degree`` is not the teaching ceiling.
+            If it is not 3.
         """
         if int(self.max_cell_degree) != int(MAX_CELL_COMPLEX_DEGREE):
             msg = (
@@ -988,14 +1104,12 @@ class Order2CochainTeaching:
 
 
 def teaching_order2_triangle() -> CellComplex:
-    """Return the oriented filled triangle used as the order-2 path.
+    """Return a small example complex: one filled triangle.
 
     Returns
     -------
     CellComplex
-        Three 0-cells, three 1-cells, and one 2-cell. Combinatorial
-        incidence only — not a sheaf or TopologicX complex
-        (``Lim2020Hodge``, ``TopoX2024``).
+        Three nodes, three edges, and one triangle.
     """
     edge_index = torch.tensor([[0, 1, 0], [1, 2, 2]], dtype=torch.long)
     face_index = torch.tensor([[0], [1], [2]], dtype=torch.long)
@@ -1003,14 +1117,12 @@ def teaching_order2_triangle() -> CellComplex:
 
 
 def teaching_order3_tetrahedron() -> CellComplex:
-    """Return a filled tetrahedron at the cell-complex degree ceiling.
+    """Return a small example complex: one filled tetrahedron.
 
     Returns
     -------
     CellComplex
-        Four 0-cells, six 1-cells, four 2-cells, and one 3-cell.
-        :data:`MAX_CELL_COMPLEX_DEGREE` is 3. This is not a general
-        3-complex library (``TopoX2024``).
+        Four nodes, six edges, four triangles, and one tetrahedron.
     """
     edge_index = torch.tensor(
         [[0, 1, 0, 0, 1, 2], [1, 2, 2, 3, 3, 3]],
@@ -1035,34 +1147,30 @@ def bind_cochain_operator(
     latent_dim: int,
     use_cross_degree: bool = False,
 ) -> CochainKoopmanOperator:
-    """Bind a :math:`k\\le 1` cochain operator to a cell-complex 1-skeleton.
+    """Create an operator that advances values on the nodes and edges of a complex.
 
-    Face and tetra incidences stay on the complex for nilpotency
-    checks. The operator does not evolve :math:`k=2`. This hook lives
-    in ``nn`` because :mod:`koopman_graph.operators.cochain` must not
-    import ``nn``.
+    Triangles and tetrahedra stay on the complex but do not enter the operator.
 
     Parameters
     ----------
     complex_ : CellComplex
-        Oriented complex. ``edge_index`` and ``num_nodes`` bind
-        :math:`B_1`.
+        The complex.
     latent_dim : int
-        Shared node / edge feature width.
+        Number of coordinates per node and per edge.
     use_cross_degree : bool, optional
-        Enable incidence cross terms. Default ``False``.
+        Let nodes and edges influence each other through ``B_1``. Default is ``False``.
 
     Returns
     -------
     CochainKoopmanOperator
-        Operator on the 1-skeleton. Not a factory kind.
+        The operator, with the edges of the complex set.
 
     Raises
     ------
     TypeError
-        If ``complex_`` is not a :class:`CellComplex`.
+        If ``complex_`` is not a :class:`~koopman_graph.nn.CellComplex`.
     ValueError
-        If ``latent_dim`` or the 1-skeleton is invalid.
+        If ``latent_dim`` or the edges are invalid.
     """
     if not isinstance(complex_, CellComplex):
         msg = f"complex_ must be a CellComplex, got {type(complex_).__name__}"
@@ -1082,30 +1190,28 @@ def cell_complex_boundary_nilpotency(
     *,
     atol: float | None = None,
 ) -> BoundaryNilpotencyReport:
-    """Score :math:`B_1 B_2 \\approx 0` on a cell complex.
+    """Check that the boundary of a boundary vanishes: :math:`B_1 B_2 = 0`.
 
-    This is the cochain-operator hook for order-2 incidence. It does
-    not score :math:`B_2 B_3`; tetrahedra are ceiling fixtures only.
+    A large value means that triangles and edges are oriented inconsistently.
 
     Parameters
     ----------
     complex_ : CellComplex
-        Oriented complex with at least one 2-cell.
+        Complex with at least one triangle.
     atol : float or None, optional
-        Absolute entrywise tolerance. Default is the teaching
-        triangle floor ``1e-6``.
+        Largest entry that still counts as zero. Default is ``1e-6``.
 
     Returns
     -------
     BoundaryNilpotencyReport
-        Product, max absolute entry, and flag.
+        The product, its largest entry, and whether it counts as zero.
 
     Raises
     ------
     TypeError
-        If ``complex_`` is not a :class:`CellComplex`.
+        If ``complex_`` is not a :class:`~koopman_graph.nn.CellComplex`.
     ValueError
-        If the complex has no 2-cells.
+        If the complex has no triangles.
     """
     if not isinstance(complex_, CellComplex):
         msg = f"complex_ must be a CellComplex, got {type(complex_).__name__}"
@@ -1132,24 +1238,22 @@ def order2_cochain_teaching(
     latent_dim: int = 2,
     use_cross_degree: bool = False,
 ) -> Order2CochainTeaching:
-    """Build the order-2 teaching path and bind a cochain operator.
+    """Return a small working example of an operator on nodes and edges.
 
-    The filled triangle satisfies :math:`B_1 B_2\\approx 0` at atol
-    ``1e-6``. The bound operator advances node and edge latents only.
-    Sheaf restriction maps are not required. Cell-complex degree 3
-    remains the teaching ceiling (``Lim2020Hodge``, ``TopoX2024``).
+    It consists of a filled triangle and a
+    :class:`~koopman_graph.operators.CochainKoopmanOperator` for it.
 
     Parameters
     ----------
     latent_dim : int, optional
-        Shared node / edge width. Default ``2``.
+        Number of coordinates per node and per edge. Default is ``2``.
     use_cross_degree : bool, optional
-        Enable incidence cross terms. Default ``False``.
+        Let nodes and edges influence each other through ``B_1``. Default is ``False``.
 
     Returns
     -------
     Order2CochainTeaching
-        Triangle, bound operator, nilpotency report, and ceiling.
+        The triangle, the operator, and the check of :math:`B_1 B_2 = 0`.
 
     Raises
     ------

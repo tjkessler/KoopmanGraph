@@ -93,7 +93,7 @@ def test_mpc_controller_validation_solve_and_rollout(
     with pytest.raises(ValueError, match="control_dim"):
         _validate_mpc_model(discrete)
     graph_model = _tiny_model(koopman="graph")
-    with pytest.raises(ValueError, match="networked"):
+    with pytest.raises(ValueError, match="couple nodes"):
         _validate_mpc_model(graph_model)
     switched = _tiny_model(koopman="switched")
     with pytest.raises(TypeError, match="discrete KoopmanOperator"):

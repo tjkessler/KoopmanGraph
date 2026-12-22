@@ -1,40 +1,43 @@
-"""Diagonal process-noise helpers for ``dynamics_mode='stochastic'``.
+"""Learned process noise for discrete operators (``dynamics_mode="stochastic"``).
 
-Opt-in discrete maps use :math:`z \\mapsto Kz + \\varepsilon` with a learned
-diagonal covariance on stacked latents
-:math:`Q = I_N \\otimes \\mathrm{diag}(\\sigma^2)`, where
-:math:`\\sigma = \\mathrm{softplus}(\\texttt{process_log_std})`. Noise is applied
-in :meth:`~koopman_graph.operators.contract.KoopmanOperatorContract.advance`
-after the linear map; :meth:`forward` stays deterministic. Distinct from
-the opt-in :class:`~koopman_graph.operators.DriftDiffusionKoopman`
-Euler–Maruyama / Yosida stepper.
+Each step becomes ``z_next = K z + noise``. The noise is Gaussian and independent across
+nodes and latent dimensions, with one learned standard deviation per latent dimension.
+``operator.advance`` adds it; ``operator.forward`` returns the mean.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import torch
 from torch import Tensor, nn
 
 
 def softplus_inverse(value: float) -> float:
-    """Inverse of ``softplus`` for positive ``value``.
+    """Return ``x`` such that ``softplus(x)`` equals ``value``.
 
     Parameters
     ----------
     value : float
-        Positive softplus output.
+        Positive number.
 
     Returns
     -------
     float
-        Pre-image ``x`` with ``softplus(x) == value``.
+        Argument of ``softplus``.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not positive.
     """
     if value <= 0.0:
         msg = f"softplus_inverse requires a positive value, got {value}"
         raise ValueError(msg)
-    return float(math.log(math.expm1(value)))
+    # This form of log(exp(y) - 1) does not overflow.
+    return float(value + math.log(-math.expm1(-value)))
 
 
 def attach_process_noise(
@@ -43,26 +46,32 @@ def attach_process_noise(
     latent_dim: int,
     init_std: float = 1e-3,
 ) -> nn.Module:
-    """Register learned diagonal process-noise parameters on ``module``.
+    """Attach learned process noise to an operator.
+
+    :class:`~koopman_graph.KoopmanOperator`,
+    :class:`~koopman_graph.GraphKoopmanOperator`, and
+    :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator` then add noise in
+    ``advance``. Other operators ignore it. :class:`~koopman_graph.GraphKoopmanModel`
+    does this for ``dynamics_mode="stochastic"``.
 
     Parameters
     ----------
     module : nn.Module
-        Discrete Koopman operator that will apply noise in ``advance``.
+        Discrete Koopman operator, changed in place.
     latent_dim : int
-        Latent width ``d`` (shared across nodes).
+        Width of the latent state.
     init_std : float, optional
-        Initial ``softplus(process_log_std)`` scale. Default ``1e-3``.
+        Initial standard deviation of the noise. Default is ``1e-3``.
 
     Returns
     -------
     nn.Module
-        The same ``module`` (mutated in place) for fluent factory use.
+        The same ``module``.
 
     Raises
     ------
     ValueError
-        If ``latent_dim`` or ``init_std`` is invalid.
+        If ``latent_dim < 1`` or ``init_std <= 0``.
     """
     if latent_dim < 1:
         msg = f"latent_dim must be positive, got {latent_dim}"
@@ -79,17 +88,22 @@ def attach_process_noise(
 
 
 def process_noise_std(module: nn.Module) -> Tensor:
-    """Return per-latent standard deviations ``softplus(process_log_std)``.
+    """Return the standard deviation of the noise in each latent dimension.
 
     Parameters
     ----------
     module : nn.Module
-        Operator with ``process_log_std`` attached.
+        Operator with process noise attached.
 
     Returns
     -------
     Tensor
-        Positive std vector with shape ``(latent_dim,)``.
+        Positive values with shape ``(latent_dim,)``.
+
+    Raises
+    ------
+    AttributeError
+        If the operator has no process noise.
     """
     log_std = getattr(module, "process_log_std", None)
     if log_std is None:
@@ -104,22 +118,31 @@ def apply_process_noise(
     *,
     generator: torch.Generator | None = None,
 ) -> Tensor:
-    """Add diagonal Gaussian process noise to advanced latents.
+    """Add a random draw of the process noise to latent states.
 
     Parameters
     ----------
     z : Tensor
-        Post-linear latents with trailing dimension ``latent_dim``.
+        Latent states after the linear step, with last dimension ``latent_dim``.
     module : nn.Module
-        Operator providing ``process_log_std`` and ``process_noise_scale``.
+        Operator with process noise attached. Its ``process_noise_scale`` multiplies the
+        noise.
     generator : torch.Generator or None, optional
-        Optional RNG for reproducible draws.
+        Random generator for reproducible draws.
 
     Returns
     -------
     Tensor
-        Noisy latents with the same shape as ``z``. When
-        ``process_noise_scale == 0``, returns ``z`` unchanged.
+        Noisy latent states with the shape of ``z``. If ``process_noise_scale`` is
+        ``0``, ``z`` itself.
+
+    Raises
+    ------
+    ValueError
+        If the last dimension of ``z`` differs from the number of noise scales of
+        ``module``.
+    AttributeError
+        If the operator has no process noise.
     """
     scale = float(getattr(module, "process_noise_scale", 1.0))
     if scale == 0.0:
@@ -141,49 +164,149 @@ def maybe_apply_process_noise(
     *,
     generator: torch.Generator | None = None,
 ) -> Tensor:
-    """Apply process noise when ``module.stochastic`` is true.
+    """Add process noise if the operator has any.
 
     Parameters
     ----------
     z : Tensor
-        Post-linear latents.
+        Latent states after the linear step.
     module : nn.Module
-        Operator that may have stochastic process noise attached.
+        Operator with or without process noise.
     generator : torch.Generator or None, optional
-        Optional RNG.
+        Random generator for reproducible draws.
 
     Returns
     -------
     Tensor
-        Possibly noisy latents.
+        Latent states, with noise added when ``module`` is stochastic.
     """
     if not getattr(module, "stochastic", False):
         return z
     return apply_process_noise(z, module, generator=generator)
 
 
-def diagonal_process_covariance(log_std: Tensor, num_nodes: int) -> Tensor:
-    """Build stacked-state process covariance ``Q = I_N ⊗ diag(σ²)``.
+@contextmanager
+def suspend_process_noise(module: nn.Module) -> Iterator[None]:
+    """Make ``module.advance`` return the mean of the next state inside this context.
 
-    Matches the node-major stacking used by
+    Without it, ``advance`` of a stochastic operator returns a random draw. Filters and
+    moment propagation need the mean ``E[z_{t+1} | z_t]``. Operators without process
+    noise are unaffected.
+
+    Parameters
+    ----------
+    module : nn.Module
+        Koopman operator, stochastic or not.
+
+    Yields
+    ------
+    None
+        Control returns with ``process_noise_scale`` set to zero; the
+        previous scale is restored on exit.
+    """
+    if not getattr(module, "stochastic", False):
+        yield
+        return
+    previous = getattr(module, "process_noise_scale", 1.0)
+    module.process_noise_scale = 0.0
+    try:
+        yield
+    finally:
+        module.process_noise_scale = previous
+
+
+def process_noise_nll(
+    residual: Tensor,
+    module: nn.Module,
+    *,
+    mask: Tensor | None = None,
+    detach_residual: bool = True,
+) -> Tensor:
+    """Return the Gaussian negative log-likelihood of one-step latent residuals.
+
+    This term determines the noise scale: at the optimum ``σ_i² = E[residual_i²]``. A
+    mean-squared error on noisy draws cannot do that, because it is smallest for zero
+    noise.
+
+    Parameters
+    ----------
+    residual : Tensor
+        ``z_{t+1} - E[z_{t+1} | z_t]`` with trailing width ``latent_dim``.
+        Form the mean under :func:`suspend_process_noise`.
+    module : nn.Module
+        Operator with ``process_log_std`` attached.
+    mask : Tensor or None, optional
+        Boolean row mask matching ``residual.shape[:-1]``.
+    detach_residual : bool, optional
+        When ``True`` (default) the term trains only the noise scale. With
+        a trainable encoder the attached form is unbounded below, because
+        shrinking the latents shrinks the residual.
+
+    Returns
+    -------
+    Tensor
+        Mean NLL in nats per latent entry. Its gradient is rescaled; see the
+        notes.
+
+    Raises
+    ------
+    ValueError
+        If the trailing width does not match, or ``mask`` selects no rows.
+
+    Notes
+    -----
+    The value is the exact NLL. The gradient of each entry is multiplied by
+    the current ``σ²``, held constant (β-NLL with ``β = 1``; Seitzer et al.,
+    ICLR 2022, arXiv:2203.09168). With one scale per latent dimension the
+    optimum does not change. Without the factor, the gradient grows like ``1/σ³`` for
+    small ``σ``, which stalls adaptive optimizers when the scale starts far too small,
+    as it does by default.
+    """
+    std = process_noise_std(module).to(device=residual.device, dtype=residual.dtype)
+    if residual.shape[-1] != std.numel():
+        msg = (
+            "process_log_std width must match residual trailing dimension; "
+            f"got std={tuple(std.shape)} vs residual={tuple(residual.shape)}"
+        )
+        raise ValueError(msg)
+    values = residual.detach() if detach_residual else residual
+    if mask is not None:
+        values = values[mask.to(device=values.device, dtype=torch.bool)]
+        if values.numel() == 0:
+            msg = "process_noise_nll mask selects no rows"
+            raise ValueError(msg)
+    # Floor the scale so an exactly noise-free fit stays finite.
+    scale = std.clamp_min(torch.finfo(std.dtype).eps ** 0.5)
+    standardized = values / scale
+    entries = (
+        0.5 * standardized.square() + torch.log(scale) + 0.5 * math.log(2.0 * math.pi)
+    )
+    rescaled = scale.detach().square() * entries
+    return (entries.detach() + rescaled - rescaled.detach()).mean()
+
+
+def diagonal_process_covariance(log_std: Tensor, num_nodes: int) -> Tensor:
+    """Return the noise covariance ``I_N ⊗ diag(σ²)`` of the whole network.
+
+    The states are stacked node by node, as in
     :func:`~koopman_graph.uq.dense_nodewise_transition`.
 
     Parameters
     ----------
     log_std : Tensor
-        Log-std vector with shape ``(d,)`` (pre-softplus).
+        Parameter ``process_log_std`` with shape ``(d,)``. ``σ`` is its ``softplus``.
     num_nodes : int
         Number of nodes ``N``.
 
     Returns
     -------
     Tensor
-        Dense covariance with shape ``(N·d, N·d)``.
+        Covariance with shape ``(N·d, N·d)``.
 
     Raises
     ------
     ValueError
-        If ``num_nodes`` is invalid or ``log_std`` is not 1-D.
+        If ``num_nodes < 1`` or ``log_std`` is not a vector.
     """
     if num_nodes < 1:
         msg = f"num_nodes must be positive, got {num_nodes}"

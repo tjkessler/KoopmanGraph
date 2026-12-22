@@ -1,8 +1,7 @@
-"""0-dimensional persistence observables (core, no TDA extra required).
+"""Persistence of connected components in a point cloud (0-dimensional).
 
-Computes birth–death pairs of connected components on a pairwise distance
-filtration via union-find. Optional ``[tda]`` libraries are not required.
-This is not a persistent-homology library replacement.
+Connects points in order of increasing distance and records the distance at which
+components merge. Useful to describe how node latents or spectra cluster.
 """
 
 from __future__ import annotations
@@ -15,15 +14,15 @@ from torch import Tensor
 
 @dataclass(frozen=True)
 class PersistenceDiagram:
-    """0-dimensional persistence pairs.
+    """Birth and death distances of connected components.
 
     Attributes
     ----------
     pairs : Tensor
-        Shape ``(k, 2)`` with columns ``(birth, death)``. Infinite death is
-        replaced by the filtration diameter.
+        Shape ``(k, 2)`` with columns ``(birth, death)``, where ``k = n - 1`` for ``n``
+        points. The last remaining component never dies and is not listed.
     betti_0 : int
-        Number of components at filtration 0 (equals ``num_points``).
+        Number of components at distance 0, which is the number of points.
     """
 
     pairs: Tensor
@@ -31,17 +30,22 @@ class PersistenceDiagram:
 
 
 def pairwise_distance_filtration(points: Tensor) -> Tensor:
-    """Return pairwise distances.
+    """Compute the distances between all pairs of points.
 
     Parameters
     ----------
     points : Tensor
-        Point cloud ``(n, dim)``.
+        Points with shape ``(n, dim)``.
 
     Returns
     -------
     Tensor
-        Square distance matrix.
+        Distances with shape ``(n, n)``.
+
+    Raises
+    ------
+    ValueError
+        If ``points`` is not two-dimensional.
     """
     if points.ndim != 2:
         raise ValueError(f"points must have shape (n, dim), got {tuple(points.shape)}")
@@ -49,14 +53,14 @@ def pairwise_distance_filtration(points: Tensor) -> Tensor:
 
 
 def _union_find_parent(parent: list[int], index: int) -> int:
-    """Path-compressed find.
+    """Find the root of a node and shorten the path to it.
 
     Parameters
     ----------
     parent : list of int
-        Parent table mutated in place.
+        Parent of each node, changed in place.
     index : int
-        Node to resolve.
+        Node to look up.
 
     Returns
     -------
@@ -70,7 +74,7 @@ def _union_find_parent(parent: list[int], index: int) -> int:
 
 
 def persistence_diagram_0d(points: Tensor) -> PersistenceDiagram:
-    """Compute 0-dimensional persistence via Kruskal / union-find.
+    """Record the distances at which connected components of a point cloud merge.
 
     Parameters
     ----------
@@ -80,14 +84,21 @@ def persistence_diagram_0d(points: Tensor) -> PersistenceDiagram:
     Returns
     -------
     PersistenceDiagram
-        Birth–death pairs (births are 0 for this union-find).
+        One pair per merge, ordered by distance. Every birth is 0. If ``points``
+        requires gradients, the deaths do too.
+
+    Raises
+    ------
+    ValueError
+        If ``points`` is not two-dimensional.
     """
     distances = pairwise_distance_filtration(points)
     num_points = int(points.shape[0])
     parent = list(range(num_points))
-    pairs: list[list[float]] = []
+    merges: list[int] = []
     triu = torch.triu_indices(num_points, num_points, offset=1)
-    order = distances[triu[0], triu[1]].argsort()
+    candidates = distances[triu[0], triu[1]]
+    order = candidates.argsort()
     for loc in order.tolist():
         i = int(triu[0, loc])
         j = int(triu[1, loc])
@@ -95,32 +106,28 @@ def persistence_diagram_0d(points: Tensor) -> PersistenceDiagram:
         if pi == pj:
             continue
         parent[pi] = pj
-        pairs.append([0.0, float(distances[i, j])])
-        if len(pairs) == num_points - 1:
+        merges.append(loc)
+        if len(merges) == num_points - 1:
             break
-    diameter = float(distances.max()) if num_points else 0.0
-    if not pairs:
-        tensor = torch.zeros(0, 2, dtype=points.dtype)
-    else:
-        tensor = torch.tensor(pairs, dtype=points.dtype)
-        tensor[:, 1] = tensor[:, 1].clamp(max=diameter)
-    return PersistenceDiagram(pairs=tensor, betti_0=num_points)
+    deaths = candidates[merges]
+    pairs = torch.stack([torch.zeros_like(deaths), deaths], dim=1)
+    return PersistenceDiagram(pairs=pairs, betti_0=num_points)
 
 
 def betti_curve(diagram: PersistenceDiagram, thresholds: Tensor) -> Tensor:
-    """Count components still alive at each threshold.
+    """Count the connected components at each distance threshold.
 
     Parameters
     ----------
     diagram : PersistenceDiagram
-        0-dimensional diagram.
+        Diagram from :func:`persistence_diagram_0d`.
     thresholds : Tensor
-        Filtration values.
+        One-dimensional tensor of distances.
 
     Returns
     -------
     Tensor
-        Betti-0 counts aligned to ``thresholds``.
+        Number of components at each threshold, with the shape of ``thresholds``.
     """
     if diagram.pairs.numel() == 0:
         return torch.full_like(thresholds, float(diagram.betti_0))

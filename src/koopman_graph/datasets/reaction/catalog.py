@@ -1,4 +1,4 @@
-"""Small reference reaction systems with frozen defaults.
+"""Small reference reaction systems with fixed default parameters.
 
 Each constructor returns a validated
 :class:`~koopman_graph.datasets.reaction.ReactionSystem`. The default
@@ -12,18 +12,14 @@ meaningful for them.
 * :func:`reversible_dimerization`: closed, nonlinear ``2 A ⇌ A2``.
 * :func:`michaelis_menten`: closed ``E + S ⇌ ES → E + P``.
 * :func:`brusselator`: open; limit cycle when ``b > 1 + a²``.
-* :func:`lotka_volterra`: open; neutral centre (purely imaginary pair).
-
-Pure PyTorch; importing this module does not import scipy or cantera.
+* :func:`lotka_volterra`: open; neutral center (purely imaginary pair).
 """
 
 from __future__ import annotations
 
-import math
-
 import torch
 
-from koopman_graph.datasets.reaction.system import ReactionSystem
+from koopman_graph.datasets.reaction.system import ReactionSystem, _positive_float
 
 DEFAULT_CHAIN_RATE = 1.0
 """Rate of the first step of :func:`first_order_chain`."""
@@ -215,7 +211,7 @@ def brusselator(
     a: float = DEFAULT_BRUSSELATOR_PARAMS[0],
     b: float = DEFAULT_BRUSSELATOR_PARAMS[1],
 ) -> ReactionSystem:
-    """Return the Brusselator with reservoir species folded into rates.
+    """Return the Brusselator, an oscillating reaction system.
 
     Parameters
     ----------
@@ -259,7 +255,7 @@ def lotka_volterra(
     beta: float = DEFAULT_LOTKA_VOLTERRA_RATES[1],
     gamma: float = DEFAULT_LOTKA_VOLTERRA_RATES[2],
 ) -> ReactionSystem:
-    """Return the mass-action Lotka-Volterra predator-prey network.
+    """Return the Lotka-Volterra predator-prey system as mass-action reactions.
 
     Parameters
     ----------
@@ -274,7 +270,7 @@ def lotka_volterra(
     -------
     ReactionSystem
         Open system over ``(X, Y)``. The interior fixed point
-        ``(gamma / beta, alpha / beta)`` is a neutral centre with Jacobian
+        ``(gamma / beta, alpha / beta)`` is a neutral center with Jacobian
         eigenvalues ``± i sqrt(alpha gamma)``, so trajectories are closed
         orbits and the oracle timescale is infinite.
 
@@ -303,13 +299,13 @@ def _require_positive(*params: tuple[str, float]) -> None:
 
     Parameters
     ----------
-    *params
-        See signature.
+    *params : tuple of (str, float)
+        Names and values to check.
 
     Raises
     ------
-        See signature."""
+    ValueError
+        If a value is not finite and positive.
+    """
     for name, value in params:
-        if not math.isfinite(float(value)) or float(value) <= 0.0:
-            msg = f"{name} must be finite and > 0, got {value!r}"
-            raise ValueError(msg)
+        _positive_float(value, name)

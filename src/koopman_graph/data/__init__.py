@@ -1,69 +1,11 @@
-"""Utilities for spatiotemporal graph snapshot sequences.
+"""Snapshot sequences, splits, scaling, and sampling.
 
-Capability layout
------------------
-``containers``
-    ``GraphSnapshotSequence``, ``HeteroGraphSnapshotSequence``.
-``construction``
-    Array / dynamic-array / Hankel-window builders used by container
-    classmethods. Power-user submodule; not promoted on this package
-    ``__all__``.
-``validation``
-    Coercion and validation helpers for snapshot construction.
-``hetero_layout``
-    Stacked typed-node layout contract: ``node_type_slices``,
-    ``node_type_offsets``, ``latent_type_slices``,
-    ``validate_latent_dims``, ``latent_type_slices_from_dims``,
-    ``stacked_latent_numel``, ``stack_typed_features`` /
-    ``unstack_typed_features``, ``offset_edge_index``,
-    ``global_relation_edge_indices``, ``snapshot_num_nodes_dict``, and
-    ``mask_hetero_snapshot_features``.
-``trajectories``
-    ``MultiTrajectory``, ``as_multi_trajectory``, ``resolve_sequence``,
-    ``resolve_hetero_sequence``, ``SnapshotSequence``, and
-    ``resolve_pair_delta_t``.
-``batching``
-    Opt-in PyG ``Batch`` collate for independent homogeneous trajectories
-    (``BatchedGraphTrajectory``, ``collate_graph_trajectories``). Package
-    export; not on root ``__all__``. Must not import ``nn``.
-``graph_state``
-    Frozen ``GraphDynamicsConfig`` and ``GraphStateSnapshot`` supervision
-    records for opt-in graph-state closure. Package export; not on root
-    ``__all__``. Must not import ``nn``.
-``conditioning``
-    Frozen ``ConditioningContext`` and :func:`conditioning_at` for
-    per-snapshot :math:`(\\mu, t, u)` records. Homogeneous
-    ``parameter_trajectory`` only. Package export; not on root
-    ``__all__``. Must not import ``nn``. Distinct from switched /
-    mixture operators.
-``calendar``
-    :func:`~koopman_graph.data.diurnal_control_features` and
-    :func:`~koopman_graph.data.diurnal_phase_index` time-of-day
-    recipes for existing control / switched ``phase_index``. Package
-    export; not on root ``__all__``. Not a calendar serializer. Must
-    not import ``nn``.
-``remap``
-    :class:`~koopman_graph.data.EntityRemap` and
-    :func:`~koopman_graph.data.remap_node_features` for injective
-    placement into a finite :math:`N_{\\max}`. Not entity resolution;
-    unbounded growth is refused. Package export; not on root ``__all__``.
-``delay_windows``
-    Hankel-style stack / flatten / observation-mask helpers shared by
-    containers, ``nn.delay``, and model encode paths. Power-user submodule;
-    not promoted on this package ``__all__``.
-``sampling``
-    ``WindowSampler`` for fixed-length temporal windows;
-    ``NeighborWindowSampler`` for k-hop subgraph windows on large static
-    graphs (training approximation; not on root ``__all__``);
-    :func:`~koopman_graph.data.resolve_window_sampler` shared local /
-    distributed construction entry point;
-    :class:`~koopman_graph.data.WindowOrigin` /
-    :func:`~koopman_graph.data.build_window_index_list` for pure origin
-    planning (also used by distributed samplers).
-``splits``
-    ``TemporalSplit`` and :func:`temporal_split`.
-``rollout``
-    Shared rollout-origin resolution for training and forecast evaluation.
+Put a time series of node features and its graph into a
+:class:`~koopman_graph.GraphSnapshotSequence`.
+:func:`~koopman_graph.data.scaled_temporal_split` then splits it in time and
+standardizes it with statistics from the training part.
+:func:`~koopman_graph.data.missing_value_mask` marks missing readings, and
+:class:`~koopman_graph.data.MultiTrajectory` holds several recordings.
 """
 
 from koopman_graph.data.batching import (
@@ -100,6 +42,11 @@ from koopman_graph.data.hetero_layout import (
     unstack_typed_features,
     validate_latent_dims,
 )
+from koopman_graph.data.missing import (
+    detect_network_outage,
+    forward_fill,
+    missing_value_mask,
+)
 from koopman_graph.data.partition import (
     cluster_node_partition,
     induced_cluster_subgraph,
@@ -118,7 +65,13 @@ from koopman_graph.data.sampling import (
     build_window_index_list,
     resolve_window_sampler,
 )
-from koopman_graph.data.splits import TemporalSplit, temporal_split
+from koopman_graph.data.scaling import StandardScaler
+from koopman_graph.data.splits import (
+    ScaledTemporalSplit,
+    TemporalSplit,
+    scaled_temporal_split,
+    temporal_split,
+)
 from koopman_graph.data.trajectories import (
     MultiTrajectory,
     SnapshotSequence,
@@ -140,7 +93,9 @@ __all__ = [
     "MultiTrajectory",
     "NeighborWindowSampler",
     "RolloutStartIndices",
+    "ScaledTemporalSplit",
     "SnapshotSequence",
+    "StandardScaler",
     "TemporalSplit",
     "WindowLikeSampler",
     "WindowOrigin",
@@ -150,10 +105,13 @@ __all__ = [
     "collate_graph_trajectories",
     "cluster_node_partition",
     "conditioning_at",
+    "detect_network_outage",
     "diurnal_control_features",
     "diurnal_phase_index",
+    "forward_fill",
     "induced_cluster_subgraph",
     "iter_cluster_subgraphs",
+    "missing_value_mask",
     "remap_node_features",
     "global_relation_edge_indices",
     "graph_dynamics_from_mapping",
@@ -169,6 +127,7 @@ __all__ = [
     "resolve_rollout_start_indices",
     "resolve_sequence",
     "resolve_window_sampler",
+    "scaled_temporal_split",
     "snapshot_num_nodes_dict",
     "stack_typed_features",
     "stacked_latent_numel",

@@ -1,8 +1,7 @@
-"""Extended DMD baseline with polynomial, RBF, and kernel dictionaries.
+"""Extended dynamic mode decomposition with polynomial, RBF, and kernel dictionaries.
 
-Kernel dictionaries support exact center sections plus Nyström and random
-Fourier feature (RFF) approximations for medium-``T`` paths. Primary-source
-citations are deferred to Sphinx Phase 61 verification.
+Kernel dictionaries can be approximated by Nyström centers or random Fourier features,
+which keeps their width fixed when the number of snapshots grows.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from koopman_graph.baselines.base import (
     ClassicalBaseline,
     RankSpec,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_row_operator,
     flatten_snapshots,
@@ -38,16 +38,16 @@ KernelApproximation = Literal["centers", "nystrom", "random_features"]
 
 
 class EDMDBaseline(ClassicalBaseline):
-    """Extended DMD baseline with polynomial, RBF, or kernel dictionaries.
+    """Extended DMD: a linear map on a fixed set of nonlinear functions.
 
-    EDMD lifts flattened graph states into a fixed observable space, fits a
-    linear Koopman operator there, and learns a least-squares
-    ``reconstruction_matrix`` back to physical node features (not a GNN
-    decoder). Dictionary modes:
+    The flattened state is lifted by a fixed dictionary, a linear operator is fitted to
+    the lifted snapshots, and a second least-squares fit maps back to node features. Use
+    it when plain DMD fails because the dynamics are nonlinear. The dictionary modes
+    are:
 
     * ``polynomial`` — identity (``polynomial_degree=1``) or identity plus
-      elementwise squares (``polynomial_degree=2``); Williams et al. (2015)
-      EDMD with a monomial dictionary.
+      elementwise squares (``polynomial_degree=2``, no cross terms); Williams
+      et al. (2015) EDMD with a monomial dictionary.
     * ``rbf`` — explicit Gaussian radial basis functions centered on a subset
       of training states (``num_centers``, ``length_scale``).
     * ``kernel`` — dictionary of kernel sections ``k(x, c_i)`` against training
@@ -56,14 +56,12 @@ class EDMDBaseline(ClassicalBaseline):
       ``kernel_approximation="nystrom"`` or ``"random_features"`` for fixed-width
       lifts on medium ``T``.
 
-    All modes remain **topology-blind**: snapshots are flattened and graph
-    edges are ignored during fit/predict (topology is only copied onto
-    predicted ``Data`` objects).
+    Nonlinear dictionaries also contain the constant function by default.
+    Without it a system with a nonzero fixed point, such as
+    ``x_next = a x + b``, has no finite-dimensional invariant subspace in the
+    dictionary.
 
-    Satisfies :class:`~koopman_graph.protocols.ForecastModel` and the narrower
-    :class:`~koopman_graph.protocols.UncontrolledForecastModel` peer set.
-    ``predict`` accepts a PyG ``Data`` snapshot only (not raw feature tensors)
-    and does not take controls or future topologies.
+    The dictionary acts on the flattened state, so edges are ignored.
 
     Parameters
     ----------
@@ -79,7 +77,8 @@ class EDMDBaseline(ClassicalBaseline):
     polynomial_degree : {1, 2}, optional
         Used when ``dictionary="polynomial"``. Default is ``2``.
     num_centers : int or None, optional
-        Number of RBF / kernel centers drawn uniformly from training snapshots.
+        Number of RBF / kernel centers, taken from the training snapshots at even
+        spacing in time.
         ``None`` selects ``min(32, T)`` for ``rbf`` and all ``T`` snapshots for
         ``kernel`` center sections. Ignored for ``polynomial``.
     length_scale : float, optional
@@ -98,13 +97,18 @@ class EDMDBaseline(ClassicalBaseline):
         Default is ``None``.
     kernel_approximation : {"centers", "nystrom", "random_features"}, optional
         Kernel lift when ``dictionary="kernel"`` and ``kernel != "linear"``.
-        Default ``"centers"`` preserves the exact section path. Nyström and
-        RFF require a non-linear kernel dictionary.
+        ``"centers"`` (default) evaluates the kernel at the centers. ``"nystrom"``
+        needs a nonlinear kernel and ``"random_features"`` the Gaussian one.
     num_features : int or None, optional
         Feature width for Nyström / RFF (default ``min(32, T)``). Nyström also
         uses this as the landmark count when ``num_centers`` is ``None``.
     feature_seed : int or None, optional
         RNG seed for RFF weights. Default ``0`` when RFF is used.
+    include_constant : bool or None, optional
+        Append the constant observable (Koopman eigenvalue 1). ``None``
+        (default) means ``True`` for nonlinear dictionaries and ``False`` for
+        the two identity lifts (``polynomial_degree=1``, ``kernel="linear"``)
+        that reproduce DMD. Set it to ``True`` there for affine DMD.
     """
 
     def __init__(
@@ -123,6 +127,7 @@ class EDMDBaseline(ClassicalBaseline):
         kernel_approximation: KernelApproximation = "centers",
         num_features: int | None = None,
         feature_seed: int | None = None,
+        include_constant: bool | None = None,
     ) -> None:
         """Initialize the EDMD baseline.
 
@@ -158,6 +163,8 @@ class EDMDBaseline(ClassicalBaseline):
             Nyström / RFF width. Default ``min(32, T)`` at fit time.
         feature_seed : int or None, optional
             RFF RNG seed. Default ``0`` when RFF is used.
+        include_constant : bool or None, optional
+            Append the constant observable. See class docstring.
 
         Raises
         ------
@@ -225,6 +232,12 @@ class EDMDBaseline(ClassicalBaseline):
         self.kernel_approximation = kernel_approximation
         self.num_features = num_features
         self.feature_seed = feature_seed
+        reproduces_dmd = (dictionary == "polynomial" and polynomial_degree == 1) or (
+            dictionary == "kernel" and kernel == "linear"
+        )
+        self.include_constant = (
+            not reproduces_dmd if include_constant is None else bool(include_constant)
+        )
         self.reconstruction_matrix: Tensor | None = None
         self.observable_dim: int | None = None
         self.centers: Tensor | None = None
@@ -264,7 +277,7 @@ class EDMDBaseline(ClassicalBaseline):
         self,
         sequence: GraphSnapshotSequence | Sequence[Data],
     ) -> EDMDBaseline:
-        """Fit EDMD operator and linear reconstruction matrix.
+        """Fit the operator and the map back to node features.
 
         Parameters
         ----------
@@ -274,11 +287,7 @@ class EDMDBaseline(ClassicalBaseline):
         Returns
         -------
         EDMDBaseline
-            The fitted baseline (``self``) for sklearn-style chaining. Unlike
-            :meth:`~koopman_graph.model.GraphKoopmanModel.fit`, which returns
-            :class:`~koopman_graph.training.FitHistory`, classical baselines
-            return ``self``; see the ``ForecastModel`` call-site matrix in
-            :doc:`architecture`.
+            The fitted baseline itself, so calls can be chained.
 
         Raises
         ------
@@ -287,6 +296,7 @@ class EDMDBaseline(ClassicalBaseline):
             topology, rank is invalid, or center selection is impossible.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         if resolved.num_timesteps < 2:
             msg = f"{type(self).__name__}.fit requires at least two snapshots"
@@ -332,12 +342,10 @@ class EDMDBaseline(ClassicalBaseline):
         return fit_row_operator(left, right, self.selected_rank)
 
     def predict(self, initial_graph: Data, steps: int) -> list[Data]:
-        """Autoregressively predict future graph snapshots (Data-only).
+        """Forecast ``steps`` snapshots from an initial snapshot.
 
-        Uncontrolled peer call site shared with :class:`DMDBaseline` and
-        :class:`~koopman_graph.model.GraphKoopmanModel` when the latter is
-        invoked as ``predict(data, steps)``. Does not accept raw feature
-        tensors or a ``controls`` argument.
+        The operator is applied to the lifted state, and every step is mapped back to
+        node features.
 
         Parameters
         ----------
@@ -423,7 +431,9 @@ class EDMDBaseline(ClassicalBaseline):
 
         num_timesteps = int(states.shape[0])
         if self.dictionary == "rbf":
-            requested = 32 if self.num_centers is None else self.num_centers
+            requested = (
+                min(32, num_timesteps) if self.num_centers is None else self.num_centers
+            )
         elif self.kernel_approximation == "nystrom":
             if self.num_centers is not None:
                 requested = self.num_centers
@@ -451,29 +461,34 @@ class EDMDBaseline(ClassicalBaseline):
         return states[indices].detach().clone()
 
     def _feature_width(self, num_timesteps: int) -> int:
-        """Resolve Nyström / RFF feature width for training length ``T``.
+        """Return the number of Nyström or random features.
 
         Parameters
         ----------
-        num_timesteps
-            Value for ``num_timesteps``.
+        num_timesteps : int
+            Number of training snapshots.
 
         Returns
         -------
-        object
-            Function result.
+        int
+            ``num_features`` if it was set, otherwise ``min(32, num_timesteps)``.
         """
         if self.num_features is not None:
             return int(self.num_features)
         return min(32, num_timesteps)
 
     def _init_random_features(self, states: Tensor) -> None:
-        """Sample seeded RFF weights for Gaussian kernel approximation.
+        """Draw the weights of the random Fourier features of a Gaussian kernel.
 
         Parameters
         ----------
-        states
-            Value for ``states``.
+        states : Tensor
+            Training states with shape ``(T, state_dim)``.
+
+        Raises
+        ------
+        ValueError
+            If the kernel is not ``"gaussian"``.
         """
         if self.kernel != "gaussian":
             msg = "random_features currently supports kernel='gaussian' only"
@@ -508,6 +523,11 @@ class EDMDBaseline(ClassicalBaseline):
     def _init_nystrom_whitener(self) -> None:
         """Build the Nyström whitener ``pinv(sqrtm(K_mm))`` from landmarks.
 
+        Raises
+        ------
+        RuntimeError
+            If the landmark centers have not been chosen yet.
+
         Notes
         -----
         Internal helper with no parameters.
@@ -535,7 +555,31 @@ class EDMDBaseline(ClassicalBaseline):
         Returns
         -------
         Tensor
-            Observable matrix with shape ``(..., observable_dim)``.
+            Observable matrix with shape ``(..., observable_dim)``. The
+            constant, when included, is the last column.
+        """
+        lifted = self._state_observables(states)
+        if not self.include_constant:
+            return lifted
+        return torch.cat([lifted, torch.ones_like(lifted[..., :1])], dim=-1)
+
+    def _state_observables(self, states: Tensor) -> Tensor:
+        """Evaluate the state-dependent part of the dictionary.
+
+        Parameters
+        ----------
+        states : Tensor
+            Flattened physical states with shape ``(..., state_dim)``.
+
+        Returns
+        -------
+        Tensor
+            Observables without the constant column.
+
+        Raises
+        ------
+        RuntimeError
+            If the dictionary needs values that :meth:`fit` has not set yet.
         """
         if self.dictionary == "polynomial":
             if self.polynomial_degree == 1:

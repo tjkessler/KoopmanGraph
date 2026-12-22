@@ -1,14 +1,9 @@
-"""Pooling / unpooling helpers for hierarchical GraphKoopman forecasting.
+"""Selection of nodes for a coarse graph, and interpolation back to the full graph.
 
-Uses PyG :class:`~torch_geometric.nn.TopKPooling` (default) or
-:class:`~torch_geometric.nn.SAGPooling`. Global controls pass through unchanged;
-per-node controls are indexed by the pooling ``perm`` chain.
-
-Multiplex hetero pooling scores TopK/SAG on the **union** of relation banks,
-then induces each coarse relation bank with the same ``perm`` so the relation
-schema is preserved. Typed hetero pooling scores **per node type** on that
-type's within-type banks and induces every relation bank (including
-cross-type) with the paired source/destination permutations.
+The kept nodes have their original features and order. They are ranked by the pooling
+layers of PyTorch Geometric with random weights that are not trained. With several edge
+types, all edges count for the ranking; with several node types, each type is ranked on
+its own.
 """
 
 from __future__ import annotations
@@ -32,32 +27,38 @@ EdgeTypeTriple = tuple[str, str, str]
 
 @dataclass(frozen=True)
 class PoolStep:
-    """One pooling level's topology reduction metadata.
+    """Result of one pooling step: the kept nodes and the coarse graph.
 
     Attributes
     ----------
     perm : Tensor
-        Indices of selected nodes in the *previous* level
-        (``LongTensor`` of shape ``(n_coarse,)``).
+        Indices of the kept nodes in the finer graph, with shape ``(n_coarse,)``. With
+        several node types, those of the first type; ``typed_perms`` has all.
     num_fine : int
-        Node count of the previous (finer) level.
+        Number of nodes of the finer graph. With several node types, of the first type.
     edge_index : Tensor
-        Coarse scoring / homogeneous edge index after this level. For
-        multiplex hetero this is the union of coarse relation banks.
+        Edges of the coarse graph. With several edge types, all of them together. With
+        several node types use ``relation_edge_indices``; this is then the finer graph
+        within the first type.
     edge_weight : Tensor or None
-        Optional coarse edge weights for the scoring graph.
+        Weights of these edges.
     relation_edge_indices : tuple of Tensor or None
-        Per-relation coarse banks (multiplex / typed hetero). ``None`` for
-        homogeneous pooling.
+        Coarse edges per relation. ``None`` with a single edge type.
     relation_edge_weights : tuple of Tensor or None, or None
-        Optional per-relation coarse weights aligned with
-        ``relation_edge_indices``.
+        Their weights.
     typed_node_types : tuple of str or None
-        Ordered node types for typed pooling (``None`` when unused).
+        Node types in order. ``None`` with a single type.
     typed_perms : tuple of Tensor or None
-        Per-type selected fine indices aligned with ``typed_node_types``.
+        Indices of the kept nodes per type.
     typed_num_fine : tuple of int or None
-        Per-type fine node counts aligned with ``typed_node_types``.
+        Number of nodes of the finer graph per type.
+    fine_edge_index : Tensor or None
+        Edges of the finer graph, used to interpolate dropped nodes. With several edge
+        types, all of them together.
+    fine_edge_weight : Tensor or None
+        Weights of these edges.
+    typed_fine_edge_indices : tuple of Tensor or None
+        Edges of the finer graph within each node type.
     """
 
     perm: Tensor
@@ -69,6 +70,9 @@ class PoolStep:
     typed_node_types: tuple[str, ...] | None = None
     typed_perms: tuple[Tensor, ...] | None = None
     typed_num_fine: tuple[int, ...] | None = None
+    fine_edge_index: Tensor | None = None
+    fine_edge_weight: Tensor | None = None
+    typed_fine_edge_indices: tuple[Tensor, ...] | None = None
 
 
 def build_pool_layer(
@@ -77,27 +81,33 @@ def build_pool_layer(
     *,
     pooling: PoolingKind = "topk",
 ) -> TopKPooling | SAGPooling:
-    """Construct a PyG pooling layer for one hierarchy level.
+    """Create a pooling layer.
 
     Parameters
     ----------
     in_channels : int
-        Node feature dimension used by the scoring network.
+        Number of features per node, for the ranking.
     ratio : float
-        Fraction of nodes retained in ``(0, 1]``. ``1.0`` keeps all nodes
-        (no-op size; scores may still reorder).
+        Fraction of nodes to keep, in ``(0, 1]``. The number of nodes is rounded up.
     pooling : {"topk", "sag"}, optional
-        Pooling operator. Default ``"topk"``.
+        Ranking by the node features (``"topk"``, default) or by a graph convolution
+        (``"sag"``).
 
     Returns
     -------
     TopKPooling or SAGPooling
-        Configured pooling module.
+        The layer.
 
     Raises
     ------
     ValueError
         If ``ratio`` or ``pooling`` is invalid.
+
+    Notes
+    -----
+    Called directly, a layer with ``ratio=1.0`` keeps one node, because PyTorch
+    Geometric reads ratios from ``1`` up as a number of nodes.
+    :func:`~koopman_graph.hierarchical.pooling.apply_pool_layer` keeps all nodes.
     """
     if not 0.0 < ratio <= 1.0:
         msg = f"pool ratio must be in (0, 1], got {ratio}"
@@ -111,23 +121,21 @@ def build_pool_layer(
 
 
 def _is_identity_ratio(ratio: float | int) -> bool:
-    """Return True when ``ratio`` should keep every node.
+    """Return whether a ratio keeps every node.
 
-    PyG :class:`~torch_geometric.nn.pool.select.SelectTopK` treats the float
-    ``1.0`` as an absolute count of one node. We therefore special-case full
-    retention explicitly for the documented ``pool_ratios=(1.0,)`` no-op path.
+    PyTorch Geometric reads the float ``1.0`` as one node, so this case is handled
+    separately.
 
     Parameters
     ----------
-
-    ratio : float | int
-        See the function signature / summary for ``ratio``.
+    ratio : float or int
+        Fraction of nodes to keep.
 
     Returns
     -------
-
     bool
-        Whether the ratio requests full node retention."""
+        ``True`` if all nodes are kept.
+    """
     return float(ratio) >= 1.0
 
 
@@ -136,57 +144,118 @@ def apply_pool_layer(
     x: Tensor,
     edge_index: Tensor,
     edge_weight: Tensor | None = None,
+    *,
+    perm: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor | None, Tensor]:
-    """Run one pooling layer and return coarse features plus ``perm``.
+    """Choose nodes with a pooling layer and return the coarse graph.
 
     Parameters
     ----------
     layer : TopKPooling or SAGPooling
-        Pooling module.
+        The pooling layer.
     x : Tensor
-        Fine node features ``(N, F)``.
+        Node features ``(N, F)``.
     edge_index : Tensor
-        Fine topology ``(2, E)``.
+        Edges ``(2, E)``.
     edge_weight : Tensor or None, optional
-        Optional fine edge weights ``(E,)``.
+        Edge weights ``(E,)``.
+    perm : Tensor or None, optional
+        Nodes to keep. ``None`` (default) lets the layer choose.
 
     Returns
     -------
     tuple
-        ``(x_coarse, edge_index_coarse, edge_weight_coarse, perm)``.
+        ``(x_coarse, edge_index_coarse, edge_weight_coarse, perm)``, where ``x_coarse =
+        x[perm]`` and ``perm`` is ascending.
 
     Notes
     -----
-    When ``layer.ratio >= 1``, returns an identity reduction (``perm = arange``)
-    so ``pool_ratios=(1.0,)`` keeps all nodes. PyG would otherwise interpret
-    float ``1.0`` as selecting a single node.
+    All nodes are kept if ``layer.ratio >= 1``. The scores of the layer are used for the
+    choice only and do not scale the features.
     """
     ratio = getattr(layer, "ratio", None)
     if ratio is not None and _is_identity_ratio(ratio):
         perm = torch.arange(x.size(0), device=x.device, dtype=torch.long)
         return x, edge_index, edge_weight, perm
 
-    out = layer(x, edge_index, edge_attr=edge_weight)
-    # TopK/SAG: (x, edge_index, edge_attr, batch, perm, score)
-    x_c, edge_c, edge_attr_c, _batch, perm, _score = out
-    if edge_attr_c is not None and edge_attr_c.ndim > 1:
-        # Pooling may leave multi-dim edge_attr; keep scalar weights only.
-        edge_attr_c = edge_attr_c.view(edge_attr_c.size(0), -1)[:, 0]
-    return x_c, edge_c, edge_attr_c, perm
+    if perm is None:
+        # PyG returns ``perm`` in the order of the scores. Keep the node order instead.
+        perm = layer(x, edge_index)[4].sort().values
+    perm = perm.to(x.device)
+    edge_c, weight_c = subgraph(
+        perm,
+        edge_index,
+        edge_attr=edge_weight,
+        relabel_nodes=True,
+        num_nodes=x.size(0),
+    )
+    return x[perm], edge_c, weight_c, perm
 
 
-def union_relation_edge_index(edge_indices: Sequence[Tensor]) -> Tensor:
-    """Concatenate relation banks into one scoring ``edge_index``.
+def fill_dropped_nodes(
+    features: Tensor,
+    kept: Tensor,
+    edge_index: Tensor,
+    edge_weight: Tensor | None = None,
+) -> Tensor:
+    """Fill in the values of dropped nodes from the kept ones.
+
+    A dropped node next to known nodes gets their mean, weighted by ``|edge weight|``.
+    This is repeated, with filled nodes counted as known. Nodes without a path to a kept
+    node get the mean of all kept nodes.
 
     Parameters
     ----------
-    edge_indices : sequence of Tensor
-        Per-relation ``(2, E_r)`` banks.
+    features : Tensor
+        Features ``(N, F)``. Rows of dropped nodes are not read.
+    kept : Tensor
+        Boolean mask ``(N,)`` of the kept nodes.
+    edge_index : Tensor
+        Edges ``(2, E)``, used in both directions.
+    edge_weight : Tensor or None, optional
+        Edge weights ``(E,)``.
 
     Returns
     -------
     Tensor
-        Union ``edge_index`` with shape ``(2, E_union)`` (may be empty).
+        Features ``(N, F)`` without gaps.
+    """
+    source = torch.cat([edge_index[0], edge_index[1]])
+    target = torch.cat([edge_index[1], edge_index[0]])
+    if edge_weight is None:
+        weight = features.new_ones(source.numel())
+    else:
+        weight = edge_weight.to(features.dtype).abs().repeat(2)
+    known = kept
+    filled = features
+    while not bool(known.all()):
+        use = known[source] & ~known[target]
+        total = features.new_zeros(features.size(0))
+        total = total.index_add(0, target[use], weight[use])
+        reached = total > 0
+        if not bool(reached.any()):
+            break
+        summed = torch.zeros_like(features).index_add(
+            0, target[use], weight[use, None] * filled[source[use]]
+        )
+        mean = summed / total.where(reached, torch.ones_like(total)).unsqueeze(-1)
+        filled = torch.where(reached.unsqueeze(-1), mean, filled)
+        known = known | reached
+    return torch.where(known.unsqueeze(-1), filled, features[kept].mean(dim=0))
+
+
+def union_relation_edge_index(edge_indices: Sequence[Tensor]) -> Tensor:
+    """Join the edges of all relations.
+
+    Parameters
+    ----------
+    edge_indices : sequence of Tensor
+        Edges ``(2, E_r)`` per relation.
+
+    Returns
+    -------
+    Tensor
+        Edges with shape ``(2, ΣE_r)``.
     """
     nonempty = [bank for bank in edge_indices if bank.numel() > 0]
     if not nonempty:
@@ -202,23 +271,23 @@ def induce_relation_banks(
     edge_indices: Sequence[Tensor],
     edge_weights: Sequence[Tensor | None] | None = None,
 ) -> tuple[tuple[Tensor, ...], tuple[Tensor | None, ...]]:
-    """Induce coarse relation banks with a pooling permutation.
+    """Return the edges of each relation among the kept nodes.
 
     Parameters
     ----------
     perm : Tensor
-        Selected fine-node indices ``(n_coarse,)``.
+        Indices of the kept nodes ``(n_coarse,)``.
     num_fine : int
-        Fine node count.
+        Number of nodes before the selection.
     edge_indices : sequence of Tensor
-        Fine relation banks.
+        Edges per relation.
     edge_weights : sequence of Tensor or None, or None, optional
-        Optional fine relation weights.
+        Weights per relation.
 
     Returns
     -------
     tuple
-        Coarse ``(relation_edge_indices, relation_edge_weights)``.
+        Edges and weights per relation of the coarse graph.
     """
     weights = (
         list(edge_weights) if edge_weights is not None else [None] * len(edge_indices)
@@ -246,30 +315,30 @@ def multiplex_snapshot_from_features(
     relation_edge_indices: Sequence[Tensor],
     relation_edge_weights: Sequence[Tensor | None] | None = None,
 ) -> HeteroData:
-    """Build a multiplex ``HeteroData`` from features and relation banks.
+    """Create a snapshot with one node type and several edge types.
 
     Parameters
     ----------
     features : Tensor
-        Node features ``(N, F)`` for the single multiplex type.
+        Node features ``(N, F)``.
     node_type : str
-        Multiplex node-type name (typically ``"node"``).
+        Name of the node type, usually ``"node"``.
     edge_types : sequence of (src, rel, dst)
-        Ordered relation schema.
+        Edge types, in order.
     relation_edge_indices : sequence of Tensor
-        Relation banks aligned with ``edge_types``.
+        Edges per edge type, in the same order.
     relation_edge_weights : sequence of Tensor or None, or None, optional
-        Optional per-relation weights.
+        Weights per edge type.
 
     Returns
     -------
     HeteroData
-        Multiplex snapshot.
+        The snapshot.
 
     Raises
     ------
     ValueError
-        If bank counts disagree with ``edge_types``.
+        If the numbers of edge types do not match.
     """
     if len(relation_edge_indices) != len(edge_types):
         msg = (
@@ -294,23 +363,19 @@ def multiplex_snapshot_from_features(
 
 
 def pool_features_with_steps(features: Tensor, steps: Sequence[PoolStep]) -> Data:
-    """Pool node features by indexing through held :class:`PoolStep` perms.
-
-    Reuses each step's coarse topology from the reference pool. Does **not**
-    re-run TopK/SAG score nets — suitable for ``pool_schedule="hold_perm"``.
+    """Reduce features to nodes that were chosen before.
 
     Parameters
     ----------
     features : Tensor
-        Fine node features ``(N, F)``.
+        Node features ``(N, F)``.
     steps : sequence of PoolStep
-        Fine→coarse metadata from a reference :meth:`pool_down` (or equivalent).
+        Result of an earlier selection, from fine to coarse.
 
     Returns
     -------
     Data
-        Coarse snapshot whose ``x`` is ``features`` indexed by the perm chain
-        and whose topology matches the last step.
+        Coarse snapshot with the graph of the last step.
 
     Raises
     ------
@@ -334,28 +399,28 @@ def pool_multiplex_features_with_steps(
     node_type: str,
     edge_types: Sequence[EdgeTypeTriple],
 ) -> HeteroData:
-    """Pool multiplex features with held perms and coarse relation banks.
+    """Reduce features to nodes that were chosen before, with several edge types.
 
     Parameters
     ----------
     features : Tensor
-        Fine multiplex node features ``(N, F)``.
+        Node features ``(N, F)``.
     steps : sequence of PoolStep
-        Fine→coarse metadata with ``relation_edge_indices`` populated.
+        Result of an earlier selection, from fine to coarse, with edges per relation.
     node_type : str
-        Multiplex node-type name.
+        Name of the node type.
     edge_types : sequence of (src, rel, dst)
-        Relation schema.
+        Edge types, in order.
 
     Returns
     -------
     HeteroData
-        Coarse multiplex snapshot.
+        Coarse snapshot.
 
     Raises
     ------
     ValueError
-        If ``steps`` is empty or lacks relation banks.
+        If ``steps`` is empty or has no edges per relation.
     """
     if len(steps) == 0:
         msg = "steps must contain at least one PoolStep"
@@ -382,22 +447,21 @@ def within_type_scoring_edge_index(
     *,
     node_type: str,
 ) -> Tensor:
-    """Union within-type relation banks for TopK/SAG scoring on ``node_type``.
+    """Join all edges that connect nodes of one type.
 
     Parameters
     ----------
     edge_types : sequence of (src, rel, dst)
-        Ordered relation schema.
+        Edge types, in order.
     edge_indices : sequence of Tensor
-        Fine banks aligned with ``edge_types``.
+        Edges per edge type.
     node_type : str
-        Node type whose within-type edges are kept.
+        The node type.
 
     Returns
     -------
     Tensor
-        Scoring ``edge_index`` (may be empty when the type has only
-        cross-type edges).
+        Edges with shape ``(2, E)``. There may be none.
     """
     banks = [
         bank
@@ -408,19 +472,19 @@ def within_type_scoring_edge_index(
 
 
 def _fine_to_coarse_map(perm: Tensor, num_fine: int) -> Tensor:
-    """Build a fine-index → coarse-index map (``-1`` = dropped).
+    """Return the position of each node after a selection.
 
     Parameters
     ----------
     perm : Tensor
-        Selected fine indices ``(n_coarse,)``.
+        Indices of the kept nodes ``(n_coarse,)``.
     num_fine : int
-        Fine node count for this type.
+        Number of nodes before the selection.
 
     Returns
     -------
     Tensor
-        Long map of shape ``(num_fine,)``.
+        New index of each node, or ``-1`` for dropped ones.
     """
     mapping = torch.full(
         (num_fine,),
@@ -440,33 +504,32 @@ def induce_typed_relation_banks(
     perms_by_type: dict[str, Tensor],
     num_fine_by_type: dict[str, int],
 ) -> tuple[tuple[Tensor, ...], tuple[Tensor | None, ...]]:
-    """Induce coarse relation banks with per-type pooling permutations.
+    """Return the edges of each relation among the kept nodes of several types.
 
-    Cross-type banks use the source-type ``perm`` for row indices and the
-    destination-type ``perm`` for column indices.
+    Sources and targets are renumbered with the selection of their own type.
 
     Parameters
     ----------
     edge_types : sequence of (src, rel, dst)
-        Ordered relation schema.
+        Edge types, in order.
     edge_indices : sequence of Tensor
-        Fine relation banks.
+        Edges per edge type.
     edge_weights : sequence of Tensor or None, or None
-        Optional fine relation weights.
-    perms_by_type : dict[str, Tensor]
-        Selected fine indices per node type.
-    num_fine_by_type : dict[str, int]
-        Fine node counts per node type.
+        Weights per edge type.
+    perms_by_type : dict of str to Tensor
+        Indices of the kept nodes per type.
+    num_fine_by_type : dict of str to int
+        Number of nodes per type before the selection.
 
     Returns
     -------
     tuple
-        Coarse ``(relation_edge_indices, relation_edge_weights)``.
+        Edges and weights per edge type of the coarse graph.
 
     Raises
     ------
     KeyError
-        If a bank endpoint type is missing from ``perms_by_type``.
+        If a node type is missing.
     """
     weights = (
         list(edge_weights) if edge_weights is not None else [None] * len(edge_indices)
@@ -507,32 +570,32 @@ def typed_snapshot_from_features(
     relation_edge_indices: Sequence[Tensor],
     relation_edge_weights: Sequence[Tensor | None] | None = None,
 ) -> HeteroData:
-    """Build a typed ``HeteroData`` from per-type features and relation banks.
+    """Create a snapshot with several node types.
 
     Parameters
     ----------
-    features_by_type : dict[str, Tensor]
-        Node features keyed by node type.
+    features_by_type : dict of str to Tensor
+        Node features per type.
     node_types : sequence of str
-        Ordered node-type schema.
+        Node types, in order.
     edge_types : sequence of (src, rel, dst)
-        Ordered relation schema.
+        Edge types, in order.
     relation_edge_indices : sequence of Tensor
-        Relation banks aligned with ``edge_types``.
+        Edges per edge type, in the same order.
     relation_edge_weights : sequence of Tensor or None, or None, optional
-        Optional per-relation weights.
+        Weights per edge type.
 
     Returns
     -------
     HeteroData
-        Typed snapshot.
+        The snapshot.
 
     Raises
     ------
     ValueError
-        If bank counts disagree with ``edge_types`` or a type is missing.
+        If the numbers of edge types do not match.
     KeyError
-        If ``features_by_type`` omits a required node type.
+        If the features of a type are missing.
     """
     if len(relation_edge_indices) != len(edge_types):
         msg = (
@@ -564,28 +627,29 @@ def pool_typed_features_with_steps(
     node_types: Sequence[str],
     edge_types: Sequence[EdgeTypeTriple],
 ) -> HeteroData:
-    """Pool typed features with held per-type perms and coarse relation banks.
+    """Reduce features to nodes that were chosen before, with several node types.
 
     Parameters
     ----------
-    features_by_type : dict[str, Tensor]
-        Fine per-type node features.
+    features_by_type : dict of str to Tensor
+        Node features per type.
     steps : sequence of PoolStep
-        Fine→coarse metadata with typed perm fields and relation banks.
+        Result of an earlier selection, from fine to coarse, with one selection per
+        type.
     node_types : sequence of str
-        Ordered node-type schema.
+        Node types, in order.
     edge_types : sequence of (src, rel, dst)
-        Relation schema.
+        Edge types, in order.
 
     Returns
     -------
     HeteroData
-        Coarse typed snapshot.
+        Coarse snapshot.
 
     Raises
     ------
     ValueError
-        If ``steps`` is empty or lacks typed / relation metadata.
+        If ``steps`` is empty or was made for a single node type.
     """
     if len(steps) == 0:
         msg = "steps must contain at least one PoolStep"
@@ -617,29 +681,29 @@ def pool_typed_features_with_steps(
 
 
 class ScatterUnpool(nn.Module):
-    """Scatter coarse features onto fine nodes via ``perm``, optional refine.
+    """Return from the coarse graph to the full graph.
 
-    Non-selected fine nodes receive zeros before the optional linear refine.
-    The refine layer is identity-initialized so ``pool_ratios=(1.0,)`` can
-    numerically approach a flat model when the pool keeps every node.
+    Kept nodes keep their values. Dropped nodes are interpolated with
+    :func:`~koopman_graph.hierarchical.pooling.fill_dropped_nodes`, or set to zero
+    without edges, and then pass through a linear map that starts as the identity.
 
     Attributes
     ----------
     channels : int
-        Feature width at coarse and fine resolutions.
-    refine : torch.nn.Linear or None
-        Optional identity-initialized refinement map.
+        Number of features per node.
+    refine : nn.Linear or None
+        The linear map for dropped nodes.
     """
 
     def __init__(self, channels: int, *, refine: bool = True) -> None:
-        """Allocate an optional identity-initialized refine linear map.
+        """Create the module.
 
         Parameters
         ----------
         channels : int
-            Feature dimension.
+            Number of features per node.
         refine : bool, optional
-            When ``True`` (default), apply a linear map after scatter.
+            Whether to use the linear map for dropped nodes. Default is ``True``.
         """
         super().__init__()
         self.channels = channels
@@ -651,49 +715,67 @@ class ScatterUnpool(nn.Module):
         else:
             self.refine = None
 
-    def forward(self, coarse_x: Tensor, perm: Tensor, num_fine: int) -> Tensor:
-        """Scatter ``coarse_x`` onto fine indices and optionally refine.
+    def forward(
+        self,
+        coarse_x: Tensor,
+        perm: Tensor,
+        num_fine: int,
+        edge_index: Tensor | None = None,
+        edge_weight: Tensor | None = None,
+    ) -> Tensor:
+        """Return the features of all nodes.
 
         Parameters
         ----------
         coarse_x : Tensor
-            Coarse features ``(n_coarse, F)``.
+            Features of the kept nodes ``(n_coarse, F)``.
         perm : Tensor
-            Fine-level indices for each coarse row.
+            Index of each of them in the full graph.
         num_fine : int
-            Fine node count.
+            Number of nodes of the full graph.
+        edge_index : Tensor or None, optional
+            Edges ``(2, E)`` of the full graph, for the interpolation.
+        edge_weight : Tensor or None, optional
+            Edge weights ``(E,)``.
 
         Returns
         -------
         Tensor
-            Fine features ``(num_fine, F)``.
+            Features ``(num_fine, F)``.
         """
         fine = coarse_x.new_zeros(num_fine, coarse_x.size(-1))
         fine[perm] = coarse_x
+        kept = torch.zeros(num_fine, dtype=torch.bool, device=coarse_x.device)
+        kept[perm] = True
+        if bool(kept.all()):
+            return fine
+        if edge_index is not None:
+            fine = fill_dropped_nodes(fine, kept, edge_index, edge_weight)
         if self.refine is not None:
-            fine = self.refine(fine)
+            fine = torch.where(kept.unsqueeze(-1), fine, self.refine(fine))
         return fine
 
 
 def pool_control(control: Tensor, perms: list[Tensor]) -> Tensor:
-    """Map a control tensor through a chain of pooling permutations.
+    """Reduce a control input to the kept nodes.
 
     Parameters
     ----------
     control : Tensor
-        Global ``(control_dim,)`` or per-node ``(num_nodes, control_dim)``.
+        One input for the whole graph, ``(control_dim,)``, or one per node,
+        ``(num_nodes, control_dim)``.
     perms : list of Tensor
-        Pooling ``perm`` tensors from fine → coarse (applied in order).
+        Indices of the kept nodes of every step, from fine to coarse.
 
     Returns
     -------
     Tensor
-        Global control unchanged, or per-node control indexed by ``perms``.
+        The control input. An input for the whole graph is unchanged.
 
     Raises
     ------
     ValueError
-        If ``control`` rank is neither 1 nor 2.
+        If ``control`` has another number of dimensions.
     """
     if control.ndim == 1:
         return control
@@ -713,20 +795,25 @@ def pool_control_sequence(
     control_inputs: Tensor,
     perms_per_step: list[list[Tensor]],
 ) -> Tensor:
-    """Pool a full sequence control tensor with per-timestep perm chains.
+    """Reduce the control inputs of a sequence to the kept nodes.
 
     Parameters
     ----------
     control_inputs : Tensor
-        ``(T, C)`` global or ``(T, N, C)`` per-node controls.
+        Inputs with shape ``(T, C)`` or ``(T, N, C)``.
     perms_per_step : list of list of Tensor
-        Length ``T``; each entry is the fine→coarse ``perm`` chain for that
-        snapshot.
+        Kept nodes for each of the ``T`` snapshots; see :func:`pool_control`.
 
     Returns
     -------
     Tensor
-        Pooled controls with matching global or per-node layout.
+        Reduced inputs in the same format.
+
+    Raises
+    ------
+    ValueError
+        If ``control_inputs`` is not two- or three-dimensional, or if inputs per node
+        come without one entry of ``perms_per_step`` per snapshot.
     """
     if control_inputs.ndim == 2:
         return control_inputs
@@ -753,21 +840,21 @@ def snapshot_from_features(
     edge_index: Tensor,
     edge_weight: Tensor | None = None,
 ) -> Data:
-    """Build a ``Data`` snapshot from features and topology.
+    """Create a snapshot from tensors.
 
     Parameters
     ----------
     features : Tensor
         Node features.
     edge_index : Tensor
-        Topology.
+        Edges.
     edge_weight : Tensor or None, optional
-        Optional edge weights.
+        Edge weights.
 
     Returns
     -------
     Data
-        Snapshot with ``x`` / ``edge_index`` / optional ``edge_weight``.
+        The snapshot.
     """
     fields: dict[str, Tensor] = {"x": features, "edge_index": edge_index}
     if edge_weight is not None:
@@ -780,21 +867,21 @@ def filter_subgraph(
     node_mask: Tensor,
     edge_weight: Tensor | None = None,
 ) -> tuple[Tensor, Tensor | None]:
-    """Induce a subgraph on selected nodes (utility for tests).
+    """Return the edges among chosen nodes.
 
     Parameters
     ----------
     edge_index : Tensor
-        Full topology.
+        Edges of the full graph.
     node_mask : Tensor
-        Boolean mask over fine nodes.
+        Boolean mask of the chosen nodes.
     edge_weight : Tensor or None, optional
-        Optional weights.
+        Edge weights.
 
     Returns
     -------
     tuple
-        Relabeled ``edge_index`` and optional weights.
+        Edges with new node numbers, and weights or ``None``.
     """
     edge_c, edge_w = subgraph(
         node_mask,
@@ -811,16 +898,16 @@ def resolve_snapshot_inputs(
     edge_index: Tensor | None = None,
     edge_weight: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor | None]:
-    """Resolve node features and topology from tensor or ``Data`` input.
+    """Return features, edges, and weights of a snapshot or of tensors.
 
     Parameters
     ----------
     graph : Tensor or Data
-        Node features or a PyG snapshot.
+        Snapshot or node features.
     edge_index : Tensor or None, optional
-        Required when ``graph`` is a tensor.
+        Edges. Required for tensor input.
     edge_weight : Tensor or None, optional
-        Optional weights for tensor input.
+        Edge weights, for tensor input.
 
     Returns
     -------
@@ -830,7 +917,7 @@ def resolve_snapshot_inputs(
     Raises
     ------
     ValueError
-        If topology is missing for tensor input.
+        If edges are missing for tensor input.
     """
     if isinstance(graph, Data):
         if graph.x is None:

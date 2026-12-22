@@ -79,6 +79,9 @@ def test_fit_with_fabric_rejects_stacked_autocast(
             self.world_size = 1
             self.is_global_zero = True
 
+        def launch(self) -> None:
+            """One process needs no launcher."""
+
         def setup(self, *args: object) -> object:
             if len(args) == 2:
                 return args[0], args[1]

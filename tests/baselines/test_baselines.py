@@ -128,7 +128,7 @@ def test_dmd_baseline_spectrum_uses_analysis_api(
 def test_edmd_baseline_lifts_polynomial_observables(
     synthetic_edge_index: torch.Tensor,
 ) -> None:
-    """Verify EDMD fits linear dynamics in identity-plus-square observables."""
+    """Verify EDMD fits linear dynamics in ``(x, x², 1)`` observables."""
     scale = 0.7
     states = [torch.tensor([1.3 * (scale**t)], dtype=torch.float64) for t in range(6)]
     sequence = _sequence_from_states(
@@ -142,8 +142,8 @@ def test_edmd_baseline_lifts_polynomial_observables(
 
     assert baseline.K is not None
     assert baseline.reconstruction_matrix is not None
-    assert baseline.K.shape == (2, 2)
-    assert baseline.reconstruction_matrix.shape == (1, 2)
+    assert baseline.K.shape == (3, 3)
+    assert baseline.reconstruction_matrix.shape == (1, 3)
     assert "decoder" not in baseline.__dict__
     prediction = baseline.predict(sequence[0], steps=3)[-1]
     assert torch.allclose(prediction.x.reshape(-1), states[3], atol=1e-10)
@@ -167,7 +167,7 @@ def test_edmd_baseline_spectrum_is_observable_space(
     assert spectrum.time_step == 2.0
     assert torch.allclose(
         spectrum.eigenvalues.real,
-        torch.tensor([scale, scale**2], dtype=torch.float64),
+        torch.tensor([1.0, scale, scale**2], dtype=torch.float64),
         atol=1e-10,
     )
 
@@ -769,7 +769,7 @@ def test_edmd_nystrom_smoke(synthetic_edge_index: torch.Tensor) -> None:
     ).fit(sequence)
     assert baseline.centers is not None
     assert baseline.centers.shape[0] == 4
-    assert baseline.observable_dim == 4
+    assert baseline.observable_dim == 5  # four features and the constant
     assert baseline.K is not None
     preds = baseline.predict(sequence[0], steps=1)
     assert preds[0].x.shape == (2, 1)
@@ -805,9 +805,9 @@ def test_edmd_random_features_seeded_reproducible(
     assert torch.equal(left._rff_weight, right._rff_weight)
     assert torch.equal(left._rff_bias, right._rff_bias)
     assert left.K is not None and right.K is not None
-    assert left.K.shape == right.K.shape == (8, 8)
+    assert left.K.shape == right.K.shape == (9, 9)
     assert torch.isfinite(left.K).all() and torch.isfinite(right.K).all()
-    assert left.observable_dim == 8
+    assert left.observable_dim == 9  # eight features and the constant
     preds = left.predict(sequence[0], steps=1)
     assert preds[0].x.shape == (2, 1)
 
@@ -836,9 +836,9 @@ def test_edmd_rbf_dictionary_smoke(
 
     assert baseline.centers is not None
     assert baseline.centers.shape == (4, 2)
-    assert baseline.observable_dim == 4
+    assert baseline.observable_dim == 5  # four features and the constant
     assert baseline.K is not None
-    assert baseline.K.shape == (4, 4)
+    assert baseline.K.shape == (5, 5)
     preds = baseline.predict(sequence[0], steps=2)
     assert len(preds) == 2
     assert preds[-1].x.shape == (2, 1)
@@ -867,7 +867,7 @@ def test_edmd_kernel_gaussian_smoke(
 
     assert baseline.centers is not None
     assert baseline.centers.shape[0] == 6
-    assert baseline.observable_dim == 6
+    assert baseline.observable_dim == 7  # six features and the constant
     preds = baseline.predict(sequence[0], steps=1)
     assert preds[0].x.shape == (2, 1)
 

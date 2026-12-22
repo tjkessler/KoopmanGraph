@@ -1,66 +1,20 @@
-"""Distributed training adapters for KoopmanGraph.
+"""Train a model in several processes, for example on several GPUs.
 
-Trainer taxonomy
-----------------
-Do not conflate these three paths:
+Start your script with ``torchrun`` and call
+:func:`~koopman_graph.distributed.run_ddp_fit_loop`, or pass ``strategy="ddp"`` to
+``fit``. Each process trains on its own share of the trajectories or windows, and
+gradients are averaged after every step. Without ``torchrun`` the same call trains in
+one process.
 
-* **Recommended default (multi-GPU model training):**
-  :func:`~koopman_graph.distributed.run_ddp_fit_loop` (native ``torchrun``)
-  or :func:`~koopman_graph.distributed.fit_with_fabric`.
-* **Optional Ray Train model DDP:**
-  :func:`~koopman_graph.distributed.run_ray_train_fit_loop` — same scientific
-  epoch driver under Ray Train ``TorchTrainer``. CI covers world size 1;
-  single-node multi-GPU smoke is manual (not a CI gate). Not a multi-node
-  production path; does not shrink dense :math:`N\\cdot d` ceilings.
-* **Ray ensemble members:**
-  :func:`~koopman_graph.distributed.fit_ensemble_with_ray` — parallel
-  independent member ``fit`` calls; does not shard one model across GPUs.
+Two adapters do the same under other launchers:
+:func:`~koopman_graph.distributed.fit_with_fabric` for Lightning Fabric and
+:func:`~koopman_graph.distributed.run_ray_train_fit_loop` for Ray Train.
+:class:`~koopman_graph.distributed.KoopmanLightningModule` wraps a model for a Lightning
+``Trainer``. To train the members of an ensemble at the same time, one process per
+member, use :func:`~koopman_graph.distributed.fit_ensemble_with_ray`.
 
-Capability layout
------------------
-``process``
-    Rank / world-size helpers and env-based process-group init
-    (:func:`~koopman_graph.distributed.get_rank`,
-    :func:`~koopman_graph.distributed.init_process_group_from_env`, …).
-``seed``
-    :func:`~koopman_graph.distributed.seed_everything` for per-rank RNG
-    seeding.
-``sampling``
-    :class:`~koopman_graph.distributed.DistributedWindowSampler` for
-    rank-sharded temporal windows (global ``windows_per_epoch`` cap, then
-    shard); :func:`~koopman_graph.distributed.shard_sequences_for_rank` for
-    full-trajectory multi-sequence sharding.
-``ddp``
-    :func:`~koopman_graph.distributed.prepare_ddp_model` and
-    :func:`~koopman_graph.distributed.run_ddp_fit_loop` for native DDP /
-    ``torchrun`` training.
-``fabric``
-    :func:`~koopman_graph.distributed.fit_with_fabric` (lazy Lightning
-    Fabric import; shares the private epoch driver with DDP).
-``lightning_module``
-    :class:`~koopman_graph.distributed.KoopmanLightningModule` (optional
-    Trainer sugar; lazy Lightning import).
-``ray_jobs``
-    :func:`~koopman_graph.distributed.fit_ensemble_with_ray` (optional
-    parallel ensemble member fits; lazy Ray import).
-``ray_train``
-    :func:`~koopman_graph.distributed.run_ray_train_fit_loop` (optional
-    Ray Train model-DDP backend over the shared epoch driver; lazy Ray
-    Train import). Distinct from ensemble-member Ray jobs.
-``dask_prep``
-    :func:`~koopman_graph.distributed.materialize_sequences` and
-    :func:`~koopman_graph.distributed.materialize_window_index_list`
-    (sole library Dask API; offline prep for fit / DDP; lazy Dask import).
-    Not a Dask training loop.
-
-Power-user module: import as ``koopman_graph.distributed``. Symbols are
-intentionally omitted from root ``koopman_graph.__all__`` (see architecture
-docs). ``process`` and ``seed`` stay free of Lightning, Ray, and Dask
-imports.
-
-Single-process defaults (no active process group): rank ``0``, world size
-``1``, :func:`~koopman_graph.distributed.barrier` is a no-op; DDP wrapping
-is skipped.
+Extra processes save time but not memory per process: each one holds the whole model and
+the full graph.
 """
 
 from typing import Any
@@ -73,6 +27,7 @@ from koopman_graph.distributed.ddp import (
 )
 from koopman_graph.distributed.fabric import fit_with_fabric
 from koopman_graph.distributed.process import (
+    average_gradients,
     barrier,
     get_rank,
     get_world_size,
@@ -89,6 +44,7 @@ __all__ = [
     "DistributedWindowSampler",
     "KoopmanLightningModule",
     "all_reduce_mean",
+    "average_gradients",
     "barrier",
     "fit_ensemble_with_ray",
     "fit_with_fabric",
@@ -108,22 +64,22 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    """Lazy-load optional-extra symbols without importing Lightning / Ray / Dask.
+    """Import classes that need Lightning, Ray, or Dask on first use.
 
     Parameters
     ----------
     name : str
-        Attribute name requested on :mod:`koopman_graph.distributed`.
+        Name requested from this module.
 
     Returns
     -------
     object
-        Lazily imported public symbol.
+        The requested function or class.
 
     Raises
     ------
     AttributeError
-        If ``name`` is not a known lazy export.
+        If the module has no such name.
     """
     if name == "KoopmanLightningModule":
         from koopman_graph.distributed.lightning_module import KoopmanLightningModule

@@ -1,44 +1,23 @@
-"""Long-horizon distributional statistics for chaotic / multi-step forecasts.
+"""Statistics that compare long trajectories when single values cannot match.
 
-Neutral leaf (peer to :mod:`koopman_graph.metrics` and
-:mod:`koopman_graph.observables`): pure ``torch`` tensor→tensor helpers with
-no dependency on ``data``, ``model``, ``protocols``, or ``analysis``. Prefer
-``from koopman_graph.statistics import …``; this module is intentionally off
-root ``__all__``.
+Forecasts of a chaotic system lose the exact path after a while but can still have the
+right behavior. These functions compare spectra and distributions, and estimate the
+largest Lyapunov exponent. :func:`compute_long_horizon_report` runs them together.
 
-Series layout
--------------
-Public helpers accept time series with shape ``(T, …)`` and treat axis
-``dim`` (default ``0``) as time. Trailing axes are nodes and optional
-features ``(T, N)`` or ``(T, N, F)``. Non-finite inputs raise ``ValueError``.
-
-NaN / Inf policy
-----------------
-Inputs must be finite. Outputs are finite when inputs are finite (PSD uses an
-``eps`` floor only inside log-domain distances).
+Inputs have time on the first axis, for example ``(T, N, F)``, unless ``dim`` says
+otherwise. Values that are not finite raise a ``ValueError``.
 
 References
 ----------
-Welch, P. D. (1967). The use of fast Fourier transform for the estimation of
-power spectra: a method based on time averaging over short, modified
-periodograms. *IEEE Transactions on Audio and Electroacoustics*, 15(2),
-70–73. https://doi.org/10.1109/TAU.1967.1161901
-(``Welch1967``)
+Welch, P. D. (1967). The use of fast Fourier transform for the estimation of power
+spectra: a method based on time averaging over short, modified periodograms. *IEEE
+Transactions on Audio and Electroacoustics*, 15(2), 70–73.
+https://doi.org/10.1109/TAU.1967.1161901 (``Welch1967``)
 
-Rosenstein, M. T., Collins, J. J., & De Luca, C. J. (1993). A practical
-method for calculating largest Lyapunov exponents from small data sets.
-*Physica D: Nonlinear Phenomena*, 65(1–2), 117–134.
-https://doi.org/10.1016/0167-2789(93)90009-P
+Rosenstein, M. T., Collins, J. J., & De Luca, C. J. (1993). A practical method for
+calculating largest Lyapunov exponents from small data sets. *Physica D: Nonlinear
+Phenomena*, 65(1–2), 117–134. https://doi.org/10.1016/0167-2789(93)90009-P
 (``Rosenstein1993Lyapunov``)
-
-Notes
------
-:func:`largest_lyapunov_exponent` implements the Rosenstein et al. (1993)
-small-data-set estimator. Estimates are sensitive to delay, embedding
-dimension, Theiler window, and the linear fit window; defaults follow the
-usual autocorrelation / mean-period heuristics. For construction oracles,
-pass the documented hyperparameters from the unit tests rather than relying
-on every auto setting.
 """
 
 from __future__ import annotations
@@ -55,14 +34,19 @@ WindowName = Literal["hann"]
 
 
 def _require_finite(name: str, tensor: Tensor) -> None:
-    """Raise ``ValueError`` if ``tensor`` contains non-finite values.
+    """Raise an error if a tensor has values that are not finite.
 
     Parameters
     ----------
     name : str
-        Argument name for the error message.
+        Name used in the error message.
     tensor : Tensor
-        Candidate input tensor.
+        Tensor to check.
+
+    Raises
+    ------
+    ValueError
+        If ``tensor`` has values that are not finite.
     """
     if not torch.isfinite(tensor).all():
         msg = f"{name} must be finite (no NaN/Inf)"
@@ -70,20 +54,24 @@ def _require_finite(name: str, tensor: Tensor) -> None:
 
 
 def _move_time_first(series: Tensor, dim: int) -> Tensor:
-    """Permute ``series`` so time is axis 0.
+    """Move time to the first axis and flatten the others.
 
     Parameters
     ----------
     series : Tensor
-        Input series.
+        The series.
     dim : int
-        Time axis in ``series``.
+        Axis of time.
 
     Returns
     -------
     Tensor
-        Series with time on axis 0 and remaining axes flattened as
-        ``(T, num_channels)``.
+        Array with shape ``(T, num_channels)``.
+
+    Raises
+    ------
+    ValueError
+        If ``series`` is a single number, or ``dim`` is not one of its dimensions.
     """
     if series.ndim < 1:
         msg = f"series must have at least 1 dimension, got shape {tuple(series.shape)}"
@@ -98,21 +86,26 @@ def _move_time_first(series: Tensor, dim: int) -> Tensor:
 
 
 def _hann_window(length: int, *, dtype: torch.dtype, device: torch.device) -> Tensor:
-    """Return a periodic Hann window of the given length.
+    """Return a periodic Hann window.
 
     Parameters
     ----------
     length : int
-        Window length ``L >= 2``.
+        Number of samples, at least 2.
     dtype : torch.dtype
-        Floating dtype.
+        Data type of the window.
     device : torch.device
-        Device for the window tensor.
+        Device of the window.
 
     Returns
     -------
     Tensor
         Window with shape ``(L,)``.
+
+    Raises
+    ------
+    ValueError
+        If ``length`` is below 2.
     """
     if length < 2:
         msg = f"segment_length must be >= 2, got {length}"
@@ -129,49 +122,45 @@ def power_spectral_density(
     overlap: float = 0.5,
     window: WindowName = "hann",
 ) -> Tensor:
-    """Estimate one-sided power spectral density via Welch's method.
+    """Estimate the power spectrum of a series with Welch's method.
 
-    Splits the time axis into overlapping segments, applies a Hann window,
-    computes ``torch.fft.rfft`` periodograms, and averages. No SciPy
-    dependency. Channels (nodes × features) are estimated independently.
+    The series is cut into overlapping segments. Their spectra, computed with a Hann
+    window, are averaged. Every channel is treated separately.
 
     Parameters
     ----------
     series : Tensor
-        Real-valued series with time on ``dim``. Typical shapes ``(T,)``,
-        ``(T, N)``, or ``(T, N, F)``.
+        The series, for example with shape ``(T,)``, ``(T, N)``, or ``(T, N, F)``.
     dim : int, optional
-        Time axis. Default ``0``.
+        Axis of time. Default is ``0``.
     segment_length : int or None, optional
-        Welch segment length. Default ``min(256, T)`` (at least ``2``).
+        Number of samples per segment. Default is 256, or ``T`` for shorter series. More
+        samples resolve frequencies better but leave more noise.
     overlap : float, optional
-        Fractional overlap in ``[0, 1)``. Default ``0.5``.
+        Share by which segments overlap, in ``[0, 1)``. Default is ``0.5``.
     window : {"hann"}, optional
-        Segment window. Only ``"hann"`` is supported.
+        Shape of the window. ``"hann"`` is the only one.
 
     Returns
     -------
     Tensor
-        One-sided PSD with shape ``(n_freqs, num_channels)`` where
-        ``n_freqs = segment_length // 2 + 1`` and ``num_channels`` is the
-        product of non-time dimensions (``1`` for a 1-D series).
+        Power per frequency and channel, with shape ``(segment_length // 2 + 1,
+        num_channels)``. Row ``k`` belongs to frequency ``k / segment_length`` in cycles
+        per sample.
 
     Raises
     ------
     ValueError
-        If shapes / overlap / window are invalid or the series is non-finite.
+        If an argument is out of range or the series is not finite.
 
     Notes
     -----
-    Scaling follows the usual Welch normalization
-    ``2 / (U · fs_equiv)`` with unit sample rate ``fs = 1``, where ``U`` is the
-    window power. DC and Nyquist bins are not doubled.
+    The spectrum is one-sided: positive and negative frequencies are added.
 
     References
     ----------
     Welch (1967), IEEE Trans. Audio Electroacoust. 15(2):70–73.
-    https://doi.org/10.1109/TAU.1967.1161901 (``Welch1967``). Content match:
-    section the record, form windowed (modified) periodograms, and average.
+    https://doi.org/10.1109/TAU.1967.1161901 (``Welch1967``)
     """
     _require_finite("series", series)
     if window != "hann":
@@ -202,7 +191,7 @@ def power_spectral_density(
 
     win = _hann_window(seg_len, dtype=flat.dtype, device=flat.device)
     window_power = torch.sum(win * win)
-    # Unit sample rate; one-sided scaling with non-doubled endpoints.
+    # One-sided spectrum per sample. The first and last frequency are not doubled.
     scale = 2.0 / (window_power * 1.0)
 
     accum = torch.zeros(
@@ -231,9 +220,9 @@ def spectral_distance(
     segment_length: int | None = None,
     overlap: float = 0.5,
 ) -> Tensor:
-    """Mean absolute log10-PSD distance between two series.
+    """Compare the power spectra of two series.
 
-    Computes Welch PSDs for ``prediction`` and ``target``, then
+    The distance is the mean absolute difference of the logarithms,
 
     .. math::
 
@@ -241,34 +230,35 @@ def spectral_distance(
         \\bigl|\\log_{10}(P_{f,c}+\\varepsilon)
         - \\log_{10}(Q_{f,c}+\\varepsilon)\\bigr|
 
-    where ``F`` is the number of frequency bins and ``C`` the number of
-    channels. The log domain is used because PSD values often span many
-    orders of magnitude; ``eps`` floors both spectra before the logarithm.
+    over ``F`` frequencies and ``C`` channels. The logarithm keeps the strongest
+    frequencies from dominating. A value of 1 means that the spectra differ by a factor
+    of ten on average.
 
     Parameters
     ----------
     prediction : Tensor
-        Predicted series (same layout as ``target``).
+        Predicted series.
     target : Tensor
-        Reference series.
+        Observed series with the same shape.
     dim : int, optional
-        Time axis. Default ``0``.
+        Axis of time. Default is ``0``.
     eps : float, optional
-        Positive floor inside the log. Default ``1e-12``.
+        Added before the logarithm, positive. Default is ``1e-12``.
     segment_length : int or None, optional
-        Forwarded to :func:`power_spectral_density`.
+        Number of samples per segment; see :func:`power_spectral_density`.
     overlap : float, optional
-        Forwarded to :func:`power_spectral_density`.
+        Share by which segments overlap; see :func:`power_spectral_density`.
 
     Returns
     -------
     Tensor
-        Non-negative scalar distance.
+        The distance, zero for equal spectra.
 
     Raises
     ------
     ValueError
-        If shapes disagree, ``eps <= 0``, or inputs are non-finite.
+        If shapes differ, ``eps <= 0``, a value is not finite, or ``dim``,
+        ``segment_length``, or ``overlap`` does not fit the series.
     """
     if prediction.shape != target.shape:
         msg = (
@@ -303,41 +293,38 @@ def invariant_measure_distance(
     dim: int = 0,
     per_node: bool = False,
 ) -> Tensor:
-    """1-D Wasserstein-1 distance between empirical marginals.
+    """Compare the distributions of values of two series.
 
-    For equal-length samples the exact 1-D Wasserstein-1 distance is
+    The distance is the Wasserstein-1 distance of the values, ignoring their order in
+    time:
 
     .. math::
 
         W_1(\\mu,\\nu) = \\frac{1}{n}\\sum_{i=1}^{n}
         \\lvert x_{(i)} - y_{(i)}\\rvert
 
-    (mean absolute difference of sorted samples). Time is taken along ``dim``;
-    other axes are channels. When ``per_node=False`` (default), channels are
-    pooled into one scalar (mean of per-channel :math:`W_1`). When
-    ``per_node=True``, returns one distance per channel.
+    with the sorted values of each channel. It is in the units of the data.
 
     Parameters
     ----------
     prediction : Tensor
         Predicted series.
     target : Tensor
-        Reference series with the same shape as ``prediction``.
+        Observed series with the same shape.
     dim : int, optional
-        Time axis. Default ``0``.
+        Axis of time. Default is ``0``.
     per_node : bool, optional
-        If ``True``, return per-channel distances with shape
-        ``(num_channels,)``. If ``False``, return a scalar mean.
+        Return one distance per channel instead of their mean. Default is ``False``.
 
     Returns
     -------
     Tensor
-        Non-negative Wasserstein-1 distance(s).
+        The distance, or one per channel with shape ``(num_channels,)``.
 
     Raises
     ------
     ValueError
-        If shapes disagree or inputs are non-finite.
+        If shapes differ or a value is not finite.
     """
     if prediction.shape != target.shape:
         msg = (
@@ -359,21 +346,27 @@ def invariant_measure_distance(
 
 
 def _delay_embedding(series_1d: Tensor, embedding_dim: int, delay: int) -> Tensor:
-    """Build a delay embedding with shape ``(n_vectors, embedding_dim)``.
+    """Stack delayed copies of a series.
 
     Parameters
     ----------
     series_1d : Tensor
-        Scalar series with shape ``(T,)``.
+        Series with shape ``(T,)``.
     embedding_dim : int
-        Embedding dimension ``m >= 2``.
+        Number of copies, at least 2.
     delay : int
-        Lag between embedding coordinates in samples.
+        Delay between copies in samples.
 
     Returns
     -------
     Tensor
-        Embedded orbit with shape ``(T - (m - 1) * delay, m)``.
+        Array with shape ``(T - (m - 1) * delay, m)`` for ``m`` copies.
+
+    Raises
+    ------
+    ValueError
+        If ``series_1d`` is too short for two vectors with this ``embedding_dim`` and
+        ``delay``.
     """
     time_len = int(series_1d.numel())
     n_vectors = time_len - (embedding_dim - 1) * delay
@@ -399,32 +392,39 @@ def _rosenstein_delay_theiler(
     delay: int | None,
     theiler: int | None,
 ) -> tuple[int, int]:
-    """Choose Rosenstein lag and Theiler window (autocorr / mean period).
+    """Choose the delay and the minimum time between neighbors.
 
     Parameters
     ----------
     series_1d : Tensor
-        Scalar series with shape ``(T,)``.
+        Series with shape ``(T,)``.
     embedding_dim : int
-        Delay-embedding dimension.
+        Number of delayed copies.
     trajectory_len : int
-        Divergence trajectory length used when bounding automatic lag search.
+        Number of steps over which neighbors are followed.
     min_neighbors : int
-        Minimum remaining orbit vectors required while searching for ``delay``.
+        Smallest number of delay vectors that must remain.
     delay : int or None
-        Explicit lag, or ``None`` to select from the autocorrelation drop to
-        ``(1 - 1/e)`` of its maximum.
+        Delay to use, or ``None`` to choose it from the autocorrelation.
     theiler : int or None
-        Explicit Theiler window, or ``None`` to use the mean FFT period.
+        Minimum time to use, or ``None`` for the mean period.
 
     Returns
     -------
     tuple of int
         ``(delay, theiler)`` in samples.
+
+    Raises
+    ------
+    ValueError
+        If ``delay`` is given and below 1.
     """
     n = int(series_1d.numel())
+    # Without subtracting the mean, the autocorrelation stays high at every lag and
+    # leaks into the padded spectrum.
+    series_1d = series_1d - series_1d.mean()
     max_tsep_factor = 0.25
-    # Match the common FFT length used for joint lag / mean-period heuristics.
+    # One length for both the autocorrelation and the mean period.
     n_fft = n * 2 - 1
     spectrum = torch.fft.rfft(series_1d, n=n_fft)
     if theiler is None:
@@ -441,23 +441,23 @@ def _rosenstein_delay_theiler(
         theiler = max(1, int(theiler))
 
     if delay is None:
-        # Wiener–Khinchin autocorrelation; lag where ACF drops to (1-1/e) max.
+        # Autocorrelation from the spectrum. The delay is where it drops to 1 - 1/e.
         acorr = torch.fft.irfft(spectrum * torch.conj(spectrum), n=n_fft)
         acorr = torch.roll(acorr, shifts=n - 1)
         threshold = acorr[n - 1] * (1.0 - 1.0 / math.e)
 
         def _neighbors_remaining(lag: int) -> int:
-            """Internal helper: neighbors remaining.
+            """Return how many delay vectors remain for a delay.
 
             Parameters
             ----------
-            lag
-                Value for ``lag``.
+            lag : int
+                Delay in samples.
 
             Returns
             -------
-            object
-                Function result.
+            int
+                Number of vectors that can be followed.
             """
             min_len = (embedding_dim - 1) * lag + trajectory_len + theiler * 2
             return max(0, n - min_len)
@@ -491,72 +491,63 @@ def largest_lyapunov_exponent(
     channel: int = 0,
     min_neighbors: int = 20,
 ) -> Tensor:
-    """Estimate the largest Lyapunov exponent (Rosenstein et al., 1993).
+    """Estimate the largest Lyapunov exponent, the rate at which paths separate.
 
-    Reconstructs a delay embedding, finds nearest neighbors with a Theiler
-    (temporal) exclusion window, averages ``log`` divergence of neighbor
-    pairs over a short trajectory, and returns the least-squares slope
-    converted to inverse-time units via ``dt``.
+    A positive value indicates chaos. The method of Rosenstein et al. (1993) finds, for
+    each point of the path, a close point at another time, and fits a line to the
+    logarithm of their growing distance.
 
     Parameters
     ----------
     series : Tensor
-        Real-valued series with time on ``dim``. If more than one channel is
-        present after flattening non-time axes, only ``channel`` is used
-        (scalar Rosenstein reconstruction).
+        The series. With several channels, only ``channel`` is used.
     dim : int, optional
-        Time axis. Default ``0``.
+        Axis of time. Default is ``0``.
     delay : int or None, optional
-        Embedding lag in samples. ``None`` (default) uses the lag where the
-        autocorrelation drops to ``(1 - 1/e)`` of its maximum (Rosenstein).
+        Delay in samples between the coordinates of a point. ``None`` (default) uses the
+        lag at which the autocorrelation drops to ``1 - 1/e``.
     embedding_dim : int, optional
-        Delay-embedding dimension. Default ``10``.
+        Number of delayed coordinates. Default is ``10``.
     fit_range : tuple of int or None, optional
-        Inclusive ``(i_start, i_end)`` sample indices for the linear fit on
-        the mean-log divergence curve. When ``None``, fit
-        ``[fit_offset, trajectory_len)``.
+        First and last step of the line fit. ``None`` uses the steps from ``fit_offset``
+        on. Choose the part where the curve is straight.
     dt : float, optional
-        Sampling period in the same time unit as the desired exponent.
-        Default ``1.0`` (exponent per sample).
+        Time between samples. The exponent is per unit of it. Default is ``1.0``.
     theiler : int or None, optional
-        Minimum temporal separation of neighbors in samples. ``None``
-        (default) uses the mean period from a weighted FFT frequency.
+        Neighbors must be more than this many samples apart in time. ``None`` (default)
+        uses the mean period, at most a quarter of the series.
     trajectory_len : int, optional
-        Number of divergence samples ``k = 0, …, trajectory_len-1``.
-        Default ``20``. Ignored as an upper bound when ``fit_range`` needs a
-        longer curve (the curve is extended to ``fit_range[1] + 1``).
+        Number of steps over which neighbors are followed. Default is ``20``. Extended
+        if ``fit_range`` needs more.
     fit_offset : int, optional
-        Leading samples skipped when ``fit_range is None``. Default ``0``.
+        Steps to skip at the start if ``fit_range`` is ``None``. Default is ``0``.
     channel : int, optional
-        Channel index when ``series`` has multiple non-time axes.
-        Default ``0``.
+        Channel to use. Default is ``0``.
     min_neighbors : int, optional
-        Minimum orbit vectors required while searching for an automatic lag.
-        Default ``20``.
+        Smallest number of points required when the delay is chosen automatically.
+        Default is ``20``.
 
     Returns
     -------
     Tensor
-        Scalar estimate of the largest Lyapunov exponent (nats per unit time
-        matching ``dt``).
+        The exponent, per unit time.
 
     Raises
     ------
     ValueError
-        If inputs are non-finite, shapes / parameters are invalid, or too few
-        finite divergence points remain for a fit.
+        If an argument is invalid, a value is not finite, or too few neighbors remain
+        for the fit.
 
     Notes
     -----
-    Complexity is dominated by nearest-neighbor search over orbit vectors
-    (``O(T^2)`` for a naive distance matrix). Prefer moderate series lengths
-    for interactive use.
+    The result depends on the delay, the number of coordinates, and the range of the
+    fit. Vary them before you trust it. The cost grows with the square of the length of
+    the series.
 
     References
     ----------
     Rosenstein, Collins & De Luca (1993), Physica D 65(1–2):117–134.
-    https://doi.org/10.1016/0167-2789(93)90009-P
-    (``Rosenstein1993Lyapunov``)
+    https://doi.org/10.1016/0167-2789(93)90009-P (``Rosenstein1993Lyapunov``)
     """
     _require_finite("series", series)
     if embedding_dim < 2:
@@ -607,7 +598,7 @@ def largest_lyapunov_exponent(
         )
         raise ValueError(msg)
 
-    # Nearest neighbors among followable orbit vectors (Theiler exclusion).
+    # Nearest neighbor of each point, at least ``theiler`` samples away in time.
     dists = torch.cdist(orbit[:ntraj], orbit[:ntraj])
     for i in range(ntraj):
         lo = max(0, i - theiler_v)
@@ -657,18 +648,18 @@ def largest_lyapunov_exponent(
 
 @dataclass(frozen=True)
 class LongHorizonReport:
-    """Summary of long-horizon distributional fidelity.
+    """Comparison of two long trajectories.
 
     Attributes
     ----------
     spectral_distance : float
-        Log10-PSD distance from :func:`spectral_distance`.
+        Mean difference of the logarithms of the power spectra.
     invariant_measure_distance : float
-        Pooled 1-D Wasserstein-1 from :func:`invariant_measure_distance`.
+        Mean Wasserstein-1 distance of the values, in the units of the data.
     largest_lyapunov_exponent : float or None
-        Rosenstein estimate on ``target`` when requested; otherwise ``None``.
+        Exponent of the observed series, or ``None`` if not requested.
     num_steps : int
-        Number of time samples along the compared series.
+        Number of samples compared.
     """
 
     spectral_distance: float
@@ -686,28 +677,35 @@ def compute_long_horizon_report(
     lyapunov: bool = False,
     lyapunov_kwargs: dict[str, object] | None = None,
 ) -> LongHorizonReport:
-    """Build a :class:`LongHorizonReport` for a prediction / target pair.
+    """Compare the long-term behavior of a forecast with observations.
 
     Parameters
     ----------
     prediction : Tensor
         Predicted series.
     target : Tensor
-        Reference series with the same shape.
+        Observed series with the same shape.
     dim : int, optional
-        Time axis. Default ``0``.
+        Axis of time. Default is ``0``.
     eps : float, optional
-        Floor for :func:`spectral_distance`.
+        Added to the power before the logarithm in :func:`spectral_distance`.
     lyapunov : bool, optional
-        If ``True``, estimate :func:`largest_lyapunov_exponent` on ``target``.
-        Default ``False`` (nearest-neighbor search is ``O(T^2)``).
+        Also estimate the largest Lyapunov exponent of ``target``. Slow for long series.
+        Default is ``False``.
     lyapunov_kwargs : dict or None, optional
-        Forwarded to :func:`largest_lyapunov_exponent` when ``lyapunov=True``.
+        Arguments for :func:`largest_lyapunov_exponent`.
 
     Returns
     -------
     LongHorizonReport
-        Frozen summary.
+        The comparison.
+
+    Raises
+    ------
+    ValueError
+        If ``prediction`` and ``target`` have different shapes or fewer than two
+        samples, a value is not finite, or the series is too short for the Lyapunov
+        exponent.
     """
     if prediction.shape != target.shape:
         msg = (

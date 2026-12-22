@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from koopman_graph.data.containers import GraphSnapshotSequence
+from koopman_graph.data.scaling import ScalerAxis, StandardScaler
 
 
 @dataclass(frozen=True)
 class TemporalSplit:
-    """Train, validation, and test snapshot sequences from a temporal split.
+    """Training, validation, and test parts of a sequence.
 
     Attributes
     ----------
@@ -26,6 +27,102 @@ class TemporalSplit:
     test: GraphSnapshotSequence
 
 
+@dataclass(frozen=True)
+class ScaledTemporalSplit(TemporalSplit):
+    """Training, validation, and test parts, standardized on the training part.
+
+    Attributes
+    ----------
+    train, val, test : GraphSnapshotSequence
+        Standardized contiguous slices.
+    scaler : StandardScaler
+        Scaler fitted on ``train`` only. Pass it to
+        :func:`~koopman_graph.metrics.evaluate_forecast` to report errors in
+        the original units.
+    val_start : int
+        Index of the first validation snapshot in the source sequence.
+    test_start : int
+        Index of the first test snapshot in the source sequence.
+    """
+
+    scaler: StandardScaler
+    val_start: int
+    test_start: int
+
+
+def scaled_temporal_split(
+    sequence: GraphSnapshotSequence,
+    *,
+    train_ratio: float = 0.7,
+    val_ratio: float = 0.1,
+    test_ratio: float = 0.2,
+    per: ScalerAxis = "node",
+    min_train_timesteps: int = 2,
+    min_val_timesteps: int = 2,
+    min_test_timesteps: int = 1,
+) -> ScaledTemporalSplit:
+    """Split a sequence in time, then standardize it with training statistics.
+
+    Splitting before fitting keeps validation and test statistics out of the
+    scaler. Unobserved or absent rows are ignored when the statistics are
+    computed.
+
+    Parameters
+    ----------
+    sequence : GraphSnapshotSequence
+        Full sequence in physical units.
+    train_ratio, val_ratio, test_ratio : float, optional
+        Split fractions; must sum to ``1``. Defaults are ``0.7``, ``0.1``,
+        and ``0.2``.
+    per : {"node", "channel"}, optional
+        Scaler granularity. Default is ``"node"``.
+    min_train_timesteps, min_val_timesteps, min_test_timesteps : int, optional
+        Forwarded to :func:`temporal_split`.
+
+    Returns
+    -------
+    ScaledTemporalSplit
+        Standardized slices, the fitted scaler, and the slice offsets.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph import GraphSnapshotSequence
+    >>> from koopman_graph.data import scaled_temporal_split
+    >>> edge_index = torch.tensor([[0, 1], [1, 0]])
+    >>> series = 20 + 5 * torch.randn(
+    ...     100, 2, 1, generator=torch.Generator().manual_seed(0)
+    ... )
+    >>> split = scaled_temporal_split(
+    ...     GraphSnapshotSequence.from_arrays(series, edge_index)
+    ... )
+    >>> split.train.num_timesteps, split.val.num_timesteps, split.test.num_timesteps
+    (70, 10, 20)
+    >>> restored = split.scaler.inverse_transform(split.train[0].x)
+    >>> torch.allclose(restored, series[0])
+    True
+    """
+    split = temporal_split(
+        sequence,
+        train_ratio=train_ratio,
+        val_ratio=val_ratio,
+        test_ratio=test_ratio,
+        min_train_timesteps=min_train_timesteps,
+        min_val_timesteps=min_val_timesteps,
+        min_test_timesteps=min_test_timesteps,
+    )
+    scaler = StandardScaler.fit(split.train, per=per)
+    val_start = split.train.num_timesteps
+    return ScaledTemporalSplit(
+        train=scaler.transform_sequence(split.train),
+        val=scaler.transform_sequence(split.val),
+        test=scaler.transform_sequence(split.test),
+        scaler=scaler,
+        val_start=val_start,
+        test_start=val_start + split.val.num_timesteps,
+    )
+
+
 def temporal_split(
     sequence: GraphSnapshotSequence,
     *,
@@ -36,10 +133,10 @@ def temporal_split(
     min_val_timesteps: int = 2,
     min_test_timesteps: int = 1,
 ) -> TemporalSplit:
-    """Split a snapshot sequence into contiguous train, validation, and test sets.
+    """Split a sequence in time into training, validation, and test parts.
 
-    Earlier snapshots are assigned to training, later snapshots to validation and
-    test. Ratios must sum to ``1.0``.
+    The earliest snapshots go to training and the latest to testing. To standardize
+    features as well, use :func:`scaled_temporal_split`.
 
     Parameters
     ----------
@@ -66,8 +163,9 @@ def temporal_split(
     Raises
     ------
     ValueError
-        If ratios do not sum to ``1.0``, any minimum is violated, or the
-        sequence is too short for the requested split.
+        If ratios do not sum to ``1.0``, any minimum is violated, the
+        sequence is too short for the requested split, or a slice contains no
+        observed reading (it would lie entirely inside an outage).
     """
     ratio_sum = train_ratio + val_ratio + test_ratio
     if abs(ratio_sum - 1.0) > 1e-6:
@@ -99,6 +197,19 @@ def temporal_split(
     train_snapshots = sequence.snapshots[:train_end]
     val_snapshots = sequence.snapshots[train_end:val_end]
     test_snapshots = sequence.snapshots[val_end:]
+
+    if sequence.observation_masks is not None:
+        for name, start, stop in (
+            ("train", 0, train_end),
+            ("validation", train_end, val_end),
+            ("test", val_end, num_timesteps),
+        ):
+            if not bool(sequence.observation_masks[start:stop].any()):
+                msg = (
+                    f"{name} split [{start}, {stop}) contains no observed "
+                    "reading; choose different ratios or a different window"
+                )
+                raise ValueError(msg)
 
     if len(train_snapshots) < min_train_timesteps:  # pragma: no cover - defensive
         msg = (

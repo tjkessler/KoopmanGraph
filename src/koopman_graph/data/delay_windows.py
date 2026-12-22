@@ -1,10 +1,7 @@
-"""Delay-window tensor and snapshot transforms (data-layer helpers).
+"""Stack past snapshots into one feature vector per node.
 
-Owns Hankel-style stacking / flattening and observation-mask zeroing used by
-:class:`~koopman_graph.data.containers.GraphSnapshotSequence`,
-:mod:`koopman_graph.nn.delay`, and model encode paths. Feature modules import
-**down** into this peer; :mod:`koopman_graph.data` must not import
-:mod:`koopman_graph.nn`.
+Used by :class:`~koopman_graph.GraphSnapshotSequence` and
+:class:`~koopman_graph.DelayEmbeddingEncoder`.
 """
 
 from __future__ import annotations
@@ -22,7 +19,7 @@ def apply_observation_mask_to_features(
     x: Tensor,
     mask: Tensor | None,
 ) -> Tensor:
-    """Zero node rows that are marked unobserved.
+    """Set the features of unobserved nodes to zero.
 
     Parameters
     ----------
@@ -36,6 +33,11 @@ def apply_observation_mask_to_features(
     -------
     Tensor
         Masked features (cloned when a mask is applied).
+
+    Raises
+    ------
+    ValueError
+        If ``mask`` does not have one entry per row of ``x``.
     """
     if mask is None:
         return x
@@ -58,7 +60,7 @@ def stack_delay_features(
     pad: bool = True,
     zero_unobserved: bool = True,
 ) -> tuple[Tensor, Tensor, Tensor | None, Tensor]:
-    """Build a delay window of node features ending at ``index``.
+    """Build the delay window that ends at a given snapshot.
 
     Parameters
     ----------
@@ -182,7 +184,7 @@ def stack_delay_features(
 
 
 def flatten_delay_window(x_window: Tensor) -> Tensor:
-    """Concatenate delay slots along the feature axis.
+    """Join the snapshots of a delay window along the feature axis.
 
     Parameters
     ----------
@@ -193,6 +195,11 @@ def flatten_delay_window(x_window: Tensor) -> Tensor:
     -------
     Tensor
         Flattened features with shape ``(num_nodes, n_delays * feature_dim)``.
+
+    Raises
+    ------
+    ValueError
+        If ``x_window`` is not three-dimensional.
     """
     if x_window.ndim != 3:
         msg = (
@@ -210,7 +217,7 @@ def history_from_snapshots(
     *,
     pad: bool = True,
 ) -> tuple[Tensor, Tensor, Tensor | None, Tensor]:
-    """Build a delay window from an explicit snapshot list (oldest → newest).
+    """Build a delay window from a list of snapshots, oldest first.
 
     Parameters
     ----------
@@ -226,6 +233,12 @@ def history_from_snapshots(
     -------
     tuple
         Same layout as :func:`stack_delay_features`.
+
+    Raises
+    ------
+    ValueError
+        If ``n_delays`` is below 1, ``snapshots`` is empty, or there are fewer than
+        ``n_delays`` snapshots and ``pad`` is ``False``.
     """
     if n_delays < 1:
         msg = f"n_delays must be >= 1, got {n_delays}"

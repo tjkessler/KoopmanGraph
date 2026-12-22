@@ -1,11 +1,9 @@
-"""Convex mixture of discrete LTI Koopman operators.
+"""An operator that blends several matrices, weighted by the state.
 
-Softmax weights over a latent window mix a bank of LTI maps. Distinct from
-:class:`~koopman_graph.operators.GlobalLocalKoopmanOperator` (low-rank
-correction of a single backbone) and from a parameter interpolant
-:math:`K(\\mu)` (``Macesic2018Nonautonomous``). Carry regime coordinates
-on :attr:`~koopman_graph.data.GraphSnapshotSequence.parameter_trajectory`.
-Select via ``koopman="mixture"``.
+Select it with ``koopman="mixture"``. To switch between matrices instead of blending
+them, use :class:`~koopman_graph.operators.SwitchedKoopmanOperator`. If a measured
+parameter sets the dynamics, use
+:class:`~koopman_graph.operators.ParametricKoopmanOperator`.
 """
 
 from __future__ import annotations
@@ -18,20 +16,31 @@ from koopman_graph.operators.control import ControlMode
 from koopman_graph.operators.discrete import KoopmanOperator
 from koopman_graph.operators.discrete_propagation import advance_step
 from koopman_graph.operators.global_local import DEFAULT_LOCAL_WINDOW
+from koopman_graph.operators.joint_stability import common_norm_bound
 from koopman_graph.operators.switched import DEFAULT_NUM_MODES
 
 
 class MixtureKoopmanOperator(nn.Module):
-    """Softmax mixture of discrete LTI maps.
+    """Weighted average of several matrices, with weights that depend on the state.
+
+    A linear layer and a softmax turn the node-averaged latent state into weights ``w``,
+    and the step uses ``K = sum_i w_i K_i`` for all nodes. The gate averages over all
+    rows it is given, so advance unrelated graphs or time steps separately.
 
     Parameters
     ----------
     latent_dim : int
-        Latent width.
+        Width of the latent state.
     num_modes : int, optional
-        Mixture components. Default is 2.
+        Number of matrices. Default is ``2``.
     local_window : int, optional
-        Gate lookback. Default matches global/local window.
+        Stored with the model but not used in the step.
+
+    Notes
+    -----
+    ``parameterization`` and ``max_spectral_radius`` limit each matrix, not the average,
+    which can be unstable even when every ``K_i`` is stable. :meth:`bound_metric` holds
+    for every average.
     """
 
     def __init__(
@@ -48,30 +57,37 @@ class MixtureKoopmanOperator(nn.Module):
         bilinear_rank: int | None = None,
         local_window: int = DEFAULT_LOCAL_WINDOW,
     ) -> None:
-        """Initialize the softmax mixture of LTI maps.
+        """Create the matrices and the gate.
 
         Parameters
         ----------
         latent_dim : int
-            Latent width of each component.
+            Width of the latent state.
         num_modes : int, optional
-            Mixture components. Default is 2.
+            Number of matrices. Default is ``2``.
         init_mode : InitMode, optional
-            Weight initialization forwarded to each component.
+            How each matrix starts.
         init_scale : float, optional
-            Initialization scale forwarded to each component.
+            Noise scale of the initialization.
         parameterization : Parameterization, optional
-            Shared discrete parameterization.
+            Parameterization of each matrix.
         max_spectral_radius : float, optional
-            Shared spectral-radius bound.
+            Limit on the spectral radius of each matrix. The default parameterization
+            ``"dense"`` ignores it. Default is ``0.99``.
         control_dim : int, optional
-            Shared control dimension.
+            Number of control inputs. Control enters through the first matrix's ``B``,
+            and ``N``, for all weights.
         control_mode : {"additive", "bilinear"}, optional
-            Shared control coupling.
+            How controls enter the step.
         bilinear_rank : int or None, optional
-            Shared bilinear rank.
+            Rank of the bilinear matrices, or ``None`` for full matrices.
         local_window : int, optional
-            Gate lookback stored for factory round-trip.
+            Stored with the model but not used in the step.
+
+        Raises
+        ------
+        ValueError
+            If ``num_modes`` is below 1 or an option of the matrices is invalid.
         """
         super().__init__()
         if num_modes < 1:
@@ -105,29 +121,31 @@ class MixtureKoopmanOperator(nn.Module):
         self.gate = nn.Linear(latent_dim, self.num_modes)
 
     def mixture_weights(self, z: Tensor) -> Tensor:
-        """Return softmax mixture weights from pooled latents.
+        """Return the weight of each matrix at the given latent states.
 
         Parameters
         ----------
         z : Tensor
-            Latents ``(..., latent_dim)``.
+            Latent states with shape ``(..., latent_dim)``. The average over all rows is
+            used.
 
         Returns
         -------
         Tensor
-            Weights with shape ``(num_modes,)``.
+            Weights with shape ``(num_modes,)`` that sum to one.
         """
         pooled = z.reshape(-1, self.latent_dim).mean(dim=0)
         return torch.softmax(self.gate(pooled), dim=-1)
 
     @property
     def matrix(self) -> Tensor:
-        """Uniform mixture of component matrices (state-independent view).
+        """Average of all matrices with equal weights.
 
         Returns
         -------
         Tensor
-            Equal-weight mixture of mode matrices.
+            Matrix with shape ``(latent_dim, latent_dim)``. For the matrix of a step use
+            :meth:`effective_matrix`.
         """
         stacked = torch.stack([mode.matrix for mode in self.modes], dim=0)
         weights = torch.full(
@@ -139,27 +157,37 @@ class MixtureKoopmanOperator(nn.Module):
         return torch.einsum("m,mij->ij", weights, stacked)
 
     def bound_metric(self) -> Tensor:
-        """Maximum component bound metric.
+        """Return a bound on the spectral radius for any weights.
 
         Returns
         -------
         Tensor
-            Scalar bound.
+            Scalar bound from a norm shared by all matrices
+            (:func:`~koopman_graph.operators.joint_stability.common_norm_bound`). With
+            one matrix, the bound of that matrix.
+
+        Notes
+        -----
+        Stable matrices are not enough: two matrices with spectral radius 0.9 can
+        average to one above 1. A bound above one proves neither stability nor
+        instability.
         """
-        return torch.stack([mode.bound_metric() for mode in self.modes]).max()
+        if self.num_modes == 1:
+            return self.modes[0].bound_metric()
+        return common_norm_bound([mode.matrix for mode in self.modes])
 
     def effective_matrix(self, z: Tensor) -> Tensor:
-        """State-dependent mixture matrix.
+        """Return the matrix used at the given latent states.
 
         Parameters
         ----------
         z : Tensor
-            Latents used to form the gate.
+            Latent states that set the weights.
 
         Returns
         -------
         Tensor
-            Convex combination of mode matrices.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         weights = self.mixture_weights(z)
         stacked = torch.stack([mode.matrix for mode in self.modes], dim=0)
@@ -174,25 +202,25 @@ class MixtureKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Advance with the state-dependent mixture matrix.
+        """Advance latent states by one step.
 
         Parameters
         ----------
         z : Tensor
-            Latent states.
+            Latent states with last dimension ``latent_dim``.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Control input.
+            Control for this step. Required when ``control_dim > 0``.
         edge_index : Tensor or None, optional
-            Ignored.
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
             Ignored.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            Next latent states with the shape of ``z``.
         """
         del delta_t, edge_index, edge_weight
         matrix = self.effective_matrix(z)
@@ -221,46 +249,61 @@ class MixtureKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Inverse using mode 0 (not the gated map).
+        """Recover the previous latent state, for one matrix only.
+
+        With several matrices the weights of the step depend on the previous state,
+        which is unknown, so this raises an error.
 
         Parameters
         ----------
         z : Tensor
-            Latent states.
+            Latent states after the forward step.
         delta_t : float, Tensor, or None, optional
-            Ignored.
+            Ignored in discrete time.
         control : Tensor or None, optional
-            Control input.
+            Control applied during the forward step.
         inverse_matrix : Tensor or None, optional
-            Optional precomputed inverse.
+            Precomputed inverse of the matrix.
         edge_index : Tensor or None, optional
-            Ignored.
+            Ignored; this operator has no neighbor coupling.
         edge_weight : Tensor or None, optional
             Ignored.
 
         Returns
         -------
         Tensor
-            Inverse-advanced latents.
+            Previous latent states.
+
+        Raises
+        ------
+        ValueError
+            If ``num_modes`` is above one.
         """
         del delta_t, edge_index, edge_weight
+        if self.num_modes > 1:
+            msg = (
+                "MixtureKoopmanOperator with num_modes > 1 has no inverse step: its "
+                "weights depend on the previous state, which is unknown. Train it "
+                "without a backward loss"
+            )
+            raise ValueError(msg)
         return self.modes[0].inverse_advance(
             z, control=control, inverse_matrix=inverse_matrix
         )
 
     def forward(self, z: Tensor, control: Tensor | None = None) -> Tensor:
-        """Module forward.
+        """Advance latent states by one step, the same as :meth:`advance`.
 
         Parameters
         ----------
         z : Tensor
-            Latent states.
+            Latent states with last dimension ``latent_dim``.
         control : Tensor or None, optional
-            Control input.
+            Control for this step. Required when ``control_dim > 0``.
 
         Returns
         -------
         Tensor
-            Advanced latents.
+            Next latent states with the shape of ``z``.
         """
         return self.advance(z, control=control)

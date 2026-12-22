@@ -680,7 +680,7 @@ def test_typed_predict_at_and_evaluate_forecast() -> None:
 
 def test_factory_rejects_typed_operator_with_shared_peer_channels() -> None:
     """A typed operator needs typed peers so latent slices line up."""
-    with pytest.raises(ValueError, match="mapping of per-type feature widths"):
+    with pytest.raises(ValueError, match="mapping from node type"):
         GraphKoopmanModel(
             encoder=RelGraphEncoder(
                 3,

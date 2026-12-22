@@ -1,7 +1,8 @@
 """Time integration of mass-action reaction systems.
 
 Three paths, picked by :func:`integrate_reaction_system` (``method="auto"``
-uses the exact path for linear systems and RK4 otherwise):
+uses the exact path for linear systems, RK4 for others, and LSODA where RK4
+fails its step-halving check):
 
 ``"expm"``
     Exact propagation for linear systems (every reaction of order at most
@@ -33,6 +34,7 @@ from koopman_graph.datasets.reaction.system import ReactionSystem, _require_syst
 IntegrationMethod = Literal["auto", "expm", "rk4", "bdf", "radau", "lsoda"]
 """Accepted ``method`` names for :func:`integrate_reaction_system`."""
 
+_AUTO_RK4_TOLERANCE = 1e-3
 _STIFF_METHODS = {"bdf": "BDF", "radau": "Radau", "lsoda": "LSODA"}
 
 _SCIPY_IMPORT_ERROR = (
@@ -63,7 +65,7 @@ def require_scipy() -> Any:
 
 
 def linear_rate_equations(system: ReactionSystem) -> tuple[Tensor, Tensor]:
-    """Return ``(A, b)`` with ``dc/dt = A c + b`` for a linear system.
+    """Return ``A`` and ``b`` of ``dc/dt = A c + b`` for a linear system.
 
     Parameters
     ----------
@@ -99,7 +101,7 @@ def integrate_expm(
     initial: Tensor,
     times: Tensor,
 ) -> Tensor:
-    """Propagate a linear system exactly with an augmented matrix exponential.
+    """Simulate a linear system exactly with a matrix exponential.
 
     Parameters
     ----------
@@ -148,7 +150,7 @@ def integrate_rk4(
     *,
     substeps: int = 10,
 ) -> Tensor:
-    """Integrate with classical fixed-step RK4 (non-stiff systems).
+    """Simulate with a fixed-step Runge-Kutta method, for systems that are not stiff.
 
     Parameters
     ----------
@@ -170,8 +172,10 @@ def integrate_rk4(
 
     Raises
     ------
+    TypeError
+        If ``initial`` is not a floating tensor or ``times`` is not a tensor.
     ValueError
-        If ``substeps < 1`` or inputs are malformed.
+        If ``substeps < 1``, or a shape or value is invalid.
     """
     if isinstance(substeps, bool) or not isinstance(substeps, int) or substeps < 1:
         msg = f"substeps must be a positive int, got {substeps!r}"
@@ -200,7 +204,7 @@ def integrate_stiff(
     rtol: float = 1e-8,
     atol: float = 1e-12,
 ) -> Tensor:
-    """Integrate a stiff system with SciPy ``solve_ivp`` (``[reaction]`` extra).
+    """Simulate a stiff system with SciPy (``reaction`` extra).
 
     Parameters
     ----------
@@ -221,12 +225,15 @@ def integrate_stiff(
     Returns
     -------
     Tensor
-        ``float64`` concentrations with shape ``(len(times), num_species)``.
+        ``float64`` concentrations with shape ``(len(times), num_species)``, on the
+        CPU and without gradients.
 
     Raises
     ------
     ImportError
         If SciPy is not installed.
+    TypeError
+        If ``initial`` is not a floating tensor or ``times`` is not a tensor.
     ValueError
         If ``method`` is unknown, ``initial`` is batched, or inputs are
         malformed.
@@ -256,14 +263,16 @@ def integrate_stiff(
 
         Parameters
         ----------
-        _time
-            See signature.
-        y
-            See signature.
+        _time : float
+            Solver time; unused because the system is autonomous.
+        y : ndarray
+            Concentrations ``(num_species,)``.
 
         Returns
         -------
-            See signature."""
+        ndarray
+            Mass-action ``dc/dt``, shape ``(num_species,)``.
+        """
         rates = k * torch.pow(torch.from_numpy(y), alpha).prod(dim=-1)
         return (n @ rates).numpy()
 
@@ -272,17 +281,21 @@ def integrate_stiff(
 
         Parameters
         ----------
-        _time
-            See signature.
-        y
-            See signature.
+        _time : float
+            Solver time; unused because the system is autonomous.
+        y : ndarray
+            Concentrations ``(num_species,)``.
 
         Returns
         -------
-            See signature."""
+        ndarray
+            ``∂(dc/dt)/∂c``, shape ``(num_species, num_species)``.
+        """
         return _jacobian_from_terms(torch.from_numpy(y), *terms).numpy()
 
     t_values = t.tolist()
+    if len(t_values) == 1:
+        return c0.detach().to(dtype=torch.float64, device="cpu").unsqueeze(0).clone()
     solution = scipy_integrate.solve_ivp(
         rhs,
         (t_values[0], t_values[-1]),
@@ -307,7 +320,7 @@ def integrate_reaction_system(
     method: IntegrationMethod = "auto",
     **kwargs: Any,
 ) -> Tensor:
-    """Integrate a reaction system with the requested (or automatic) method.
+    """Simulate a reaction system and return the concentrations over time.
 
     Parameters
     ----------
@@ -321,8 +334,9 @@ def integrate_reaction_system(
         ``initial``.
     method : {"auto", "expm", "rk4", "bdf", "radau", "lsoda"}, optional
         ``"auto"`` (default) uses ``"expm"`` when the system is linear and
-        ``"rk4"`` otherwise. Stiff systems should ask for a SciPy method
-        explicitly.
+        ``"rk4"`` otherwise. It repeats the RK4 run with half the step and
+        switches to ``"lsoda"`` when the two differ by more than ``1e-3`` of
+        the largest concentration, as they do for stiff systems.
     **kwargs
         Forwarded to :func:`integrate_rk4` (``substeps``) or
         :func:`integrate_stiff` (``rtol``, ``atol``). With ``"auto"`` only
@@ -331,14 +345,24 @@ def integrate_reaction_system(
     Returns
     -------
     Tensor
-        Concentrations ``(len(times), ..., num_species)``.
+        Concentrations ``(len(times), ..., num_species)``. They have the dtype of
+        ``initial`` with ``"rk4"``, and with ``"auto"`` for a nonlinear system.
+        Otherwise they are ``float64``.
 
     Raises
     ------
     TypeError
-        If ``system`` is not a :class:`ReactionSystem`.
+        If ``system`` is not a :class:`ReactionSystem`, ``initial`` is not a floating
+        tensor, or RK4 or a stiff method gets an option it does not have.
     ValueError
-        If ``method`` is unknown or ``kwargs`` do not apply to it.
+        If ``method`` is unknown, ``"auto"`` or ``"expm"`` gets an option it does not
+        have, or a shape or value is invalid.
+    ImportError
+        If a stiff method is requested and SciPy is not installed.
+    RuntimeError
+        If ``"auto"`` needs the stiff solver but SciPy is missing or
+        ``initial`` requires gradients, which SciPy cannot provide, or if the
+        stiff solver fails.
     """
     _require_system(system)
     if method == "auto":
@@ -348,7 +372,7 @@ def integrate_reaction_system(
             raise ValueError(msg)
         if system.is_linear:
             return integrate_expm(system, initial, times)
-        method = "rk4"
+        return _integrate_rk4_or_stiff(system, initial, times, **kwargs)
     if method == "expm":
         if kwargs:
             msg = f"method='expm' takes no options, got {sorted(kwargs)}"
@@ -365,8 +389,65 @@ def integrate_reaction_system(
     raise ValueError(msg)
 
 
+def _integrate_rk4_or_stiff(
+    system: ReactionSystem,
+    initial: Tensor,
+    times: Tensor,
+    *,
+    substeps: int = 10,
+) -> Tensor:
+    """Integrate with RK4 and fall back to LSODA where RK4 is unreliable.
+
+    Parameters
+    ----------
+    system : ReactionSystem
+        Reaction network.
+    initial : Tensor
+        Initial concentrations ``(..., num_species)``.
+    times : Tensor
+        Strictly increasing output times.
+    substeps : int, optional
+        RK4 steps per output interval. Default is 10.
+
+    Returns
+    -------
+    Tensor
+        Concentrations ``(len(times), ..., num_species)``: the RK4 result at
+        ``substeps`` when halving its step barely changes it.
+
+    Raises
+    ------
+    RuntimeError
+        If the stiff solver is needed but cannot be used.
+    """
+    states = integrate_rk4(system, initial, times, substeps=substeps)
+    with torch.no_grad():
+        halved = integrate_rk4(system, initial, times, substeps=2 * substeps)
+        limit = max(_AUTO_RK4_TOLERANCE, 100 * torch.finfo(states.dtype).eps)
+        # A comparison with NaN is False, so diverged runs also fall back.
+        reliable = (states - halved).abs().max() <= limit * halved.abs().max()
+    if bool(reliable):
+        return states
+    problem = f"{system.name!r} is too stiff for RK4 with substeps={substeps}"
+    if initial.requires_grad:
+        msg = (
+            f"{problem}, and the stiff solver does not support gradients; "
+            "increase substeps"
+        )
+        raise RuntimeError(msg)
+    try:
+        solved = [
+            integrate_stiff(system, state, times, method="lsoda")
+            for state in initial.reshape(-1, system.num_species)
+        ]
+    except ImportError as exc:
+        msg = f"{problem}; increase substeps or install scipy for the stiff solver"
+        raise RuntimeError(msg) from exc
+    return torch.stack(solved, dim=1).to(states).reshape(states.shape)
+
+
 def mass_action_jacobian(system: ReactionSystem, concentrations: Tensor) -> Tensor:
-    """Return the exact Jacobian ``∂(dc/dt)/∂c`` of the mass-action field.
+    """Return the Jacobian of the rate equations at given concentrations.
 
     Parameters
     ----------
@@ -408,18 +489,19 @@ def _jacobian_terms(
 
     Parameters
     ----------
-    system
-        See signature.
-    dtype
-        See signature.
-    device
-        See signature.
+    system : ReactionSystem
+        Reaction system.
+    dtype : torch.dtype
+        Floating dtype of the result.
+    device : torch.device
+        Device of the result.
 
     Returns
     -------
         ``(slot_species, slot_alpha, k, n)``: reactant species indices and
         coefficients with shape ``(num_reactions, width)`` (padding has
-        ``α = 0``), rate constants, and the stoichiometric matrix."""
+        ``α = 0``), rate constants, and the stoichiometric matrix.
+    """
     alpha = system.reactant_stoichiometry
     is_reactant = alpha > 0
     width = max(int(is_reactant.sum(dim=1).max()), 1)
@@ -446,20 +528,22 @@ def _jacobian_from_terms(
 
     Parameters
     ----------
-    c
-        See signature.
-    slot_species
-        See signature.
-    slot_alpha
-        See signature.
-    k
-        See signature.
-    n
-        See signature.
+    c : Tensor
+        Concentrations with shape ``(..., num_species)``.
+    slot_species : Tensor
+        Reactant species index per slot.
+    slot_alpha : Tensor
+        Reactant coefficient per slot.
+    k : Tensor
+        Rate constants.
+    n : Tensor
+        Stoichiometric matrix.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Jacobians with shape ``(..., num_species, num_species)``.
+    """
     # ∂r_j/∂c_s = k_j α_js c_s^(α_js - 1) ∏_{s'≠s} c_s'^α_js', taken over the
     # reactant slots only (memory O(R·width²), not O(R·S²)). Lowering the
     # exponent by one instead of dividing by c keeps c = 0 finite.
@@ -483,8 +567,14 @@ def _require_linear(system: ReactionSystem) -> None:
 
     Parameters
     ----------
-    system
-        See signature."""
+    system : ReactionSystem
+        Reaction system.
+
+    Raises
+    ------
+    ValueError
+        If a reaction has an order above one.
+    """
     _require_system(system)
     if not system.is_linear:
         orders = system.reaction_orders.tolist()
@@ -500,16 +590,24 @@ def _validate_state(system: ReactionSystem, state: Tensor, name: str) -> Tensor:
 
     Parameters
     ----------
-    system
-        See signature.
-    state
-        See signature.
+    system : ReactionSystem
+        Reaction system.
+    state : Tensor
+        State to check.
     name
         Argument name used in the finiteness error.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        The checked state.
+
+    Raises
+    ------
+    ValueError
+        If the last dimension of ``state`` is not the number of species, or a value is
+        not finite.
+    """
     _require_system(system)
     state = system._validate_concentrations(state)
     if not bool(torch.isfinite(state).all()):
@@ -523,12 +621,22 @@ def _validate_times(times: Tensor) -> Tensor:
 
     Parameters
     ----------
-    times
-        See signature.
+    times : Tensor
+        Output times.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        The checked times.
+
+    Raises
+    ------
+    TypeError
+        If ``times`` is not a tensor.
+    ValueError
+        If ``times`` is empty, not one-dimensional, not finite, or not strictly
+        increasing.
+    """
     if not isinstance(times, Tensor):
         msg = f"times must be a Tensor, got {type(times).__name__}"
         raise TypeError(msg)

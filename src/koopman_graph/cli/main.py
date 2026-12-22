@@ -107,8 +107,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Verify a dataset SHA-256 against an ExperimentManifest, "
             "write a canonical summary.json, or recompute that digest. "
-            "This command does not fit GraphKoopmanModel or GNN teaching "
-            "ports and does not invent forecast metrics."
+            "This command does not train or evaluate models."
         ),
     )
     bench_sub = bench.add_subparsers(dest="benchmark_command", metavar="COMMAND")
@@ -262,7 +261,7 @@ def _handle_benchmark_verify(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entry point used by ``[project.scripts]`` and ``python -m``.
+    """Run the ``koopman-graph`` command.
 
     Parameters
     ----------

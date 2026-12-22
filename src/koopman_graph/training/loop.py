@@ -1,4 +1,4 @@
-"""Multi-epoch fit-loop orchestration and early-stop / scheduler helpers."""
+"""The training loop behind ``GraphKoopmanModel.fit``."""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ from typing import Any, Literal, cast
 import torch
 from torch import Tensor, nn
 from torch.optim import Optimizer
-from torch.optim.lr_scheduler import LRScheduler
+from torch.optim.lr_scheduler import LRScheduler, ReduceLROnPlateau
 from torch_geometric.data import HeteroData
 
 from koopman_graph.data import (
+    GraphSnapshotSequence,
     HeteroGraphSnapshotSequence,
     NeighborWindowSampler,
     RolloutStartIndices,
@@ -27,6 +28,7 @@ from koopman_graph.data.hetero_layout import (
 )
 from koopman_graph.graph_utils import snapshot_hyperedge_index
 from koopman_graph.nn.heterogeneous import resolve_multiplex_relation_inputs
+from koopman_graph.operators import HypergraphKoopmanOperator
 from koopman_graph.protocols import TrainableKoopmanModel
 from koopman_graph.training.batched_objectives import validate_graph_batching_request
 from koopman_graph.training.callbacks import FitCallback
@@ -45,7 +47,11 @@ from koopman_graph.training.history import (
     LossWeightSchedule,
     LRSchedulerFactory,
 )
-from koopman_graph.training.schedules import resolve_loss_weights_for_epoch
+from koopman_graph.training.objectives import clear_operator_caches
+from koopman_graph.training.schedules import (
+    resolve_default_rollout_plan,
+    resolve_loss_weights_for_epoch,
+)
 
 
 def _build_fit_history(
@@ -63,6 +69,7 @@ def _build_fit_history(
     vamp2_losses: list[float],
     topology_losses: list[float],
     presence_losses: list[float],
+    autoencoding_losses: list[float],
     val_losses: list[float] | None,
     val_reconstruction_losses: list[float] | None,
     val_forward_losses: list[float] | None,
@@ -76,37 +83,48 @@ def _build_fit_history(
     val_vamp2_losses: list[float] | None,
     val_topology_losses: list[float] | None,
     val_presence_losses: list[float] | None,
+    val_autoencoding_losses: list[float] | None,
     stopped_early: bool,
     best_epoch: int | None,
     best_loss: float | None,
 ) -> FitHistory:
-    """Build an immutable :class:`FitHistory` from in-progress epoch lists.
+    """Collect the losses of all epochs in a :class:`FitHistory`.
 
     Parameters
     ----------
-    losses, reconstruction_losses, forward_losses, backward_losses,
-    rollout_losses, eigenvalue_losses, lie_losses, pde_losses,
-    sparsity_losses, worst_case_losses, vamp2_losses, topology_losses,
-    presence_losses : list of float
-        Per-epoch training loss series (same length as ``losses``).
-    val_losses, val_reconstruction_losses, val_forward_losses,
-    val_backward_losses, val_rollout_losses, val_eigenvalue_losses,
-    val_lie_losses, val_pde_losses, val_sparsity_losses,
-    val_worst_case_losses, val_vamp2_losses, val_topology_losses,
-    val_presence_losses : list of float or None
-        Optional per-epoch validation series; ``None`` when validation
-        was not run.
+    losses, reconstruction_losses, forward_losses : list of float
+        Training losses per epoch.
+    backward_losses, rollout_losses, eigenvalue_losses : list of float
+        Training losses per epoch.
+    lie_losses, pde_losses, sparsity_losses : list of float
+        Training losses per epoch.
+    worst_case_losses, vamp2_losses, topology_losses : list of float
+        Training losses per epoch.
+    presence_losses, autoencoding_losses : list of float
+        Training losses per epoch.
+    val_losses, val_reconstruction_losses, val_forward_losses : list of float or None
+        Validation losses per epoch, or ``None`` without validation data.
+    val_backward_losses, val_rollout_losses : list of float or None
+        Validation losses per epoch, or ``None`` without validation data.
+    val_eigenvalue_losses : list of float or None
+        Validation losses per epoch, or ``None`` without validation data.
+    val_lie_losses, val_pde_losses, val_sparsity_losses : list of float or None
+        Validation losses per epoch, or ``None`` without validation data.
+    val_worst_case_losses, val_vamp2_losses, val_topology_losses : list of float or None
+        Validation losses per epoch, or ``None`` without validation data.
+    val_presence_losses, val_autoencoding_losses : list of float or None
+        Validation losses per epoch, or ``None`` without validation data.
     stopped_early : bool
-        Whether early stopping terminated training.
+        Whether early stopping ended the training.
     best_epoch : int or None
-        Best epoch index when tracked.
+        Best epoch, if recorded.
     best_loss : float or None
-        Best monitored loss when tracked.
+        Its loss, if recorded.
 
     Returns
     -------
     FitHistory
-        Frozen history with tuple series.
+        The history.
     """
     return FitHistory(
         loss=tuple(losses),
@@ -123,6 +141,7 @@ def _build_fit_history(
         vamp2_loss=tuple(vamp2_losses),
         topology_loss=tuple(topology_losses),
         presence_loss=tuple(presence_losses),
+        autoencoding_loss=tuple(autoencoding_losses),
         val_loss=None if val_losses is None else tuple(val_losses),
         val_reconstruction_loss=(
             None
@@ -156,6 +175,9 @@ def _build_fit_history(
         val_presence_loss=(
             None if val_presence_losses is None else tuple(val_presence_losses)
         ),
+        val_autoencoding_loss=(
+            None if val_autoencoding_losses is None else tuple(val_autoencoding_losses)
+        ),
         stopped_early=stopped_early,
         best_epoch=best_epoch,
         best_loss=best_loss,
@@ -170,31 +192,27 @@ def _validate_identification_fit_request(
     window_sampler: object | None,
     batch_graphs: bool,
 ) -> None:
-    """Reject identification layouts that this increment does not support.
-
-    Lazy-imports identification types so ``import koopman_graph.training``
-    does not load that package.
+    """Raise an error if the operator cannot be fitted by least squares.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Fit target.
+        Model to train.
     train_sequences : sequence of SnapshotSequence
         Training trajectories.
     identification : object
         Expected :class:`~koopman_graph.identification.IdentificationConfig`.
     window_sampler : object or None
-        Resolved window sampler; must be ``None``.
+        Window sampler. Must be ``None``.
     batch_graphs : bool
-        Multi-graph collate flag; must be ``False``.
+        Must be ``False``.
 
     Raises
     ------
     TypeError
         If ``identification`` is not an ``IdentificationConfig``.
     ValueError
-        If the operator, delays, controls, topology, or sampling path is
-        outside the per-node dense discrete MVP.
+        If the operator, the data, or the training options do not support it.
     """
     from koopman_graph.identification import IdentificationConfig
     from koopman_graph.operators import KoopmanOperator
@@ -228,10 +246,10 @@ def _validate_identification_fit_request(
         msg = "identification does not support sequences with allow_node_churn=True"
         raise ValueError(msg)
     kind = getattr(model, "koopman_kind", "pernode")
-    if kind != "pernode":
+    if kind not in {"pernode", "graph"}:
         msg = (
-            "identification currently supports discrete per-node "
-            f"KoopmanOperator only, got koopman_kind={kind!r}"
+            "identification supports koopman='pernode' and koopman='graph', got "
+            f"koopman_kind={kind!r}"
         )
         raise ValueError(msg)
     if getattr(model, "dynamics_mode", "discrete") != "discrete":
@@ -253,6 +271,17 @@ def _validate_identification_fit_request(
         msg = "identification does not support learned pairwise topology"
         raise ValueError(msg)
     koopman = model.koopman
+    if kind == "graph":
+        from koopman_graph.identification import require_identifiable_graph_operator
+
+        require_identifiable_graph_operator(koopman)
+        if identification.solver not in {"ridge", "alternating"}:
+            msg = (
+                "graph identification supports solver='ridge' or 'alternating', "
+                f"got {identification.solver!r}"
+            )
+            raise ValueError(msg)
+        return
     if not isinstance(koopman, KoopmanOperator):
         msg = (
             "identification currently supports discrete per-node "
@@ -265,19 +294,19 @@ def _encode_sequence_latents(
     model: TrainableKoopmanModel,
     sequence: SnapshotSequence,
 ) -> Tensor:
-    """Stack per-timestep encodings for one trajectory.
+    """Encode every snapshot of a trajectory.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model exposing ``encode_at`` or ``encode``.
+        Model with ``encode_at`` or ``encode``.
     sequence : SnapshotSequence
-        Training trajectory.
+        Trajectory to encode.
 
     Returns
     -------
     Tensor
-        Latents with shape ``(T, N, d)``.
+        Latent states with shape ``(T, N, d)``.
     """
     encode_at = getattr(model, "encode_at", None)
     stacked = []
@@ -294,21 +323,19 @@ def _observe_callback_encodings(
     model: TrainableKoopmanModel,
     sequence: SnapshotSequence,
 ) -> None:
-    """Push a frozen latent stack to callbacks that observe encodings.
+    """Pass the latent states of a trajectory to the callbacks that ask for them.
 
-    Encodes the first training sequence under ``eval`` / ``no_grad``.
-    Layout matches ``evaluate(..., include_resdmd=True)``: time-major
-    ``(T, N, d)``. No-ops when no callback exposes
-    ``observe_encodings``.
+    These are the callbacks with a method ``observe_encodings``. The states have shape
+    ``(T, N, d)``.
 
     Parameters
     ----------
     callbacks : sequence of object
-        Active fit callbacks.
+        Callbacks of the training.
     model : TrainableKoopmanModel
-        Encoder source.
+        Model that encodes.
     sequence : SnapshotSequence
-        Trajectory to encode (typically ``train_sequences[0]``).
+        Trajectory to encode.
     """
     observers = [
         callback
@@ -328,24 +355,50 @@ def _observe_callback_encodings(
         callback.observe_encodings(encodings)
 
 
+def _measured_nodes(sequence: SnapshotSequence) -> Tensor | None:
+    """Return which nodes were present and measured at each time.
+
+    Parameters
+    ----------
+    sequence : SnapshotSequence
+        Trajectory with or without masks.
+
+    Returns
+    -------
+    Tensor or None
+        Boolean mask with shape ``(T, N)``, or ``None`` without masks.
+    """
+    if not isinstance(sequence, GraphSnapshotSequence) or not (
+        sequence.has_presence_masks or sequence.has_observation_masks
+    ):
+        return None
+    return torch.stack(
+        [
+            sequence.loss_mask_at(step).bool()  # type: ignore[union-attr]
+            for step in range(sequence.num_timesteps)
+        ]
+    )
+
+
 def _collect_identification_pairs(
     model: TrainableKoopmanModel,
     train_sequences: Sequence[SnapshotSequence],
 ):
-    """Encode frozen latent pairs for closed-form identification.
+    """Encode the training data as pairs of successive latent states.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Encoder source.
+        Model that encodes.
     train_sequences : sequence of SnapshotSequence
         Trajectories to encode.
 
     Returns
     -------
     tuple
-        ``(joint_pairs, per_sequence_pairs)`` as
-        :class:`~koopman_graph.identification.LatentPairs` objects.
+        All pairs of measured nodes together, the pairs of each trajectory, both as
+        :class:`~koopman_graph.identification.LatentPairs`, and for each trajectory
+        which nodes were measured, with shape ``(T, N)``, or ``None`` for all.
 
     Raises
     ------
@@ -357,6 +410,7 @@ def _collect_identification_pairs(
     was_training = model.training
     model.eval()
     per_sequence: list[LatentPairs] = []
+    measured: list[Tensor | None] = []
     try:
         with torch.no_grad():
             for sequence in train_sequences:
@@ -365,15 +419,84 @@ def _collect_identification_pairs(
                     raise ValueError(msg)
                 latents = _encode_sequence_latents(model, sequence)
                 per_sequence.append(LatentPairs(z_t=latents[:-1], z_next=latents[1:]))
+                measured.append(_measured_nodes(sequence))
     finally:
         model.train(was_training)
-    width = per_sequence[0].z_t.shape[-1]
-    z_t = torch.cat([pairs.z_t.reshape(-1, width) for pairs in per_sequence], dim=0)
-    z_next = torch.cat(
-        [pairs.z_next.reshape(-1, width) for pairs in per_sequence],
-        dim=0,
+    joint = [
+        (pairs.z_t.flatten(0, 1), pairs.z_next.flatten(0, 1))
+        if keep is None
+        else (
+            pairs.z_t[keep[:-1] & keep[1:]],
+            pairs.z_next[keep[:-1] & keep[1:]],
+        )
+        for pairs, keep in zip(per_sequence, measured, strict=True)
+    ]
+    return (
+        LatentPairs(
+            z_t=torch.cat([left for left, _ in joint]),
+            z_next=torch.cat([right for _, right in joint]),
+        ),
+        tuple(per_sequence),
+        tuple(measured),
     )
-    return LatentPairs(z_t=z_t, z_next=z_next), tuple(per_sequence)
+
+
+def _run_graph_identification_step(
+    model: TrainableKoopmanModel,
+    train_sequences: Sequence[SnapshotSequence],
+    identification: object,
+    *,
+    attach_report: bool,
+) -> None:
+    """Fit all matrices of a graph operator by least squares.
+
+    Parameters
+    ----------
+    model : TrainableKoopmanModel
+        Model with a ``"dense"`` graph operator. It is overwritten.
+    train_sequences : sequence of SnapshotSequence
+        Training trajectories. Their graphs may differ.
+    identification : object
+        Settings, of which ``ridge`` is used.
+    attach_report : bool
+        Whether to store a report on the model.
+    """
+    from koopman_graph.identification import (
+        DEFAULT_IDENTIFICATION_ROLLOUT_HORIZON,
+        build_graph_identification_report,
+        graph_regression,
+        identify_graph_operator,
+        require_identifiable_graph_operator,
+    )
+
+    koopman = require_identifiable_graph_operator(model.koopman)
+    was_training = model.training
+    model.eval()
+    try:
+        with torch.no_grad():
+            trajectories = [
+                (_encode_sequence_latents(model, sequence), sequence)
+                for sequence in train_sequences
+                if isinstance(sequence, GraphSnapshotSequence)
+            ]
+            factors = identify_graph_operator(
+                [graph_regression(koopman, *pair) for pair in trajectories],
+                ridge=float(getattr(identification, "ridge", 1e-4)),
+            )
+            for module, factor in zip(
+                [koopman._self, *koopman._coupling_factors()], factors, strict=True
+            ):
+                module.K.copy_(factor)
+            if attach_report:
+                model.identification_report = (  # type: ignore[attr-defined]
+                    build_graph_identification_report(
+                        koopman,
+                        trajectories,
+                        rollout_horizon=DEFAULT_IDENTIFICATION_ROLLOUT_HORIZON,
+                    )
+                )
+    finally:
+        model.train(was_training)
 
 
 def _run_identification_step(
@@ -383,19 +506,23 @@ def _run_identification_step(
     *,
     attach_report: bool,
 ) -> None:
-    """Closed-form ``K`` update from the current encoder.
+    """Fit the operator by least squares on the current latent states.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Fit target; ``koopman`` is overwritten in place.
+        Model whose operator is overwritten.
     train_sequences : sequence of SnapshotSequence
-        Trajectories encoded under ``eval`` / ``no_grad``.
+        Training trajectories.
     identification : object
-        :class:`~koopman_graph.identification.IdentificationConfig`.
+        The :class:`~koopman_graph.identification.IdentificationConfig`.
     attach_report : bool
-        When ``True``, store :class:`~koopman_graph.identification.IdentificationReport`
-        on ``model.identification_report``.
+        Whether to store a report in ``model.identification_report``.
+
+    Raises
+    ------
+    ValueError
+        If ``identification.gate_resdmd`` is set for a graph operator.
     """
     from koopman_graph.identification import (
         apply_operator_snapshot,
@@ -403,7 +530,21 @@ def _run_identification_step(
         identify_operator,
     )
 
-    joint_pairs, per_sequence = _collect_identification_pairs(model, train_sequences)
+    if getattr(model, "koopman_kind", "pernode") == "graph":
+        if getattr(identification, "gate_resdmd", False):
+            msg = (
+                "gate_resdmd=True works for per-node operators only. For a graph "
+                "operator, call koopman_graph.analysis.spectral_residuals on the "
+                "fitted model."
+            )
+            raise ValueError(msg)
+        _run_graph_identification_step(
+            model, train_sequences, identification, attach_report=attach_report
+        )
+        return
+    joint_pairs, per_sequence, measured = _collect_identification_pairs(
+        model, train_sequences
+    )
     snapshot = identify_operator(joint_pairs, identification)
     apply_operator_snapshot(model.koopman, snapshot)
     if attach_report:
@@ -411,6 +552,7 @@ def _run_identification_step(
             per_sequence,
             snapshot,
             gate_resdmd=bool(getattr(identification, "gate_resdmd", False)),
+            measured=measured,
         )
 
 
@@ -432,24 +574,24 @@ def resolve_early_stopping_monitor(
     *,
     has_validation: bool,
 ) -> Literal["train", "val"]:
-    """Resolve which loss early stopping should monitor.
+    """Decide which loss early stopping watches.
 
     Parameters
     ----------
     monitor : {"auto", "train", "val"}
-        Requested monitor mode.
+        Requested loss.
     has_validation : bool
-        Whether a validation sequence was provided to :meth:`fit`.
+        Whether there is validation data.
 
     Returns
     -------
     {"train", "val"}
-        Resolved monitor target.
+        Loss to watch.
 
     Raises
     ------
     ValueError
-        If ``monitor="val"`` but no validation sequence was provided.
+        If ``monitor="val"`` and there is no validation data.
     """
     if monitor == "auto":
         return "val" if has_validation else "train"
@@ -463,33 +605,33 @@ def bind_pending_orbit_ties(
     model: nn.Module,
     train_sequences: Sequence[SnapshotSequence],
 ) -> None:
-    """Bind ``auto_orbits`` from the first train snapshot before the optimizer.
+    """Create parameters that depend on the graph before the optimizer is built.
 
-    Late binding during the first ``advance`` would allocate orbit ``K_self``
-    factors after :func:`torch.optim.Optimizer` construction, leaving those
-    parameters untrained. Call this before creating the optimizer whenever the
-    Koopman module supports orbit ties.
+    These are the matrices of node groups with ``koopman_auto_orbits=True``, which
+    follow from the first graph, and the node vectors of
+    ``learn_topology="self_adaptive"``, which need the number of nodes. The optimizer
+    does not train what is created later.
 
     Parameters
     ----------
     model : nn.Module
-        Trainable model that may expose a ``koopman`` submodule with
-        :meth:`~koopman_graph.operators.orbit_ties.OrbitTiedSelfMixin.ensure_orbit_binding`
-        (when present).
+        Model to train.
     train_sequences : sequence of SnapshotSequence
-        Training trajectories already placed on the training device. The first
-        snapshot of the first sequence supplies topology. Multiplex hetero
-        sequences bind orbits from the **union** of relation banks;
-        typed hetero binds per-type orbits from intra-type banks.
+        Training trajectories. The first snapshot supplies the graph. Several edge types
+        are merged for one node type, and several node types get separate groups.
 
     Raises
     ------
     ValueError
-        If a homogeneous bind path receives ``HeteroData``, or typed /
-        multiplex hetero binding fails validation.
+        If the groups cannot be determined for this type of data.
     """
     if not train_sequences:
         return
+    adaptive = getattr(model, "adaptive_topology", None)
+    if adaptive is not None:
+        adaptive.set_num_nodes(
+            train_sequences[0].num_nodes, device=next(model.parameters()).device
+        )
     koopman = getattr(model, "koopman", None)
     ensure = getattr(koopman, "ensure_orbit_binding", None)
     if koopman is None or ensure is None:
@@ -528,8 +670,8 @@ def bind_pending_orbit_ties(
             )
             typed_ensure(banks, counts)
             return
-        # Match multiplex RelGraph bank order (sorted edge-type keys), not
-        # the operator's default synthetic ``r0``/``r1`` labels.
+        # Relations are sorted by edge type, as in the encoder, and not named
+        # ``r0``, ``r1`` as the operator does by default.
         _x, banks, _weights = resolve_multiplex_relation_inputs(
             snapshot,
             None,
@@ -551,10 +693,13 @@ def bind_pending_orbit_ties(
             "got HeteroData"
         )
         raise ValueError(msg)
+    hyperedges = snapshot_hyperedge_index(snapshot)
+    # Hypergraph operators see the hyperedges only, so find the groups from them.
+    couples_hyperedges = isinstance(koopman, HypergraphKoopmanOperator)
     ensure(
         int(snapshot.num_nodes),
-        edge_index=snapshot.edge_index,
-        hyperedge_index=snapshot_hyperedge_index(snapshot),
+        edge_index=None if couples_hyperedges else snapshot.edge_index,
+        hyperedge_index=hyperedges,
     )
 
 
@@ -562,25 +707,40 @@ def resolve_lr_scheduler(
     lr_scheduler: LRScheduler | LRSchedulerFactory | None,
     optimizer: Optimizer,
 ) -> LRScheduler | None:
-    """Instantiate an optional learning-rate scheduler.
+    """Return the learning-rate scheduler, building it if needed.
 
     Parameters
     ----------
     lr_scheduler : LRScheduler, callable, or None
-        Scheduler instance or factory ``optimizer -> scheduler``.
+        Scheduler, or function that builds one from the optimizer.
     optimizer : Optimizer
-        Optimizer passed to a scheduler factory.
+        Optimizer for that function.
 
     Returns
     -------
     LRScheduler or None
-        Resolved scheduler, if any.
+        The scheduler, if any.
+
+    Raises
+    ------
+    ValueError
+        If the scheduler belongs to another optimizer, on which it would have no effect
+        here, or is a :class:`~torch.optim.lr_scheduler.ReduceLROnPlateau`.
     """
     if lr_scheduler is None:
         return None
-    if isinstance(lr_scheduler, LRScheduler):
-        return lr_scheduler
-    return lr_scheduler(optimizer)
+    if not isinstance(lr_scheduler, LRScheduler):
+        lr_scheduler = lr_scheduler(optimizer)
+    if isinstance(lr_scheduler, ReduceLROnPlateau):
+        msg = "lr_scheduler cannot be ReduceLROnPlateau, which needs the loss to step"
+        raise ValueError(msg)
+    if getattr(lr_scheduler, "optimizer", optimizer) is not optimizer:
+        msg = (
+            "lr_scheduler belongs to another optimizer. Training creates its own, so "
+            "pass a function, for example lr_scheduler=lambda opt: StepLR(opt, 30)"
+        )
+        raise ValueError(msg)
+    return lr_scheduler
 
 
 def should_stop_early(
@@ -591,25 +751,25 @@ def should_stop_early(
     patience: int,
     min_delta: float,
 ) -> tuple[bool, float, int]:
-    """Update early-stopping state after an epoch.
+    """Update the state of early stopping after an epoch.
 
     Parameters
     ----------
     epoch_loss : float
-        Training loss for the completed epoch.
+        Loss of the epoch.
     best_loss : float
-        Best loss seen so far.
+        Lowest loss so far.
     epochs_without_improvement : int
-        Consecutive epochs without sufficient improvement.
+        Epochs since the last improvement.
     patience : int
-        Stop after this many non-improving epochs.
+        Number of such epochs after which to stop.
     min_delta : float
-        Minimum decrease in loss to count as improvement.
+        Smallest decrease that counts as an improvement.
 
     Returns
     -------
-    tuple of (bool, float, int)
-        Whether to stop, updated best loss, and updated non-improvement count.
+    tuple
+        Whether to stop, the lowest loss, and the epochs since the last improvement.
     """
     if epoch_loss < best_loss - min_delta:
         return False, epoch_loss, 0
@@ -652,134 +812,113 @@ def run_fit_loop(
     identification: object | None = None,
     **optimizer_kwargs: Any,
 ) -> FitHistory:
-    """Run the multi-epoch training loop for a trainable Koopman model.
+    """Train a model for several epochs.
 
-    Canonical orchestration for :meth:`~koopman_graph.model.GraphKoopmanModel.fit`.
-    Callers are responsible for resolving and validating sequences (controls,
-    length, multi-trajectory layout) and for resolving
-    ``early_stopping_monitor`` via :func:`resolve_early_stopping_monitor`
-    before calling this helper (``"auto"`` is not accepted here).
+    This is the loop behind :meth:`~koopman_graph.model.GraphKoopmanModel.fit`, which
+    checks the data first. Call ``fit`` unless you train a model class of your own.
 
-    Callback hooks
-    --------------
-    When ``callbacks`` is set, each :class:`~koopman_graph.training.FitCallback`
-    is invoked in list order as:
-
-    * ``on_fit_start`` once after device / optimizer setup and before epoch 0
-    * ``on_epoch_end`` after each epoch's train (and optional val) losses are
-      recorded and best-epoch tracking is updated, before early-stop ``break``.
-      Callbacks that expose ``observe_encodings`` receive a frozen time-major
-      latent stack from the first training sequence first (identity-dictionary
-      ResDMD layout).
-    * ``on_fit_end`` once with the final :class:`FitHistory`, after optional
-      best-weight restore / checkpoint write. ``ResDMDFitCallback(mode="gate")``
-      may raise here without mutating parameters.
-
-    Callbacks must not mutate model parameters or optimizer state. Default
-    ``None`` preserves prior behavior.
+    Each callback is called at the start, after every epoch, and at the end. Best
+    weights are restored and checkpoints written before the final call.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model satisfying :class:`~koopman_graph.protocols.TrainableKoopmanModel`
-        (also an ``nn.Module`` for device / state-dict operations).
+        Model to train. It must satisfy
+        :class:`~koopman_graph.protocols.TrainableKoopmanModel`.
     train_sequences : sequence of GraphSnapshotSequence
-        Already-validated training trajectories.
+        Training trajectories.
     epochs : int, optional
-        Number of training epochs. Default is ``100``.
+        Number of epochs. Default is ``100``.
     lr : float, optional
-        Learning rate passed to the optimizer. Default is ``1e-3``.
+        Learning rate. Default is ``1e-3``.
     optimizer : callable, optional
         Optimizer class. Default is :class:`torch.optim.Adam`.
     device : str, torch.device, or None, optional
-        Training device. Defaults to the model's parameter device, or CPU.
+        Where to train. ``None`` keeps the device of the model. The model stays there
+        afterwards.
     loss_weights : LossWeights or None, optional
-        Static loss weights for all epochs.
+        Weights of the loss terms. ``None`` uses
+        :func:`~koopman_graph.training.default_loss_weights`.
     loss_weight_schedule : callable or None, optional
-        Per-epoch weight schedule; overrides ``loss_weights`` when set.
+        Function from the epoch to weights. Replaces ``loss_weights``.
     extra_losses : ExtraLosses or None, optional
-        Fit-time callables for enabled Lie and PDE residual terms.
+        Known equations for the ``lie`` and ``pde`` terms.
     rollout_horizon : int or None, optional
-        Autoregressive rollout steps when rollout weight is non-zero.
-    rollout_start_indices : sequence of int, ``"all"``, or None, optional
-        Rollout-loss origin indices.
+        Steps per forecast in the rollout term. ``None`` means at most
+        :data:`~koopman_graph.training.DEFAULT_ROLLOUT_HORIZON` (8) with the default
+        loss on whole trajectories, and otherwise the full length of the trajectory or
+        window.
+    rollout_start_indices : sequence of int, "all", "tiled", or None, optional
+        Where these forecasts start. ``"tiled"`` places them one after another. ``None``
+        does the same with the default loss on whole trajectories, and otherwise uses
+        the first snapshot.
     rollout_starts_per_epoch : int or None, optional
-        Random sample size for rollout origins each epoch.
+        Number of random starting points per epoch, used instead of
+        ``rollout_start_indices``.
     rollout_start_seed : int or None, optional
-        Base seed for rollout-origin sampling.
+        Seed of these random points. Epoch ``e`` uses ``rollout_start_seed + e``.
     lr_scheduler : LRScheduler or callable, optional
-        Scheduler instance or ``optimizer -> scheduler`` factory.
+        Function that builds a scheduler from the optimizer, for example
+        ``lambda opt: StepLR(opt, 30)``. An existing scheduler is refused, because
+        training creates its own optimizer.
     window_length : int or None, optional
-        Fixed window length for mini-batch training; ``None`` uses full
-        sequences. Mutually exclusive with ``sampler``. Supported for
-        homogeneous and hetero
-        (:class:`~koopman_graph.data.HeteroGraphSnapshotSequence`)
-        trajectories via :class:`~koopman_graph.data.WindowSampler`.
+        Train on windows of this many snapshots. ``None`` trains on whole trajectories.
     batch_size : int, optional
-        Windows per optimizer step when windowed. Default is ``8``.
+        Windows per optimizer step. Default is ``8``.
     windows_per_epoch : int or None, optional
-        Cap on sampled windows per epoch.
+        Largest number of windows per epoch.
     window_seed : int or None, optional
-        Base seed for window shuffling.
+        Seed for shuffling the windows.
     sampler : WindowSampler, NeighborWindowSampler, or None, optional
-        Pre-built window sampler (temporal or neighbor-subgraph). When set,
-        ``window_length`` / ``batch_size`` / ``windows_per_epoch`` /
-        ``window_seed`` are ignored. :class:`~koopman_graph.data.WindowSampler`
-        is allowed for hetero sequences;
-        :class:`~koopman_graph.data.NeighborWindowSampler` remains
-        homogeneous-only (induced-subgraph approximation).
+        Ready-made sampler, used instead of the window options. Its sequences are moved
+        to the training device in place. A
+        :class:`~koopman_graph.data.NeighborWindowSampler` does not support
+        heterogeneous sequences.
     max_grad_norm : float or None, optional
-        Global gradient-norm clip before each optimizer step.
+        Largest gradient norm.
     use_amp : bool, optional
-        Enable CUDA automatic mixed precision (autocast + GradScaler).
-        On CPU/MPS, warns once and runs FP32. Default is ``False``.
+        Mixed precision on CUDA. Default is ``False``.
     amp_dtype : torch.dtype or None, optional
-        Autocast dtype when AMP is active (default ``torch.float16``).
+        Data type for mixed precision. Default is ``torch.float16``.
     early_stopping_patience : int or None, optional
-        Stop after this many non-improving epochs. Disabled when ``None``.
+        Stop after this many epochs without improvement. ``None`` never stops early.
     early_stopping_min_delta : float, optional
-        Minimum monitored-loss decrease to count as improvement.
+        Smallest decrease that counts as an improvement.
     early_stopping_monitor : {"train", "val"}, optional
-        Resolved monitor (not ``"auto"``). Default is ``"train"``.
+        Loss to watch. Default is ``"train"``.
     val_sequences : sequence of GraphSnapshotSequence or None, optional
-        Optional held-out trajectories already validated by the caller.
+        Validation trajectories.
     restore_best_weights : bool, optional
-        Reload in-memory weights from the lowest-loss epoch when ``True``.
+        Return to the weights of the best epoch at the end.
     checkpoint_path : str, Path, or None, optional
-        Write a checkpoint at the lowest-loss epoch when set.
+        Save the model with the best weights to this file at the end.
     callbacks : sequence of FitCallback or None, optional
-        Observe-only fit hooks. Default ``None`` skips all hook calls.
+        Hooks called during training.
     batch_graphs : bool, optional
-        When ``True``, collate homogeneous trajectories into one PyG
-        ``Batch`` for the full-sequence epoch path. Default is ``False``
-        (existing per-sequence ``MultiTrajectory`` loop). Mutually
-        exclusive with ``window_length``, ``sampler``, and DDP.
+        Compute the one-step prediction of all trajectories in one batch. The loss is
+        the same. Default is ``False``.
     identification : IdentificationConfig or None, optional
-        Opt-in closed-form operator identification. ``None`` (default)
-        keeps the Adam path and does not import
-        :mod:`koopman_graph.identification`. When set, each epoch freezes
-        the encoder, fits dense per-node ``K`` (ridge / TLS / constrained
-        LS), then takes encoder/decoder Adam steps. Graph, hetero,
-        continuous, controlled, delay, windowed, and ``batch_graphs``
-        layouts raise. The report is stored on
+        Fit the operator by least squares in every epoch and train only the encoder and
+        decoder by gradient steps. For ``"dense"`` ``"pernode"`` and ``"graph"``
+        operators in discrete time. The report is stored in
         ``model.identification_report``.
     **optimizer_kwargs
-        Extra keyword arguments for the optimizer constructor.
+        More arguments for the optimizer.
 
     Returns
     -------
     FitHistory
-        Per-epoch losses and early-stop metadata.
+        Loss per epoch.
 
     Raises
     ------
     ValueError
-        If         ``early_stopping_monitor="val"`` without ``val_sequences``, if both
-        ``sampler`` and ``window_length`` are provided, if ``batch_graphs``
-        is combined with windowed sampling, if a
-        :class:`~koopman_graph.data.NeighborWindowSampler` is used with
-        hetero training sequences, or if ``identification`` is set on an
-        unsupported operator / sampling layout.
+        If ``early_stopping_monitor="val"`` without validation data, if options exclude
+        each other, if the scheduler is refused, or if the operator does not support
+        ``identification``.
+    TypeError
+        If ``identification`` is not an
+        :class:`~koopman_graph.identification.IdentificationConfig`.
     """
     if early_stopping_monitor == "val" and val_sequences is None:
         msg = 'early_stopping_monitor="val" requires val_sequences'
@@ -802,8 +941,12 @@ def run_fit_loop(
         )
         raise ValueError(msg)
 
-    # Lazy import: avoid training → serialization → model edges at module load.
-    from koopman_graph.serialization import save_checkpoint, snapshot_state_dict
+    # Imported here because serialization imports this package.
+    from koopman_graph.serialization import (
+        build_model_config,
+        save_checkpoint,
+        snapshot_state_dict,
+    )
 
     module = cast(nn.Module, model)
     train_device = resolve_device(model, device)
@@ -821,7 +964,7 @@ def run_fit_loop(
         if val_sequences is not None:
             validate_graph_batching_request(model, val_sequences)
 
-    # Allocate orbit-tied K_self before Adam sees module.parameters().
+    # Parameters created after the optimizer would not be trained.
     bind_pending_orbit_ties(module, train_sequences)
 
     if sampler is not None:
@@ -837,6 +980,21 @@ def run_fit_loop(
         sampler=sampler,
         distributed=False,
     )
+    if checkpoint_path is not None:
+        # Refuse a model that cannot be saved now, not after training.
+        build_model_config(model)  # type: ignore[arg-type]
+    rollout_horizon, rollout_start_indices = resolve_default_rollout_plan(
+        train_sequences,
+        val_sequences,
+        loss_weights=loss_weights,
+        loss_weight_schedule=loss_weight_schedule,
+        rollout_horizon=rollout_horizon,
+        rollout_start_indices=rollout_start_indices,
+        rollout_starts_per_epoch=rollout_starts_per_epoch,
+        windowed=window_sampler is not None,
+    )
+    # ``spectrum()`` warns if no epoch tied K to the data.
+    operator_identified = identification is not None
     if identification is not None:
         _validate_identification_fit_request(
             model,
@@ -870,8 +1028,7 @@ def run_fit_loop(
         train_device,
         amp_dtype,
     )
-    # Epoch helpers also accept use_amp; pass the resolved scaler so state
-    # persists across epochs when AMP is active.
+    # The scaler is shared by all epochs, so its state is kept.
     amp_kwargs = {
         "use_amp": amp_enabled,
         "amp_dtype": resolved_amp_dtype,
@@ -890,6 +1047,7 @@ def run_fit_loop(
     vamp2_losses: list[float] = []
     topology_losses: list[float] = []
     presence_losses: list[float] = []
+    autoencoding_losses: list[float] = []
     val_losses: list[float] | None = [] if val_sequences is not None else None
     val_reconstruction_losses: list[float] | None = (
         [] if val_sequences is not None else None
@@ -909,6 +1067,9 @@ def run_fit_loop(
     val_vamp2_losses: list[float] | None = [] if val_sequences is not None else None
     val_topology_losses: list[float] | None = [] if val_sequences is not None else None
     val_presence_losses: list[float] | None = [] if val_sequences is not None else None
+    val_autoencoding_losses: list[float] | None = (
+        [] if val_sequences is not None else None
+    )
     best_loss_for_stop = float("inf")
     best_loss: float | None = None
     best_epoch: int | None = None
@@ -941,6 +1102,10 @@ def run_fit_loop(
     for callback in active_callbacks:
         callback.on_fit_start(model=model, fit_kwargs=fit_kwargs)
 
+    # The training loss of a full-batch epoch belongs to the weights before its update.
+    keep_weights_before_update = (
+        track_best and early_stopping_monitor != "val" and window_sampler is None
+    )
     for epoch in range(epochs):
         if identification is not None:
             _run_identification_step(
@@ -954,21 +1119,28 @@ def run_fit_loop(
             loss_weights=loss_weights,
             loss_weight_schedule=loss_weight_schedule,
         )
-        epoch_rollout_starts: list[int] | None = None
+        operator_identified = (
+            operator_identified or epoch_weights.constrains_latent_dynamics
+        )
+        epoch_rollout_starts: list[int] | Literal["tiled"] | None = None
         if window_sampler is None:
-            rollout_horizon_for_epoch = (
-                train_sequences[0].num_timesteps - 1
-                if rollout_horizon is None
-                else rollout_horizon
-            )
-            epoch_rollout_starts = resolve_rollout_start_indices(
-                train_sequences[0],
-                horizon=rollout_horizon_for_epoch,
-                rollout_start_indices=rollout_start_indices,
-                rollout_starts_per_epoch=rollout_starts_per_epoch,
-                rollout_start_seed=rollout_start_seed,
-                epoch=epoch,
-            )
+            if rollout_start_indices == "tiled":
+                epoch_rollout_starts = "tiled"
+            else:
+                epoch_rollout_starts = resolve_rollout_start_indices(
+                    train_sequences[0],
+                    horizon=(
+                        train_sequences[0].num_timesteps - 1
+                        if rollout_horizon is None
+                        else rollout_horizon
+                    ),
+                    rollout_start_indices=rollout_start_indices,
+                    rollout_starts_per_epoch=rollout_starts_per_epoch,
+                    rollout_start_seed=rollout_start_seed,
+                    epoch=epoch,
+                )
+            if keep_weights_before_update:
+                measured_state_dict = snapshot_state_dict(module)
             if optim is None:
                 breakdown = eval_one_epoch(
                     model,
@@ -1027,6 +1199,7 @@ def run_fit_loop(
         vamp2_losses.append(term_values["vamp2"])
         topology_losses.append(term_values["topology"])
         presence_losses.append(term_values["presence"])
+        autoencoding_losses.append(term_values["autoencoding"])
 
         monitored_loss = term_values["total"]
         epoch_val_breakdown = None
@@ -1054,6 +1227,7 @@ def run_fit_loop(
             assert val_vamp2_losses is not None
             assert val_topology_losses is not None
             assert val_presence_losses is not None
+            assert val_autoencoding_losses is not None
             val_losses.append(val_terms["total"])
             val_reconstruction_losses.append(val_terms["reconstruction"])
             val_forward_losses.append(val_terms["forward"])
@@ -1067,13 +1241,18 @@ def run_fit_loop(
             val_vamp2_losses.append(val_terms["vamp2"])
             val_topology_losses.append(val_terms["topology"])
             val_presence_losses.append(val_terms["presence"])
+            val_autoencoding_losses.append(val_terms["autoencoding"])
             if early_stopping_monitor == "val":
                 monitored_loss = val_terms["total"]
 
         if track_best and (best_loss is None or monitored_loss < best_loss):
             best_loss = monitored_loss
             best_epoch = epoch
-            best_state_dict = snapshot_state_dict(module)
+            best_state_dict = (
+                measured_state_dict
+                if keep_weights_before_update
+                else snapshot_state_dict(module)
+            )
 
         if active_callbacks:
             history_so_far = _build_fit_history(
@@ -1090,6 +1269,7 @@ def run_fit_loop(
                 vamp2_losses=vamp2_losses,
                 topology_losses=topology_losses,
                 presence_losses=presence_losses,
+                autoencoding_losses=autoencoding_losses,
                 val_losses=val_losses,
                 val_reconstruction_losses=val_reconstruction_losses,
                 val_forward_losses=val_forward_losses,
@@ -1103,6 +1283,7 @@ def run_fit_loop(
                 val_vamp2_losses=val_vamp2_losses,
                 val_topology_losses=val_topology_losses,
                 val_presence_losses=val_presence_losses,
+                val_autoencoding_losses=val_autoencoding_losses,
                 stopped_early=False,
                 best_epoch=best_epoch,
                 best_loss=best_loss,
@@ -1134,7 +1315,7 @@ def run_fit_loop(
             last_state_dict = snapshot_state_dict(module)
         module.load_state_dict(best_state_dict)
         if checkpoint_path is not None:
-            # File-path best-epoch checkpoints stay legacy .pt (not directories).
+            # A single ``.pt`` file, not a directory.
             save_checkpoint(
                 model,  # type: ignore[arg-type]
                 checkpoint_path,
@@ -1151,6 +1332,7 @@ def run_fit_loop(
             attach_report=True,
         )
 
+    model.operator_identified = operator_identified  # type: ignore[attr-defined]
     history = _build_fit_history(
         losses=losses,
         reconstruction_losses=reconstruction_losses,
@@ -1165,6 +1347,7 @@ def run_fit_loop(
         vamp2_losses=vamp2_losses,
         topology_losses=topology_losses,
         presence_losses=presence_losses,
+        autoencoding_losses=autoencoding_losses,
         val_losses=val_losses,
         val_reconstruction_losses=val_reconstruction_losses,
         val_forward_losses=val_forward_losses,
@@ -1178,10 +1361,13 @@ def run_fit_loop(
         val_vamp2_losses=val_vamp2_losses,
         val_topology_losses=val_topology_losses,
         val_presence_losses=val_presence_losses,
+        val_autoencoding_losses=val_autoencoding_losses,
         stopped_early=stopped_early,
         best_epoch=best_epoch,
         best_loss=best_loss,
     )
     for callback in active_callbacks:
         callback.on_fit_end(history=history)
+    # Stored matrices keep the last autograd graph, which blocks ``deepcopy``.
+    clear_operator_caches(model.koopman)
     return history

@@ -1,8 +1,4 @@
-"""Control and sequence validation helpers for GraphKoopmanModel.
-
-Shallow peer of :mod:`koopman_graph.model.estimator`. Prefer calling these through
-the model façade; peer imports are for power-user / package-internal use.
-"""
+"""Checks of modules, sequences, and controls before training and forecasting."""
 
 from __future__ import annotations
 
@@ -41,25 +37,25 @@ from koopman_graph.training import (
 
 
 def uses_relgraph_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
-    """Return whether encoder and decoder are a matched RelGraph pair.
+    """Return whether the encoder and decoder are both relational.
 
     Parameters
     ----------
     encoder : nn.Module
-        Model encoder module.
+        Encoder of the model.
     decoder : nn.Module
-        Model decoder module.
+        Decoder of the model.
 
     Returns
     -------
     bool
-        ``True`` when both modules are RelGraph peers.
+        ``True`` for a ``RelGraphEncoder`` with a ``RelGraphDecoder``.
 
     Raises
     ------
     ValueError
-        If exactly one of encoder/decoder is a RelGraph peer, or the peers
-        disagree on ``num_relations`` / ``normalization``.
+        If only one of them is relational, or if they differ in ``num_relations`` or
+        ``normalization``.
     """
     enc_rel = isinstance(encoder, RelGraphEncoder)
     dec_rel = isinstance(decoder, RelGraphDecoder)
@@ -90,24 +86,24 @@ def uses_relgraph_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
 
 
 def uses_hypergraph_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
-    """Return whether encoder and decoder are a matched hypergraph pair.
+    """Return whether the encoder and decoder both use hyperedges.
 
     Parameters
     ----------
     encoder : nn.Module
-        Model encoder module.
+        Encoder of the model.
     decoder : nn.Module
-        Model decoder module.
+        Decoder of the model.
 
     Returns
     -------
     bool
-        ``True`` when both modules are hypergraph peers.
+        ``True`` for a ``HypergraphEncoder`` with a ``HypergraphDecoder``.
 
     Raises
     ------
     ValueError
-        If exactly one of encoder/decoder is a hypergraph peer.
+        If only one of them uses hyperedges.
     """
     enc_hyper = isinstance(encoder, HypergraphEncoder)
     dec_hyper = isinstance(decoder, HypergraphDecoder)
@@ -122,24 +118,24 @@ def uses_hypergraph_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
 
 
 def uses_simplicial_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
-    """Return whether encoder and decoder are a matched simplicial-1 pair.
+    """Return whether the encoder and decoder are both simplicial.
 
     Parameters
     ----------
     encoder : nn.Module
-        Model encoder module.
+        Encoder of the model.
     decoder : nn.Module
-        Model decoder module.
+        Decoder of the model.
 
     Returns
     -------
     bool
-        ``True`` when both modules are simplicial peers.
+        ``True`` for a ``SimplicialEncoder`` with a ``SimplicialDecoder``.
 
     Raises
     ------
     ValueError
-        If exactly one of encoder/decoder is a simplicial peer.
+        If only one of them is simplicial.
     """
     enc_sim = isinstance(encoder, SimplicialEncoder)
     dec_sim = isinstance(decoder, SimplicialDecoder)
@@ -154,24 +150,24 @@ def uses_simplicial_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
 
 
 def uses_sheaf_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
-    """Return whether encoder and decoder are a matched sheaf peer pair.
+    """Return whether the encoder and decoder are both sheaf networks.
 
     Parameters
     ----------
     encoder : nn.Module
-        Model encoder module.
+        Encoder of the model.
     decoder : nn.Module
-        Model decoder module.
+        Decoder of the model.
 
     Returns
     -------
     bool
-        ``True`` when both modules are sheaf peers.
+        ``True`` for a ``SheafGNNEncoder`` with a ``SheafGNNDecoder``.
 
     Raises
     ------
     ValueError
-        If exactly one of encoder/decoder is a sheaf peer.
+        If only one of them is a sheaf network.
     """
     enc_sheaf = isinstance(encoder, SheafGNNEncoder)
     dec_sheaf = isinstance(decoder, SheafGNNDecoder)
@@ -186,24 +182,24 @@ def uses_sheaf_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
 
 
 def uses_cell_complex_modules(encoder: nn.Module, decoder: nn.Module) -> bool:
-    """Return whether encoder and decoder are a matched cell-complex peer pair.
+    """Return whether the encoder and decoder both use cell complexes.
 
     Parameters
     ----------
     encoder : nn.Module
-        Model encoder module.
+        Encoder of the model.
     decoder : nn.Module
-        Model decoder module.
+        Decoder of the model.
 
     Returns
     -------
     bool
-        ``True`` when both modules are cell-complex peers.
+        ``True`` for a ``CellComplexGNNEncoder`` with a ``CellComplexGNNDecoder``.
 
     Raises
     ------
     ValueError
-        If exactly one of encoder/decoder is a cell-complex peer.
+        If only one of them uses cell complexes.
     """
     enc_cell = isinstance(encoder, CellComplexGNNEncoder)
     dec_cell = isinstance(decoder, CellComplexGNNDecoder)
@@ -223,22 +219,20 @@ def validate_sequence_hyperedges(
     *,
     allow_hyperedges: bool,
 ) -> None:
-    """Enforce hyperedge policy for a training or validation sequence.
+    """Check that a sequence has hyperedges exactly when the model needs them.
 
     Parameters
     ----------
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Candidate fit/validation trajectory.
+        Training or validation trajectory.
     allow_hyperedges : bool
-        When ``True``, require static hyperedge incidence; when ``False``,
-        reject hyperedge-carrying sequences. Multiplex hetero sequences never
-        carry homogeneous hyperedges and are accepted when
-        ``allow_hyperedges=False``.
+        ``True`` requires hyperedges on the snapshots, ``False`` refuses them.
+        Heterogeneous sequences have none.
 
     Raises
     ------
     ValueError
-        If the sequence violates the requested hyperedge policy.
+        If hyperedges are missing or not expected.
     """
     if isinstance(sequence, HeteroGraphSnapshotSequence):
         if allow_hyperedges:
@@ -263,16 +257,16 @@ def validate_sequence_hyperedges(
 
 @dataclass(frozen=True, slots=True)
 class PreparedFitInputs:
-    """Validated training / validation sequences and early-stopping monitor.
+    """Checked input of ``fit``.
 
     Attributes
     ----------
-    train_sequences : list
-        Training trajectory sequences.
-    val_sequences : list | None
-        Optional validation sequences.
-    early_stopping_monitor : Any | None
-        Optional early-stopping callback state.
+    train_sequences : list of SnapshotSequence
+        Training trajectories.
+    val_sequences : list of SnapshotSequence or None
+        Validation trajectories.
+    early_stopping_monitor : {"train", "val"}
+        Loss that early stopping watches.
     """
 
     train_sequences: list[SnapshotSequence]
@@ -285,21 +279,21 @@ def as_data(
     edge_index: Tensor,
     edge_weight: Tensor | None,
 ) -> Data:
-    """Build a PyG ``Data`` object from tensor or ``Data`` inputs.
+    """Return a ``Data`` object, building one from tensors if needed.
 
     Parameters
     ----------
     x_or_data : Tensor or Data
-        Node features or an existing snapshot.
+        Snapshot or node features.
     edge_index : Tensor
-        Edge index with shape ``(2, num_edges)``.
+        Edges with shape ``(2, num_edges)``. Ignored if ``x_or_data`` is ``Data``.
     edge_weight : Tensor or None
-        Optional edge weights with shape ``(num_edges,)``.
+        Edge weights with shape ``(num_edges,)``. Ignored if ``x_or_data`` is ``Data``.
 
     Returns
     -------
     Data
-        Snapshot suitable for physics lifting callables.
+        The snapshot. ``Data`` is returned as it is.
     """
     if isinstance(x_or_data, Data):
         return x_or_data
@@ -315,21 +309,22 @@ def validate_controls(
     controls: Sequence[Tensor] | None,
     steps: int,
 ) -> None:
-    """Validate rollout controls against model control settings.
+    """Check that controls match the model and the number of steps.
 
     Parameters
     ----------
     control_dim : int
-        Model control dimension.
+        Number of control inputs of the model.
     controls : sequence of Tensor or None
-        Control inputs for each rollout step.
+        One control input per step.
     steps : int
-        Number of rollout steps.
+        Number of steps.
 
     Raises
     ------
     ValueError
-        If controls are missing, surplus, or provided to an uncontrolled model.
+        If controls are missing, do not match ``steps``, or are given to a model without
+        control.
     """
     if control_dim == 0:
         if controls is not None:
@@ -349,19 +344,19 @@ def validate_sequence_controls(
     control_dim: int,
     sequence: SnapshotSequence,
 ) -> None:
-    """Validate sequence controls against a model control dimension.
+    """Check that the controls of a sequence match the model.
 
     Parameters
     ----------
     control_dim : int
-        Model control dimension.
+        Number of control inputs of the model.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Training or validation sequence.
+        Training or validation trajectory.
 
     Raises
     ------
     ValueError
-        If controls are missing or dimensions disagree.
+        If controls are missing, unexpected, or of another width.
     """
     if control_dim == 0:
         if sequence.has_controls:
@@ -389,38 +384,37 @@ def prepare_fit_inputs(
     early_stopping_monitor: EarlyStoppingMonitor = "auto",
     allow_hyperedges: bool = False,
 ) -> PreparedFitInputs:
-    """Validate ``fit`` inputs and resolve training / validation sequences.
+    """Check the arguments of ``fit`` and resolve the trajectories.
 
     Parameters
     ----------
     control_dim : int
-        Model control dimension used for sequence control checks.
+        Number of control inputs of the model.
     data_sequence : TrainingInput
-        Training trajectory input accepted by :meth:`GraphKoopmanModel.fit`.
+        Training data as passed to :meth:`~koopman_graph.model.GraphKoopmanModel.fit`.
     validation_sequence : ValidationInput, optional
-        Optional held-out validation input.
+        Held-out data.
     epochs : int, optional
-        Requested training epoch count. Must be ``>= 1``.
+        Number of epochs, at least 1.
     early_stopping_patience : int or None, optional
-        When set, must be ``>= 1``.
+        Epochs without improvement before stopping, at least 1.
     early_stopping_monitor : {"auto", "train", "val"}, optional
-        Early-stopping monitor mode. Default is ``"auto"``.
+        Loss to watch. Default is ``"auto"``.
     allow_hyperedges : bool, optional
-        When ``True``, require hyperedge-carrying sequences (hypergraph
-        encoder/decoder). When ``False``, reject hyperedge incidence.
-        Default is ``False``.
+        ``True`` requires hyperedges on the snapshots, ``False`` (default) refuses them.
 
     Returns
     -------
     PreparedFitInputs
-        Resolved sequences and concrete ``"train"`` / ``"val"`` monitor.
+        Trajectories, and the loss that early stopping watches.
 
     Raises
     ------
     ValueError
-        If epoch / patience bounds fail, controls disagree, hyperedge policy
-        fails, or fewer than two snapshots are provided for training or
-        validation.
+        If ``epochs`` or the patience is below 1, controls or hyperedges do not match
+        the model, a trajectory has fewer than two snapshots, the validation data have
+        another number of trajectories, or ``early_stopping_monitor="val"`` comes
+        without validation data.
     """
     if epochs < 1:
         msg = f"epochs must be >= 1, got {epochs}"

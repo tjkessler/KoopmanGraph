@@ -1,39 +1,34 @@
-"""Structural / dense matrix assembly and reset for discrete operators.
-
-Shallow sibling of :mod:`koopman_graph.operators.discrete`. Holds cohesive
-ODO / Schur / dissipative / Lyapunov / dense mechanics used by
-:class:`~koopman_graph.operators.discrete.KoopmanOperator` without introducing
-a parameterization class hierarchy. Prefer importing via ``discrete``
-re-exports when writing against the discrete capability surface.
-"""
+"""Build and reset the discrete-time parameterizations of ``K``."""
 
 from __future__ import annotations
 
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
 from koopman_graph.operators.contract import (
     DISSIPATIVE_MIN_EIGENVALUE,
     InitMode,
     bounded_diagonal,
     cayley_orthogonal,
+    skew_noise,
     strict_diagonal_values,
     strict_spectral_bound,
 )
 
 
 def identity_diag_raw(max_spectral_radius: float) -> float:
-    """Return raw diagonal parameters for a near-identity ODO operator.
+    """Return the raw value that maps close to eigenvalue one with ``"odo"``.
 
     Parameters
     ----------
     max_spectral_radius : float
-        Soft spectral bound used by the ODO diagonal map.
+        Limit on the diagonal entries.
 
     Returns
     -------
     float
-        Unconstrained diagonal parameter mapped near unit eigenvalues.
+        Starting value before the ``tanh`` map.
     """
     target = min(1.0, max_spectral_radius) * (1.0 - 1e-6)
     ratio = target / max_spectral_radius
@@ -41,17 +36,19 @@ def identity_diag_raw(max_spectral_radius: float) -> float:
 
 
 def identity_strict_diag_raw(max_spectral_radius: float) -> float:
-    """Return raw diagonal parameters for a near-identity strict-stable mode.
+    """Return the raw value that maps close to the limit with ``"schur"``.
+
+    ``"lyapunov"`` uses the same map.
 
     Parameters
     ----------
     max_spectral_radius : float
-        Target spectral bound (must be ``<= 1`` for structural modes).
+        Limit on the spectral radius, at most ``1``.
 
     Returns
     -------
     float
-        Unconstrained diagonal parameter mapped near the strict bound.
+        Starting value before the ``tanh`` map.
     """
     bound = strict_spectral_bound(max_spectral_radius)
     target = bound * (1.0 - 1e-6)
@@ -59,16 +56,42 @@ def identity_strict_diag_raw(max_spectral_radius: float) -> float:
     return float(torch.atanh(torch.tensor(ratio)).item())
 
 
+def near_bound_values(like: Tensor, target: float, init_scale: float) -> Tensor:
+    """Draw starting diagonal values slightly inside ``target``.
+
+    Values are ``target * (1 - s * (1 + |g|))`` with ``g`` standard normal and
+    ``s = init_scale``. Starting closer than that to the bound saturates the
+    ``tanh`` map: at a gap of ``1e-6`` its gradient is about ``2e-6`` and the
+    eigenvalues barely move for thousands of steps.
+
+    Parameters
+    ----------
+    like : Tensor
+        Parameter supplying shape, dtype, and device.
+    target : float
+        Value approached from below.
+    init_scale : float
+        Relative gap scale.
+
+    Returns
+    -------
+    Tensor
+        Positive starting values below ``target``.
+    """
+    gap = init_scale * (1.0 + torch.randn_like(like).abs())
+    return target * (1.0 - gap.clamp(min=1e-4, max=0.5))
+
+
 def odo_orthogonal_factors(
     cayley_O1: Tensor,
     cayley_O2: Tensor,
 ) -> tuple[Tensor, Tensor]:
-    """Build orthogonal factors for the ODO parameterization.
+    """Build the two orthogonal factors of ``"odo"``.
 
     Parameters
     ----------
     cayley_O1, cayley_O2 : Tensor
-        Cayley factors for the two orthogonal matrices.
+        Parameters of the two orthogonal matrices.
 
     Returns
     -------
@@ -79,19 +102,19 @@ def odo_orthogonal_factors(
 
 
 def odo_diagonal(diag_raw: Tensor, max_spectral_radius: float) -> Tensor:
-    """Build the bounded diagonal factor for the ODO parameterization.
+    """Build the bounded diagonal factor of ``"odo"``.
 
     Parameters
     ----------
     diag_raw : Tensor
         Unconstrained diagonal parameters.
     max_spectral_radius : float
-        Soft spectral bound for diagonal entries.
+        Limit on the diagonal entries.
 
     Returns
     -------
     Tensor
-        Diagonal matrix with bounded eigenvalues.
+        Diagonal matrix with entries in ``[-max_spectral_radius, max_spectral_radius]``.
     """
     return bounded_diagonal(diag_raw, max_spectral_radius)
 
@@ -102,21 +125,21 @@ def assemble_odo_matrix(
     diag_raw: Tensor,
     max_spectral_radius: float,
 ) -> Tensor:
-    """Assemble ``K = O_1 D O_2^T`` from ODO factors.
+    """Assemble ``K = O_1 D O_2^T``.
 
     Parameters
     ----------
     cayley_O1, cayley_O2 : Tensor
-        Cayley factors for the two orthogonal matrices.
+        Parameters of the two orthogonal matrices.
     diag_raw : Tensor
         Unconstrained diagonal parameters.
     max_spectral_radius : float
-        Soft spectral bound for diagonal entries.
+        Limit on the diagonal entries.
 
     Returns
     -------
     Tensor
-        Assembled operator matrix.
+        Matrix with largest singular value at most ``max_spectral_radius``.
     """
     o1, o2 = odo_orthogonal_factors(cayley_O1, cayley_O2)
     diagonal = odo_diagonal(diag_raw, max_spectral_radius)
@@ -128,7 +151,7 @@ def schur_triangular(
     schur_off_raw: Tensor,
     max_spectral_radius: float,
 ) -> Tensor:
-    """Build the upper-triangular Schur factor ``T``.
+    """Build the upper-triangular factor ``T`` of ``"schur"``.
 
     Parameters
     ----------
@@ -137,12 +160,12 @@ def schur_triangular(
     schur_off_raw : Tensor
         Strictly upper-triangular entries of ``T`` (lower triangle ignored).
     max_spectral_radius : float
-        Strict spectral bound for diagonal entries.
+        Limit on the diagonal entries, not reached.
 
     Returns
     -------
     Tensor
-        Upper-triangular Schur factor with bounded diagonal.
+        Upper-triangular matrix whose diagonal holds the eigenvalues.
     """
     diag_vals = strict_diagonal_values(schur_diag_raw, max_spectral_radius)
     triangular = torch.triu(schur_off_raw, diagonal=1)
@@ -155,23 +178,23 @@ def assemble_schur_matrix(
     schur_off_raw: Tensor,
     max_spectral_radius: float,
 ) -> Tensor:
-    """Assemble ``K = Q T Q^T`` from Schur factors.
+    """Assemble ``K = Q T Q^T`` with upper-triangular ``T``.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley factor for the orthogonal matrix ``Q``.
+        Parameters of the orthogonal matrix ``Q``.
     schur_diag_raw : Tensor
         Unconstrained diagonal parameters of ``T``.
     schur_off_raw : Tensor
         Strictly upper-triangular entries of ``T``.
     max_spectral_radius : float
-        Strict spectral bound for diagonal entries.
+        Limit on the diagonal entries, not reached.
 
     Returns
     -------
     Tensor
-        Assembled Schur-form operator matrix.
+        Matrix with real eigenvalues inside the limit.
     """
     q = cayley_orthogonal(cayley_Q)
     return (
@@ -180,14 +203,14 @@ def assemble_schur_matrix(
 
 
 def dissipative_factor(dissipative_L: Tensor, latent_dim: int) -> Tensor:
-    """Build the lower-triangular factor ``L`` for the generator ``S``.
+    """Build the lower-triangular factor ``L`` of ``S = L L^T + eps I``.
 
     Parameters
     ----------
     dissipative_L : Tensor
         Lower-triangular factor parameters.
     latent_dim : int
-        Latent dimension (square size of ``L``).
+        Size of ``L``.
 
     Returns
     -------
@@ -204,19 +227,19 @@ def dissipative_factor(dissipative_L: Tensor, latent_dim: int) -> Tensor:
 
 
 def dissipative_generator(dissipative_L: Tensor, latent_dim: int) -> Tensor:
-    """Build the SPD generator ``S = L L^T + \\varepsilon I``.
+    """Build the positive-definite matrix ``S = L L^T + eps I``, with ``eps = 1e-3``.
 
     Parameters
     ----------
     dissipative_L : Tensor
         Lower-triangular factor parameters.
     latent_dim : int
-        Latent dimension (square size of ``S``).
+        Size of ``S``.
 
     Returns
     -------
     Tensor
-        Symmetric positive-definite generator matrix.
+        Symmetric positive-definite matrix.
     """
     factor = dissipative_factor(dissipative_L, latent_dim)
     identity = torch.eye(latent_dim, device=factor.device, dtype=factor.dtype)
@@ -224,58 +247,56 @@ def dissipative_generator(dissipative_L: Tensor, latent_dim: int) -> Tensor:
 
 
 def assemble_dissipative_matrix(dissipative_L: Tensor, latent_dim: int) -> Tensor:
-    """Assemble ``K = exp(-S)`` from the dissipative generator.
+    """Assemble ``K = exp(-S)``.
 
     Parameters
     ----------
     dissipative_L : Tensor
         Lower-triangular factor parameters.
     latent_dim : int
-        Latent dimension (square size of ``K``).
+        Size of ``K``.
 
     Returns
     -------
     Tensor
-        Symmetric contractive operator matrix.
+        Symmetric matrix with eigenvalues in ``(0, 1)``.
     """
     generator = dissipative_generator(dissipative_L, latent_dim)
-    return torch.linalg.matrix_exp(-generator)
+    return _linalg.matrix_exp(-generator)
 
 
 def lyapunov_diagonal(lyap_diag_raw: Tensor, max_spectral_radius: float) -> Tensor:
-    """Return strict stable eigenvalues for the Lyapunov parameterization.
+    """Return the eigenvalues of the ``"lyapunov"`` parameterization.
 
     Parameters
     ----------
     lyap_diag_raw : Tensor
         Unconstrained diagonal parameters.
     max_spectral_radius : float
-        Strict spectral bound (``<= 1``).
+        Limit on the spectral radius, at most ``1``.
 
     Returns
     -------
     Tensor
-        Diagonal eigenvalues strictly inside
-        ``(-max_spectral_radius, max_spectral_radius)`` with
-        ``max_spectral_radius <= 1``, so they lie inside the unit disk.
+        Eigenvalues strictly inside ``(-max_spectral_radius, max_spectral_radius)``.
     """
     return strict_diagonal_values(lyap_diag_raw, max_spectral_radius)
 
 
 def lyapunov_certificate_matrix(cayley_Q: Tensor, lyap_p_raw: Tensor) -> Tensor:
-    """Return the Lyapunov certificate matrix ``P = Q diag(p) Q^T``.
+    """Return the Lyapunov matrix ``P = Q diag(p) Q^T``.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley factor for the orthogonal matrix ``Q``.
+        Parameters of the orthogonal matrix ``Q``.
     lyap_p_raw : Tensor
-        Unconstrained positive-diagonal parameters of ``P``.
+        Unconstrained parameters of the positive diagonal ``p``.
 
     Returns
     -------
     Tensor
-        Symmetric positive-definite Lyapunov matrix.
+        Symmetric positive-definite matrix.
     """
     q = cayley_orthogonal(cayley_Q)
     p = torch.nn.functional.softplus(lyap_p_raw) + 1e-6
@@ -287,21 +308,21 @@ def assemble_lyapunov_matrix(
     lyap_diag_raw: Tensor,
     max_spectral_radius: float,
 ) -> Tensor:
-    """Assemble ``K = Q diag(d) Q^T`` with Lyapunov certificate ``P``.
+    """Assemble the symmetric matrix ``K = Q diag(d) Q^T``.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley factor for the orthogonal matrix ``Q``.
+        Parameters of the orthogonal matrix ``Q``.
     lyap_diag_raw : Tensor
         Unconstrained diagonal parameters.
     max_spectral_radius : float
-        Strict spectral bound for diagonal entries.
+        Limit on the eigenvalues, not reached.
 
     Returns
     -------
     Tensor
-        Lyapunov-certified symmetric operator matrix.
+        Symmetric matrix with eigenvalues inside the limit.
     """
     q = cayley_orthogonal(cayley_Q)
     return q @ torch.diag(lyapunov_diagonal(lyap_diag_raw, max_spectral_radius)) @ q.T
@@ -313,23 +334,27 @@ def reset_dense_matrix(
     init_mode: InitMode,
     init_scale: float,
 ) -> None:
-    """Reinitialize a dense learnable matrix ``K``.
+    """Reinitialize a dense matrix ``K`` in place.
 
     Parameters
     ----------
     matrix : Tensor
-        Dense parameter tensor mutated in place.
+        Matrix to overwrite.
     init_mode : InitMode
-        Initialization strategy.
+        How the matrix starts.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     if init_mode == "identity":
         nn.init.eye_(matrix)
     elif init_mode == "identity_noise":
-        nn.init.eye_(matrix)
         with torch.no_grad():
-            matrix.add_(torch.randn_like(matrix) * init_scale)
+            matrix.copy_(_linalg.matrix_exp(skew_noise(matrix, init_scale)))
     elif init_mode == "xavier":
         nn.init.xavier_uniform_(matrix)
     else:
@@ -346,22 +371,27 @@ def reset_odo_matrix(
     init_scale: float,
     max_spectral_radius: float,
 ) -> None:
-    """Reinitialize Cayley and diagonal ODO parameters in place.
+    """Reinitialize the ``"odo"`` parameters in place.
 
     Parameters
     ----------
     cayley_O1 : Tensor
-        First Cayley skew factor.
+        Parameters of the first orthogonal matrix.
     cayley_O2 : Tensor
-        Second Cayley skew factor.
+        Parameters of the second orthogonal matrix.
     diag_raw : Tensor
-        Unconstrained diagonal raw parameters.
+        Unconstrained diagonal parameters.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
     max_spectral_radius : float
-        Spectral-radius bound used for identity diagonal initialization.
+        Limit that sets where the diagonal starts.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     nn.init.zeros_(cayley_O1)
     nn.init.zeros_(cayley_O2)
@@ -370,12 +400,8 @@ def reset_odo_matrix(
     elif init_mode == "identity_noise":
         nn.init.constant_(diag_raw, identity_diag_raw(max_spectral_radius))
         with torch.no_grad():
-            noise = torch.randn_like(diag_raw) * init_scale
-            current = torch.tanh(diag_raw) * max_spectral_radius
-            updated = (current + noise).clamp(
-                min=-max_spectral_radius + 1e-6,
-                max=max_spectral_radius - 1e-6,
-            )
+            target = min(1.0, max_spectral_radius)
+            updated = near_bound_values(diag_raw, target, init_scale)
             diag_raw.copy_(torch.atanh(updated / max_spectral_radius))
     elif init_mode == "xavier":
         nn.init.xavier_uniform_(cayley_O1)
@@ -395,22 +421,29 @@ def reset_strict_diagonal(
     cayley: Tensor | None = None,
     off_param: Tensor | None = None,
 ) -> None:
-    """Initialize strict-stable Schur/Lyapunov diagonal and optional factors.
+    """Reinitialize a bounded diagonal, and the other factors if given.
+
+    Used by ``"schur"`` and ``"lyapunov"``.
 
     Parameters
     ----------
     diag_param : Tensor
-        Unconstrained strict-stable diagonal raw parameters.
+        Unconstrained diagonal parameters.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
     max_spectral_radius : float
-        Spectral-radius bound for the strict diagonal map.
+        Limit on the eigenvalues.
     cayley : Tensor or None
-        Optional Cayley skew factor to reset.
+        Parameters of the orthogonal matrix.
     off_param : Tensor or None
-        Optional upper-triangular off-diagonal factor to reset.
+        Entries above the diagonal.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     if cayley is not None:
         nn.init.zeros_(cayley)
@@ -422,12 +455,7 @@ def reset_strict_diagonal(
         nn.init.constant_(diag_param, identity_strict_diag_raw(max_spectral_radius))
         with torch.no_grad():
             bound = strict_spectral_bound(max_spectral_radius)
-            noise = torch.randn_like(diag_param) * init_scale
-            current = torch.tanh(diag_param) * bound
-            updated = (current + noise).clamp(
-                min=-bound + 1e-6,
-                max=bound - 1e-6,
-            )
+            updated = near_bound_values(diag_param, bound, init_scale)
             diag_param.copy_(torch.atanh(updated / bound))
     elif init_mode == "xavier":
         if cayley is not None:
@@ -450,22 +478,22 @@ def reset_schur_matrix(
     init_scale: float,
     max_spectral_radius: float,
 ) -> None:
-    """Reinitialize Schur-form parameters in place.
+    """Reinitialize the ``"schur"`` parameters in place.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley skew factor for the orthogonal Schur basis.
+        Parameters of the orthogonal matrix ``Q``.
     schur_diag_raw : Tensor
-        Unconstrained Schur diagonal raw parameters.
+        Unconstrained diagonal parameters.
     schur_off_raw : Tensor
-        Unconstrained upper-triangular off-diagonal parameters.
+        Entries above the diagonal.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
     max_spectral_radius : float
-        Spectral-radius bound used for identity diagonal initialization.
+        Limit that sets where the diagonal starts.
     """
     reset_strict_diagonal(
         schur_diag_raw,
@@ -483,16 +511,21 @@ def reset_dissipative_matrix(
     init_mode: InitMode,
     init_scale: float,
 ) -> None:
-    """Reinitialize dissipative generator parameters in place.
+    """Reinitialize the ``"dissipative"`` parameters in place.
 
     Parameters
     ----------
     dissipative_L : Tensor
-        Lower-triangular factor for the SPD generator.
+        Lower-triangular factor of ``S``.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     nn.init.zeros_(dissipative_L)
     if init_mode == "identity_noise":
@@ -515,22 +548,22 @@ def reset_lyapunov_matrix(
     init_scale: float,
     max_spectral_radius: float,
 ) -> None:
-    """Reinitialize Lyapunov-certified symmetric parameters in place.
+    """Reinitialize the ``"lyapunov"`` parameters in place.
 
     Parameters
     ----------
     cayley_Q : Tensor
-        Cayley skew factor for the Lyapunov eigenbasis.
+        Parameters of the orthogonal matrix ``Q``.
     lyap_diag_raw : Tensor
-        Unconstrained Lyapunov eigenvalue raw parameters.
+        Unconstrained parameters of the eigenvalues.
     lyap_p_raw : Tensor
-        Unconstrained Lyapunov certificate diagonal raw parameters.
+        Unconstrained parameters of the diagonal of ``P``.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for ``identity_noise``.
+        Noise scale for ``"identity_noise"``.
     max_spectral_radius : float
-        Spectral-radius bound used for identity diagonal initialization.
+        Limit that sets where the diagonal starts.
     """
     reset_strict_diagonal(
         lyap_diag_raw,
@@ -547,11 +580,12 @@ _CAYLEY_DAMP = 1e-6
 
 
 def assemble_row_stochastic_matrix(raw: Tensor) -> Tensor:
-    """Assemble a row-stochastic map via softmax on the last axis.
+    """Assemble a non-negative matrix whose rows sum to one.
 
-    Under the library advance ``z ← z Kᵀ``, row-stochastic ``K`` conserves
-    the sum of latent coordinates. This does **not** certify conservation of
-    decoded physical mass after a nonlinear decoder.
+    Applies a softmax to each row. With the step ``z @ K.T``, each new coordinate is a
+    weighted average of the old ones, so values stay within the range of the current
+    state. The sum of the coordinates changes; :func:`assemble_doubly_stochastic_matrix`
+    preserves it.
 
     Parameters
     ----------
@@ -571,25 +605,26 @@ def assemble_doubly_stochastic_matrix(
     *,
     iterations: int = _SINKHORN_ITERS,
 ) -> Tensor:
-    """Assemble an approximately doubly-stochastic map by Sinkhorn iteration.
+    """Assemble a non-negative matrix whose rows and columns sum to one.
+
+    With the step ``z @ K.T``, the sum of the latent coordinates is preserved.
 
     Parameters
     ----------
     raw : Tensor
         Unconstrained logits with shape ``(d, d)``.
     iterations : int, optional
-        Alternating row/column normalizations. Default is 8.
+        Number of row and column normalizations. Default is ``8``.
 
     Returns
     -------
     Tensor
-        Non-negative matrix with approximately unit row and column sums.
+        Non-negative matrix. Column sums are one up to rounding; row sums approach one
+        with more iterations.
 
     Notes
     -----
-    Finite Sinkhorn scaling after Cuturi (2013; ``Cuturi2013Sinkhorn``).
-    Iteration count is a teaching default, not an exact doubly-stochastic
-    projection.
+    Sinkhorn iteration after Cuturi (2013; ``Cuturi2013Sinkhorn``).
     """
     matrix = torch.exp(raw)
     for _ in range(int(iterations)):
@@ -599,26 +634,26 @@ def assemble_doubly_stochastic_matrix(
 
 
 def _symmetric_from_raw(raw: Tensor) -> Tensor:
-    """Build a symmetric generator from an unconstrained square factor.
+    """Return the symmetric part of a matrix.
 
     Parameters
     ----------
     raw : Tensor
-        Unconstrained square tensor.
+        Square matrix.
 
     Returns
     -------
     Tensor
-        Symmetric part ``(raw + rawᵀ) / 2``.
+        ``(raw + raw^T) / 2``.
     """
     return 0.5 * (raw + raw.transpose(-1, -2))
 
 
 def assemble_symplectic_matrix(raw: Tensor) -> Tensor:
-    """Assemble a symplectic map by Cayley transform of a Hamiltonian matrix.
+    """Assemble a symplectic matrix by the Cayley transform of ``H = J S``.
 
-    Requires even ``latent_dim``. The Hamiltonian is ``H = J S`` with ``S``
-    symmetric and ``J`` the standard symplectic block matrix.
+    ``S`` is symmetric and ``J`` is the standard symplectic matrix. ``latent_dim`` must
+    be even.
 
     Parameters
     ----------
@@ -628,7 +663,8 @@ def assemble_symplectic_matrix(raw: Tensor) -> Tensor:
     Returns
     -------
     Tensor
-        Approximate symplectic matrix ``(I - H)^{-1} (I + H)``.
+        Matrix ``(I - H)^{-1} (I + H)``. A small damping term keeps the solve well
+        posed, so the result is symplectic up to about that size.
 
     Raises
     ------
@@ -637,9 +673,9 @@ def assemble_symplectic_matrix(raw: Tensor) -> Tensor:
 
     Notes
     -----
-    Hamiltonian neural-network lineage (Greydanus, Dzamba, and Yosinski,
-    2019; ``Greydanus2019HNN``). The symplectic constraint applies to
-    parameterized ``K``, not decoded ``x``.
+    Same structure as Hamiltonian neural networks (Greydanus, Dzamba, and Yosinski,
+    2019; ``Greydanus2019HNN``). The constraint applies to the latent step, not to
+    decoded states.
     """
     dim = int(raw.shape[-1])
     if dim % 2 != 0:
@@ -668,16 +704,21 @@ def reset_logit_matrix(
     init_mode: InitMode,
     init_scale: float,
 ) -> None:
-    """Initialize unconstrained logits toward a near-identity stochastic map.
+    """Reinitialize the logits of a stochastic matrix, close to the identity by default.
 
     Parameters
     ----------
     raw : Tensor
-        Logit parameter to reset in place.
+        Logits to overwrite.
     init_mode : InitMode
-        Initialization strategy.
+        How the logits start.
     init_scale : float
-        Noise scale for ``identity_noise`` / ``xavier``.
+        Noise scale for ``"identity_noise"``.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     with torch.no_grad():
         raw.fill_(-8.0)
@@ -697,16 +738,21 @@ def reset_symplectic_matrix(
     init_mode: InitMode,
     init_scale: float,
 ) -> None:
-    """Initialize the symplectic generator toward a near-identity Cayley map.
+    """Reinitialize the ``"symplectic"`` parameters close to the identity map.
 
     Parameters
     ----------
     raw : Tensor
-        Unconstrained Hamiltonian factor.
+        Unconstrained parameters of ``S``.
     init_mode : InitMode
-        Initialization strategy.
+        How the parameters start.
     init_scale : float
-        Noise scale for noisy modes.
+        Noise scale for ``"identity_noise"`` and ``"xavier"``.
+
+    Raises
+    ------
+    ValueError
+        If ``init_mode`` is unknown.
     """
     with torch.no_grad():
         raw.zero_()

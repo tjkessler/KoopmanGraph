@@ -1,8 +1,7 @@
-"""Shared multi-epoch driver for native DDP and Fabric adapters.
+"""The training loop shared by PyTorch DDP, Fabric, and Ray Train.
 
-Private module (leading underscore). Not part of ``koopman_graph.distributed``
-public ``__all__``. Callers inject metric reduction, main-process gating, and
-state broadcast so DDP and Fabric stay framework-specific only at the edges.
+Each adapter supplies functions to average numbers over processes, to identify the main
+process, and to copy weights from it.
 """
 
 from __future__ import annotations
@@ -22,6 +21,7 @@ from koopman_graph.data import (
     resolve_rollout_start_indices,
     resolve_window_sampler,
 )
+from koopman_graph.distributed.process import average_gradients
 from koopman_graph.distributed.sampling import DistributedWindowSampler
 from koopman_graph.protocols import TrainableKoopmanModel
 from koopman_graph.training.epochs import (
@@ -36,7 +36,11 @@ from koopman_graph.training.history import (
     LossWeightSchedule,
 )
 from koopman_graph.training.loop import should_stop_early
-from koopman_graph.training.schedules import resolve_loss_weights_for_epoch
+from koopman_graph.training.objectives import clear_operator_caches
+from koopman_graph.training.schedules import (
+    resolve_default_rollout_plan,
+    resolve_loss_weights_for_epoch,
+)
 
 AllReduceFn = Callable[[float], float]
 IsMainFn = Callable[[], bool]
@@ -56,41 +60,42 @@ def resolve_distributed_window_sampler(
     rank: int | None = None,
     world_size: int | None = None,
 ) -> DistributedWindowSampler | None:
-    """Build or accept a rank-aware window sampler for distributed fits.
+    """Create a window sampler for this process, or check a given one.
 
     Parameters
     ----------
     train_sequences : sequence of SnapshotSequence
-        Device-local homogeneous or multiplex training trajectories.
+        Training trajectories, already on the device of this process.
     window_length : int or None
-        Window length when constructing a sampler.
+        Snapshots per window, to create a sampler.
     batch_size : int
-        Windows per batch.
+        Windows per optimizer step.
     windows_per_epoch : int or None
-        Global window cap before sharding.
+        Largest number of windows per epoch, over all processes together.
     window_seed : int or None
-        Base shuffle seed.
+        Seed for shuffling the windows.
     sampler : WindowLikeSampler, DistributedWindowSampler, or None
-        Pre-built sampler. Non-distributed samplers are rejected.
+        A ready-made sampler. Only a
+        :class:`~koopman_graph.distributed.DistributedWindowSampler` is accepted.
     api_name : str
-        Public API name used in error messages.
+        Function name used in error messages.
     rank : int or None, optional
-        Rank override when constructing a sampler.
+        Number of this process, to override the detected one.
     world_size : int or None, optional
-        World-size override when constructing a sampler.
+        Number of processes, to override the detected one.
 
     Returns
     -------
     DistributedWindowSampler or None
-        Sampler for windowed epochs, or ``None`` for full-sequence training.
+        The sampler, or ``None`` to train on whole trajectories.
 
     Raises
     ------
     ValueError
-        If both ``sampler`` and ``window_length`` are set, or if ``sampler`` is
-        a non-distributed window sampler.
+        If both ``sampler`` and ``window_length`` are given, or ``sampler`` does not
+        split windows over processes.
     TypeError
-        If ``sampler`` has an unsupported type.
+        If ``sampler`` is of an unknown type.
     """
     resolved = resolve_window_sampler(
         train_sequences,
@@ -106,7 +111,7 @@ def resolve_distributed_window_sampler(
     )
     if resolved is None:
         return None
-    # Shared resolver returns DistributedWindowSampler in distributed mode.
+    # Returns a DistributedWindowSampler in distributed mode.
     return cast(DistributedWindowSampler, resolved)
 
 
@@ -115,6 +120,7 @@ def fit_epochs_distributed(
     train_module: nn.Module,
     *,
     train_shard: Sequence[SnapshotSequence],
+    train_sequences: Sequence[SnapshotSequence],
     window_sampler: DistributedWindowSampler | None,
     optim: Optimizer,
     scheduler: LRScheduler | None,
@@ -139,57 +145,78 @@ def fit_epochs_distributed(
     broadcast_state_fn: BroadcastStateFn,
     unwrap_fn: UnwrapFn,
 ) -> FitHistory:
-    """Run the shared distributed multi-epoch fit loop.
+    """Train for several epochs and average losses over all processes.
 
     Parameters
     ----------
     trainable : TrainableKoopmanModel
-        Model (possibly wrapped) passed to epoch helpers.
+        Model used to compute the loss.
     train_module : nn.Module
-        Same object as ``trainable`` for unwrap / checkpoint paths.
+        The same model, possibly inside a wrapper, whose parameters are trained.
     train_shard : sequence of SnapshotSequence
-        Per-rank full-sequence shard (ignored when ``window_sampler`` is set).
+        Trajectories of this process. Not used with ``window_sampler``.
+    train_sequences : sequence of SnapshotSequence
+        Trajectories of all processes, which set the length and starts of the rollouts.
     window_sampler : DistributedWindowSampler or None
-        Rank-aware window sampler when windowed.
+        Sampler of windows for this process, or ``None`` to train on whole trajectories.
     optim : Optimizer
-        Optimizer already bound to trainable parameters.
+        Optimizer of the model parameters.
     scheduler : LRScheduler or None
-        Optional epoch scheduler.
+        Learning-rate scheduler, advanced once per epoch.
     epochs : int
         Number of epochs.
     loss_weights, loss_weight_schedule, extra_losses
-        Scientific loss configuration (same meaning as ``run_fit_loop``).
-    rollout_horizon, rollout_start_indices, rollout_starts_per_epoch,
+        Loss settings, as for ``run_fit_loop``.
+    rollout_horizon, rollout_start_indices, rollout_starts_per_epoch
+        Rollout settings, as for ``run_fit_loop``.
     rollout_start_seed
-        Rollout configuration.
+        Rollout settings, as for ``run_fit_loop``.
     max_grad_norm : float or None
-        Gradient clipping threshold.
+        Clip the gradient norm to this value.
     amp_kwargs : dict
-        Forwarded to epoch helpers (``use_amp``, ``amp_dtype``, ``grad_scaler``).
+        Mixed-precision settings (``use_amp``, ``amp_dtype``, ``grad_scaler``).
     early_stopping_patience, early_stopping_min_delta, early_stopping_monitor
-        Early-stopping configuration (monitor must already be resolved).
+        Early-stopping settings, as for ``run_fit_loop`` but without ``"auto"``.
     val_sequences : sequence of SnapshotSequence or None
-        Held-out homogeneous or multiplex trajectories.
+        Held-out trajectories.
     restore_best_weights : bool
-        Whether to leave best weights loaded at the end.
+        Whether to return to the weights of the best epoch.
     checkpoint_path : str, Path, or None
-        Main-process checkpoint destination.
+        File written by the main process when the watched loss improves.
     all_reduce_fn : callable
-        Scalar mean reduction across ranks.
+        Function that averages a number over all processes.
     is_main_fn : callable
-        Whether this rank should write checkpoints.
+        Function that returns whether this is the main process.
     broadcast_state_fn : callable
-        Broadcast unwrapped module state from rank 0.
+        Function that copies weights from the main process to the others.
     unwrap_fn : callable
-        Strip DDP / Fabric wrappers for snapshots and checkpoints.
+        Function that removes a wrapper from the model.
 
     Returns
     -------
     FitHistory
-        Per-epoch all-reduced losses and early-stop metadata.
+        Loss per epoch, averaged over all processes.
     """
-    from koopman_graph.serialization import save_checkpoint, snapshot_state_dict
+    from koopman_graph.serialization import (
+        build_model_config,
+        save_checkpoint,
+        snapshot_state_dict,
+    )
 
+    if checkpoint_path is not None:
+        # Refuse a model that cannot be saved now, not after training.
+        build_model_config(cast(Any, trainable))
+    rollout_horizon, rollout_start_indices = resolve_default_rollout_plan(
+        train_sequences,
+        val_sequences,
+        loss_weights=loss_weights,
+        loss_weight_schedule=loss_weight_schedule,
+        rollout_horizon=rollout_horizon,
+        rollout_start_indices=rollout_start_indices,
+        rollout_starts_per_epoch=rollout_starts_per_epoch,
+        windowed=window_sampler is not None,
+    )
+    operator_identified = False
     losses: list[float] = []
     reconstruction_losses: list[float] = []
     forward_losses: list[float] = []
@@ -201,6 +228,7 @@ def fit_epochs_distributed(
     sparsity_losses: list[float] = []
     worst_case_losses: list[float] = []
     vamp2_losses: list[float] = []
+    autoencoding_losses: list[float] = []
     val_losses: list[float] | None = [] if val_sequences is not None else None
     val_reconstruction_losses: list[float] | None = (
         [] if val_sequences is not None else None
@@ -218,6 +246,9 @@ def fit_epochs_distributed(
         [] if val_sequences is not None else None
     )
     val_vamp2_losses: list[float] | None = [] if val_sequences is not None else None
+    val_autoencoding_losses: list[float] | None = (
+        [] if val_sequences is not None else None
+    )
     best_loss_for_stop = float("inf")
     best_loss: float | None = None
     best_epoch: int | None = None
@@ -226,27 +257,39 @@ def fit_epochs_distributed(
     epochs_without_improvement = 0
     stopped_early = False
 
+    # The training loss of a full-batch epoch belongs to the weights before its update.
+    keep_weights_before_update = (
+        track_best and early_stopping_monitor != "val" and window_sampler is None
+    )
     for epoch in range(epochs):
         epoch_weights = resolve_loss_weights_for_epoch(
             epoch,
             loss_weights=loss_weights,
             loss_weight_schedule=loss_weight_schedule,
         )
-        epoch_rollout_starts: list[int] | None = None
+        operator_identified = (
+            operator_identified or epoch_weights.constrains_latent_dynamics
+        )
+        epoch_rollout_starts: list[int] | Literal["tiled"] | None = None
         if window_sampler is None:
-            rollout_horizon_for_epoch = (
-                train_shard[0].num_timesteps - 1
-                if rollout_horizon is None
-                else rollout_horizon
-            )
-            epoch_rollout_starts = resolve_rollout_start_indices(
-                train_shard[0],
-                horizon=rollout_horizon_for_epoch,
-                rollout_start_indices=rollout_start_indices,
-                rollout_starts_per_epoch=rollout_starts_per_epoch,
-                rollout_start_seed=rollout_start_seed,
-                epoch=epoch,
-            )
+            if rollout_start_indices == "tiled":
+                epoch_rollout_starts = "tiled"
+            else:
+                epoch_rollout_starts = resolve_rollout_start_indices(
+                    # The same for all processes, as in ``run_fit_loop``.
+                    train_sequences[0],
+                    horizon=(
+                        train_sequences[0].num_timesteps - 1
+                        if rollout_horizon is None
+                        else rollout_horizon
+                    ),
+                    rollout_start_indices=rollout_start_indices,
+                    rollout_starts_per_epoch=rollout_starts_per_epoch,
+                    rollout_start_seed=rollout_start_seed,
+                    epoch=epoch,
+                )
+            if keep_weights_before_update:
+                measured_state_dict = snapshot_state_dict(unwrap_fn(train_module))
             breakdown = train_one_epoch(
                 trainable,
                 train_shard,
@@ -256,8 +299,10 @@ def fit_epochs_distributed(
                 max_grad_norm=max_grad_norm,
                 rollout_horizon=rollout_horizon,
                 rollout_start_indices=epoch_rollout_starts,
+                sync_gradients=average_gradients,
                 **amp_kwargs,
             )
+            count = len(train_shard)
         else:
             breakdown = train_windowed_epoch(
                 trainable,
@@ -271,13 +316,18 @@ def fit_epochs_distributed(
                 rollout_start_indices=rollout_start_indices,
                 rollout_starts_per_epoch=rollout_starts_per_epoch,
                 rollout_start_seed=rollout_start_seed,
+                sync_gradients=average_gradients,
                 **amp_kwargs,
             )
+            count = len(window_sampler.rank_origin_indices(epoch))
         if scheduler is not None:
             scheduler.step()
 
+        # Shares can differ in size, so weight each process by its sample count.
+        mean_count = all_reduce_fn(float(count))
         term_values = {
-            key: all_reduce_fn(value) for key, value in breakdown.to_floats().items()
+            key: all_reduce_fn(value * count) / mean_count
+            for key, value in breakdown.to_floats().items()
         }
         losses.append(term_values["total"])
         reconstruction_losses.append(term_values["reconstruction"])
@@ -290,6 +340,7 @@ def fit_epochs_distributed(
         sparsity_losses.append(term_values["sparsity"])
         worst_case_losses.append(term_values["worst_case"])
         vamp2_losses.append(term_values["vamp2"])
+        autoencoding_losses.append(term_values["autoencoding"])
 
         monitored_loss = term_values["total"]
         if val_sequences is not None:
@@ -316,6 +367,7 @@ def fit_epochs_distributed(
             assert val_sparsity_losses is not None
             assert val_worst_case_losses is not None
             assert val_vamp2_losses is not None
+            assert val_autoencoding_losses is not None
             val_losses.append(val_terms["total"])
             val_reconstruction_losses.append(val_terms["reconstruction"])
             val_forward_losses.append(val_terms["forward"])
@@ -327,13 +379,18 @@ def fit_epochs_distributed(
             val_sparsity_losses.append(val_terms["sparsity"])
             val_worst_case_losses.append(val_terms["worst_case"])
             val_vamp2_losses.append(val_terms["vamp2"])
+            val_autoencoding_losses.append(val_terms["autoencoding"])
             if early_stopping_monitor == "val":
                 monitored_loss = val_terms["total"]
 
         if track_best and (best_loss is None or monitored_loss < best_loss):
             best_loss = monitored_loss
             best_epoch = epoch
-            best_state_dict = snapshot_state_dict(unwrap_fn(train_module))
+            best_state_dict = (
+                measured_state_dict
+                if keep_weights_before_update
+                else snapshot_state_dict(unwrap_fn(train_module))
+            )
 
         if early_stopping_patience is not None:
             stop, best_loss_for_stop, epochs_without_improvement = should_stop_early(
@@ -355,12 +412,14 @@ def fit_epochs_distributed(
         core.load_state_dict(best_state_dict)
         broadcast_state_fn(core)
         if checkpoint_path is not None and is_main_fn():
-            # File-path best-epoch checkpoints stay legacy .pt (not directories).
+            # The checkpoint of the best epoch is a single .pt file, not a directory.
             save_checkpoint(cast(Any, core), checkpoint_path, format="legacy_pt")
         if not restore_best_weights and last_state_dict is not None:
             core.load_state_dict(last_state_dict)
             broadcast_state_fn(core)
 
+    unwrap_fn(train_module).operator_identified = operator_identified  # type: ignore[assignment]
+    clear_operator_caches(getattr(unwrap_fn(trainable), "koopman", None))
     return FitHistory(
         loss=tuple(losses),
         epochs=len(losses),
@@ -374,6 +433,7 @@ def fit_epochs_distributed(
         sparsity_loss=tuple(sparsity_losses),
         worst_case_loss=tuple(worst_case_losses),
         vamp2_loss=tuple(vamp2_losses),
+        autoencoding_loss=tuple(autoencoding_losses),
         val_loss=None if val_losses is None else tuple(val_losses),
         val_reconstruction_loss=(
             None
@@ -401,6 +461,9 @@ def fit_epochs_distributed(
             None if val_worst_case_losses is None else tuple(val_worst_case_losses)
         ),
         val_vamp2_loss=(None if val_vamp2_losses is None else tuple(val_vamp2_losses)),
+        val_autoencoding_loss=(
+            None if val_autoencoding_losses is None else tuple(val_autoencoding_losses)
+        ),
         stopped_early=stopped_early,
         best_epoch=best_epoch,
         best_loss=best_loss,

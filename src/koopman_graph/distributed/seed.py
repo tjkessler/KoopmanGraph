@@ -1,4 +1,4 @@
-"""Seeding helpers for reproducible distributed training."""
+"""Random seeds for training in several processes."""
 
 from __future__ import annotations
 
@@ -14,27 +14,29 @@ __all__ = [
 
 
 def seed_everything(seed: int, *, rank: int | None = None) -> int:
-    """Seed Python, NumPy (when importable), and PyTorch RNGs.
+    """Set the random seeds of Python, NumPy, and PyTorch.
 
     Parameters
     ----------
     seed : int
-        Base seed shared across ranks before the optional rank offset.
+        Base seed, the same for all processes.
     rank : int or None, optional
-        Rank used as ``seed + rank``. When ``None``, uses
-        :func:`~koopman_graph.distributed.get_rank` (``0`` when distributed
-        is inactive).
+        Number added to the seed, so that processes draw different numbers. ``None``
+        (default) uses :func:`~koopman_graph.distributed.get_rank`.
 
     Returns
     -------
     int
-        Effective seed applied (``seed + rank``).
+        The seed that was set, ``seed + rank``.
+
+    Raises
+    ------
+    ValueError
+        If ``seed + rank`` is outside the range of NumPy, ``0`` to ``2**32 - 1``.
 
     Notes
     -----
-    NumPy is seeded only when ``numpy`` is already importable so this helper
-    does not add a hard NumPy dependency. CUDA RNG is seeded when CUDA is
-    available.
+    NumPy is seeded only if it is installed, and CUDA only if it is available.
     """
     resolved_rank = get_rank() if rank is None else int(rank)
     effective = int(seed) + int(resolved_rank)

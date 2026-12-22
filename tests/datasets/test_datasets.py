@@ -299,21 +299,21 @@ def test_advection_grid_gat_beats_gcn_on_rollout() -> None:
         "max_grad_norm": 1.0,
     }
 
+    torch.manual_seed(0)  # before building: the initial weights are drawn there
     gat_model = GraphKoopmanModel(
         GATEncoder(in_channels, hidden, latent, heads=4),
         GNNDecoder(latent, hidden, in_channels),
         latent_dim=latent,
         time_step=0.1,
     )
+    gat_model.fit(sequence, **fit_kwargs)
+    torch.manual_seed(0)
     gcn_model = GraphKoopmanModel(
         GNNEncoder(in_channels, hidden, latent),
         GNNDecoder(latent, hidden, in_channels),
         latent_dim=latent,
         time_step=0.1,
     )
-    torch.manual_seed(0)
-    gat_model.fit(sequence, **fit_kwargs)
-    torch.manual_seed(0)
     gcn_model.fit(sequence, **fit_kwargs)
 
     gat_preds = gat_model.predict(sequence[0], steps=5)

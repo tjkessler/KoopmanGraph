@@ -1,19 +1,4 @@
-"""Continuous networked (spatially-coupled) Koopman generator.
-
-Implements the topology-coupled generator (adjacency-dependent)::
-
-    L_eff = I_N ⊗ L_self + Â_* ⊗ L_nbr  (+ Â_b ⊗ L_bwd in dual mode)
-
-with one-step map ``K(Δt) = exp(L_eff Δt)``. Discrete networked peers live in
-:mod:`koopman_graph.operators.graph`. Selected via
-``koopman="graph"`` + ``dynamics_mode="continuous"`` or the alias
-``koopman="continuous_graph"``.
-
-The dense path forms an ``N·d`` matrix exponential (costly for large ``N``);
-``sparsity="block_diagonal"`` advances with the self-term only (self-dominated
-approximation; exact when neighbor factors are zero or the graph has no edges).
-Neighbor adjacency mode does **not** change the block-diagonal shortcut.
-"""
+"""The Koopman operator with coupling between neighbors, in continuous time."""
 
 from __future__ import annotations
 
@@ -22,19 +7,23 @@ from typing import Literal
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
+from koopman_graph.operators._cache import BoundedCache, ParameterStamp, is_same_content
 from koopman_graph.operators.continuous import ContinuousKoopmanOperator
 from koopman_graph.operators.continuous_propagation import (
-    advance_uncontrolled_fixed,
-    advance_van_loan,
+    advance_controlled_network,
 )
-from koopman_graph.operators.continuous_van_loan import van_loan_factors
 from koopman_graph.operators.contract import (
     InitMode,
     Parameterization,
     StabilityCertificate,
+    build_stability_certificate,
+    cache_is_differentiable,
+    coupling_noise,
 )
 from koopman_graph.operators.control import (
     ControlMode,
+    all_or_nothing,
     effective_bilinear_matrix,
     per_node_effective_bilinear_matrices,
 )
@@ -45,10 +34,11 @@ from koopman_graph.operators.kronecker_spectrum import (
 )
 from koopman_graph.operators.matrix_free import (
     DEFAULT_DISTRIBUTED_SPECTRUM_NUM_MODES,
-    flatten_node_latents,
-    invert_k_eff_graph,
+    leading_spectrum,
     spectrum_k_eff_graph,
-    unflatten_node_latents,
+)
+from koopman_graph.operators.stable import (
+    StableGraphGenerators,
 )
 from koopman_graph.spectrum_types import KoopmanSpectrum, compute_generator_spectrum
 
@@ -56,46 +46,44 @@ ContinuousGraphSparsity = Literal["dense", "block_diagonal", "distributed"]
 
 
 class ContinuousGraphKoopmanOperator(nn.Module):
-    """Continuous-time networked Koopman generator with self/neighbor coupling.
+    """One generator for each node's own state and one for its neighbors.
 
-    Advances stacked node latents ``Z ∈ R^{N×d}`` over ``Δt`` via::
+    The stacked node states follow ``dz/dt = L_eff z``, and a step of length ``Δt`` is
+    ``expm(L_eff Δt)``. ``adjacency`` sets ``L_eff``:
 
-        vec(Z(t+Δt)) = exp(L_eff Δt) vec(Z(t))
+    - ``"symmetric"``: ``I ⊗ L_self + Â ⊗ L_nbr`` with ``Â = D^{-1/2} A D^{-1/2}``, for
+      undirected graphs.
+    - ``"random_walk"``: the same with ``Â = D_out^{-1} A``. Each node averages the
+      nodes its edges point to.
+    - ``"dual_random_walk"``: adds ``Â_b ⊗ L_bwd`` with ``Â_b = D_in^{-1} A^T``.
 
-    where ``L_eff`` depends on ``adjacency``:
+    Use it for irregular sampling, or when you want growth rates per unit of time. The
+    number of parameters does not depend on the size of the graph. Select it with
+    ``koopman="graph"`` and ``dynamics_mode="continuous"``.
 
-    * ``"symmetric"`` (default): ``I⊗L_self + Â_sym⊗L_nbr``
-    * ``"random_walk"``: ``I⊗L_self + Â_f⊗L_nbr``
-    * ``"dual_random_walk"``:
-      ``I⊗L_self + Â_f⊗L_fwd + Â_b⊗L_bwd`` (``L_fwd`` aliases ``L_nbr``)
+    Each step needs the exponential of an ``N·d × N·d`` matrix, so the cost grows
+    quickly with the number of nodes. ``sparsity="block_diagonal"`` avoids it by
+    ignoring the neighbors. For long records on large graphs with even sampling, use
+    :class:`~koopman_graph.GraphKoopmanOperator`.
 
-    Control (when enabled) is owned by the self factor and integrated with Van
-    Loan factors on the dense ``N·d`` generator. Prefer modest ``N`` for the
-    dense path; large graphs should use ``sparsity="block_diagonal"`` (self
-    only; ignores neighbor coupling and adjacency). Dense uncontrolled
-    advances may reuse assembled ``L_eff`` and ``Φ = exp(Δt L_eff)`` within
-    one training-loss evaluation; call :meth:`clear_transition_cache` between
-    evaluations (``compute_training_loss`` does this automatically).
+    With ``parameterization="stable"``, every mode decays on every undirected graph with
+    non-negative weights. The other parameterizations limit each generator separately,
+    and the network can still be unstable; check it with :meth:`spectrum`.
 
     Attributes
     ----------
     latent_dim : int
-        Latent feature dimension ``d``.
+        Width of the latent state.
     control_dim : int
-        Exogenous control dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     parameterization : Parameterization
-        Shared soft/structural parameterization for ``L_self`` / neighbor
-        factors.
+        Parameterization of the self and neighbor generators.
     adjacency : {"symmetric", "random_walk", "dual_random_walk"}
-        Neighbor-coupling normalization (default ``"symmetric"``).
+        How the adjacency is normalized.
     sparsity : {"dense", "block_diagonal", "distributed"}
-        Realization mode. ``"dense"`` uses the full ``N·d`` exponential;
-        ``"block_diagonal"`` advances with ``L_self`` only; ``"distributed"``
-        uses matrix-free Arnoldi spectrum on generator factors and
-        uncontrolled implicit-Euler inverse (not trainer DDP or multi-GPU
-        training).
+        How steps and spectra are computed.
     max_real_eigenvalue : float
-        Stability bound forwarded to the continuous factor modules.
+        Largest decay rate of a single generator.
     """
 
     def __init__(
@@ -112,43 +100,42 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         sparsity: ContinuousGraphSparsity = "dense",
         adjacency: GraphAdjacency = "symmetric",
     ) -> None:
-        """Initialize self and neighbor continuous generators.
+        """Create the self, neighbor, and control matrices.
 
         Parameters
         ----------
         latent_dim : int
-            Latent dimension ``d``.
+            Width of the latent state.
         init_mode : {"identity", "identity_noise", "xavier"}, optional
-            Initialization for ``L_self``. ``L_nbr`` / ``L_fwd`` starts near
-            zero. ``L_bwd`` (dual mode only) initializes at exactly zero.
+            How ``L_self`` starts. Neighbor generators start near zero, except with
+            ``"dissipative"``.
         init_scale : float, optional
-            Noise scale for ``identity_noise`` / neighbor jitter.
+            Noise scale of the initialization.
         parameterization : Parameterization, optional
-            Shared parameterization for the ``d×d`` generators. Continuous-only
-            ``"auxiliary_spectral"`` is rejected.
+            Parameterization of the self and neighbor generators, described in
+            :class:`~koopman_graph.ContinuousKoopmanOperator`. ``"stable"`` treats them
+            jointly and needs ``adjacency="symmetric"``. ``"auxiliary_spectral"`` is not
+            available. Default is ``"dense"``.
         max_real_eigenvalue : float, optional
-            Magnitude scale for structural Hurwitz modes.
+            Largest decay rate of a single generator, per unit of time. ``"dense"``,
+            ``"dissipative"``, and ``"stable"`` ignore it. Default is ``1.0``.
         control_dim : int, optional
-            Additive / bilinear control dimension. Default ``0``.
+            Number of control inputs. Default is ``0``.
         control_mode : {"additive", "bilinear"}, optional
-            Control coupling on the self-term.
+            How controls enter the dynamics. Default is ``"additive"``.
         bilinear_rank : int or None, optional
-            Low-rank bilinear size when ``control_mode="bilinear"``.
+            Rank of the bilinear matrices, or ``None`` for full matrices.
         sparsity : {"dense", "block_diagonal", "distributed"}, optional
-            Realization mode. Default ``"dense"``. ``"block_diagonal"`` is a
-            self-term-only shortcut and ignores neighbor / adjacency coupling.
-            ``"distributed"`` is accepted for construction / checkpoints
-            (matrix-free inverse / spectrum are wired for discrete graph and
-            hetero in 0.10; continuous paths may still assemble).
+            ``"dense"`` (default) uses the full matrix exponential. ``"block_diagonal"``
+            uses ``L_self`` only, so neighbors have no effect. ``"distributed"`` steps
+            like ``"dense"``, but :meth:`spectrum` returns only leading eigenvalues.
         adjacency : {"symmetric", "random_walk", "dual_random_walk"}, optional
-            Neighbor-coupling normalization. Default ``"symmetric"`` preserves
-            historical undirected behavior bit-for-bit.
+            How the adjacency is normalized. Default is ``"symmetric"``.
 
         Raises
         ------
         ValueError
-            If ``sparsity`` / ``adjacency`` / parameterization are unsupported
-            or args invalid.
+            If an option is unknown or options cannot be combined.
         """
         super().__init__()
         if sparsity not in {"dense", "block_diagonal", "distributed"}:
@@ -212,32 +199,44 @@ class ContinuousGraphKoopmanOperator(nn.Module):
             )
         else:
             self._bwd = None
+        self._stable: StableGraphGenerators | None = None
+        if parameterization == "stable":
+            if adjacency != "symmetric":
+                msg = (
+                    "parameterization='stable' requires adjacency='symmetric' for "
+                    "ContinuousGraphKoopmanOperator: the joint certificate needs a "
+                    f"graph filter with real spectrum, got adjacency={adjacency!r}"
+                )
+                raise ValueError(msg)
+            self._stable = StableGraphGenerators(
+                latent_dim, init_mode=init_mode, init_scale=init_scale
+            )
+            self._self.link_stable_factor(self._stable, 0)
+            self._nbr.link_stable_factor(self._stable, 1)
         self._reset_neighbor_parameters()
-        # Ephemeral L_eff / Φ reuse within one training-loss evaluation.
-        # Cleared by :meth:`clear_transition_cache` (wired from compute_training_loss).
-        self._leff_cache: list[
-            tuple[Tensor, Tensor | None, int, torch.dtype, torch.device, Tensor]
-        ] = []
-        self._phi_cache: list[
-            tuple[Tensor, Tensor | None, float, torch.dtype, torch.device, Tensor]
-        ] = []
+        # Reuse the assembled generator and its exponential within one loss evaluation.
+        self._cache_stamp: ParameterStamp | None = None
+        self._leff_cache = BoundedCache()
+        self._phi_cache = BoundedCache()
 
     def clear_transition_cache(self) -> None:
-        """Drop cached dense ``L_eff`` and transition matrices ``Φ = exp(Δt L_eff)``.
+        """Forget the assembled generators and their exponentials.
 
-        Call at the start of each training-loss evaluation so cached
-        generators and transitions never span an optimizer step. Ordinary
-        topology / ``Δt`` changes miss the cache key and rebuild
-        automatically.
-
-        Notes
-        -----
-        Entries are ephemeral and never written to ``state_dict``. Bilinear
-        pair-local generators (``l_self`` / ``l_self_blocks`` overrides) and
-        Van Loan controlled advances do not use these caches.
+        This only frees memory. Stored matrices are rebuilt on their own when a
+        parameter, the graph, or ``Δt`` changes, and they are not saved with the model.
         """
         self._leff_cache.clear()
         self._phi_cache.clear()
+        self._cache_stamp = None
+
+    def _drop_stale_transitions(self) -> None:
+        """Forget stored generators if a parameter has changed."""
+        if self._cache_stamp is None or not self._cache_stamp.matches(
+            self.parameters()
+        ):
+            self._leff_cache.clear()
+            self._phi_cache.clear()
+            self._cache_stamp = ParameterStamp(self.parameters())
 
     def _topology_payload_equal(
         self,
@@ -246,19 +245,19 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         edge_index_b: Tensor,
         edge_weight_b: Tensor | None,
     ) -> bool:
-        """Return whether two pairwise topology payloads match by content.
+        """Return whether two graphs have the same edges and weights.
 
         Parameters
         ----------
         edge_index_a, edge_index_b : Tensor
-            COO edge indices.
+            Edge indices with shape ``(2, num_edges)``.
         edge_weight_a, edge_weight_b : Tensor or None
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         bool
-            ``True`` when indices and weights match (including both absent).
+            ``True`` when edges and weights agree.
         """
         if not torch.equal(edge_index_a, edge_index_b):
             return False
@@ -267,7 +266,7 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         if edge_weight_a is None:
             return True
         assert edge_weight_b is not None
-        return torch.allclose(edge_weight_a, edge_weight_b, equal_nan=True)
+        return is_same_content(edge_weight_a, edge_weight_b)
 
     def _lookup_cached_generator(
         self,
@@ -277,26 +276,27 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         dtype: torch.dtype,
         device: torch.device,
     ) -> Tensor | None:
-        """Return a cached ``L_eff`` for matching topology / size / dtype / device.
+        """Return the stored generator of a graph, if there is one.
 
         Parameters
         ----------
         edge_index : Tensor
-            Pairwise topology.
+            Edge index with shape ``(2, num_edges)``.
         edge_weight : Tensor or None
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
         num_nodes : int
-            Node count ``N``.
+            Number of nodes ``N``.
         dtype : torch.dtype
-            Floating dtype of ``L_eff``.
+            Type of the generator.
         device : torch.device
-            Device of ``L_eff``.
+            Device of the generator.
 
         Returns
         -------
         Tensor or None
-            Cached generator, or ``None`` on miss.
+            Stored generator, or ``None``.
         """
+        self._drop_stale_transitions()
         for (
             cached_index,
             cached_weight,
@@ -312,6 +312,7 @@ class ContinuousGraphKoopmanOperator(nn.Module):
                 and self._topology_payload_equal(
                     edge_index, edge_weight, cached_index, cached_weight
                 )
+                and cache_is_differentiable(cached_generator)
             ):
                 return cached_generator
         return None
@@ -324,26 +325,27 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         dtype: torch.dtype,
         device: torch.device,
     ) -> Tensor | None:
-        """Return a cached ``Φ`` for matching topology / ``Δt`` / dtype / device.
+        """Return the stored step matrix of a graph and interval, if there is one.
 
         Parameters
         ----------
         edge_index : Tensor
-            Pairwise topology.
+            Edge index with shape ``(2, num_edges)``.
         edge_weight : Tensor or None
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
         delta_value : float
-            Scalar integration interval.
+            Length of the interval.
         dtype : torch.dtype
-            Floating dtype of ``Φ``.
+            Type of the matrix.
         device : torch.device
-            Device of ``Φ``.
+            Device of the matrix.
 
         Returns
         -------
         Tensor or None
-            Cached transition, or ``None`` on miss.
+            Stored matrix, or ``None``.
         """
+        self._drop_stale_transitions()
         for (
             cached_index,
             cached_weight,
@@ -359,6 +361,7 @@ class ContinuousGraphKoopmanOperator(nn.Module):
                 and self._topology_payload_equal(
                     edge_index, edge_weight, cached_index, cached_weight
                 )
+                and cache_is_differentiable(cached_phi)
             ):
                 return cached_phi
         return None
@@ -369,50 +372,43 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         *,
         allow_noise: bool,
     ) -> None:
-        """Zero a neighbor generator, optionally adding ``init_scale`` noise.
+        """Set a neighbor generator to its starting value.
 
         Parameters
         ----------
         module : ContinuousKoopmanOperator
-            Neighbor factor module to reset.
+            Generator to reset.
         allow_noise : bool
-            When ``True`` and ``init_mode`` is noisy, add ``init_scale`` jitter.
+            Whether to add noise of size ``init_scale``.
         """
         if self.parameterization == "dense":
             dense_l = module.L
             with torch.no_grad():
                 dense_l.zero_()
                 if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
-                    dense_l.add_(torch.randn_like(dense_l) * self.init_scale)
+                    dense_l.add_(coupling_noise(dense_l, self.init_scale))
             return
         with torch.no_grad():
             for parameter in module.parameters():
                 parameter.zero_()
             if allow_noise and self.init_mode in {"identity_noise", "xavier"}:
                 for parameter in module.parameters():
-                    parameter.add_(torch.randn_like(parameter) * self.init_scale)
+                    parameter.add_(coupling_noise(parameter, self.init_scale))
 
     def _reset_neighbor_parameters(self) -> None:
-        """Initialize neighbor generators for a per-node-like starting point.
+        """Set the neighbor generators to their starting values.
 
-        Notes
-        -----
-        ``L_nbr`` / ``L_fwd`` may receive ``init_scale`` noise.
-        ``L_bwd`` (dual mode) is always exactly zero so
-        ``dual_random_walk`` begins equivalent to ``random_walk``.
+        ``L_nbr`` starts near zero and ``L_bwd`` at zero, so that ``"dual_random_walk"``
+        starts as ``"random_walk"``.
         """
         self._reset_factor_parameters(self._nbr, allow_noise=True)
         if self._bwd is not None:
             self._reset_factor_parameters(self._bwd, allow_noise=False)
 
     def reset_parameters(self) -> None:
-        """Reinitialize ``L_self`` / neighbor factors (and control when present).
-
-        Returns
-        -------
-        None
-            See summary line.
-        """
+        """Reinitialize all generators and the control matrices."""
+        if self._stable is not None:
+            self._stable.reset_parameters()
         self._self.reset_parameters()
         if self.control_dim > 0:
             self._self.reset_control_parameters()
@@ -423,45 +419,45 @@ class ContinuousGraphKoopmanOperator(nn.Module):
 
     @property
     def L_self(self) -> Tensor:
-        """Self-coupling generator with shape ``(latent_dim, latent_dim)``.
+        """Self generator with shape ``(latent_dim, latent_dim)``.
 
         Returns
         -------
         Tensor
-            Assembled ``L_self``.
+            Current ``L_self``.
         """
         return self._self.L
 
     @property
     def L_nbr(self) -> Tensor:
-        """Forward / sole neighbor generator ``(latent_dim, latent_dim)``.
+        """Neighbor generator with shape ``(latent_dim, latent_dim)``.
 
         Returns
         -------
         Tensor
-            Assembled ``L_nbr`` (alias :attr:`L_fwd`).
+            Current ``L_nbr``.
         """
         return self._nbr.L
 
     @property
     def L_fwd(self) -> Tensor:
-        """Alias of :attr:`L_nbr` (forward random-walk coupling).
+        """Neighbor generator along the edges, the same as :attr:`L_nbr`.
 
         Returns
         -------
         Tensor
-            Assembled forward neighbor generator.
+            Current ``L_nbr``.
         """
         return self.L_nbr
 
     @property
     def L_bwd(self) -> Tensor:
-        """Backward random-walk generator (``dual_random_walk`` only).
+        """Neighbor generator against the edges, for ``"dual_random_walk"`` only.
 
         Returns
         -------
         Tensor
-            Assembled ``L_bwd``.
+            Current ``L_bwd``.
 
         Raises
         ------
@@ -475,26 +471,28 @@ class ContinuousGraphKoopmanOperator(nn.Module):
 
     @property
     def matrix(self) -> Tensor:
-        """Self-term generator (contract surface; topology-coupled spectrum differs).
+        """Self generator ``L_self``, not the generator of the network.
 
         Returns
         -------
         Tensor
-            ``L_self``.
+            Matrix with shape ``(latent_dim, latent_dim)``. For the network use
+            :meth:`effective_generator` and :meth:`spectrum`.
         """
         return self.L_self
 
     @property
     def L(self) -> Tensor:
-        """Alias of :attr:`matrix` (``L_self``).
+        """Self generator, the same as :attr:`L_self`.
 
         Returns
         -------
         Tensor
-            ``L_self``.
+            Matrix with shape ``(latent_dim, latent_dim)``.
         """
         return self.matrix
 
+    @all_or_nothing
     def set_dense_matrices(
         self,
         l_self: Tensor,
@@ -504,27 +502,31 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         control_matrix: Tensor | None = None,
         bilinear_matrices: Tensor | None = None,
     ) -> None:
-        """Write dense ``L_self`` / neighbor generators (and optional control).
+        """Overwrite the self, neighbor, and control matrices.
+
+        Needs ``parameterization="dense"``.
 
         Parameters
         ----------
         l_self : Tensor
-            Dense self generator ``(latent_dim, latent_dim)``.
+            New ``L_self`` with shape ``(latent_dim, latent_dim)``.
         l_nbr : Tensor
-            Dense forward / sole neighbor generator ``(latent_dim, latent_dim)``.
+            New ``L_nbr`` with shape ``(latent_dim, latent_dim)``.
         l_bwd : Tensor or None, optional
-            Dense backward neighbor generator when
-            ``adjacency="dual_random_walk"``. Must be omitted otherwise.
-            ``None`` leaves ``L_bwd`` unchanged in dual mode.
+            New ``L_bwd``, for ``"dual_random_walk"`` only. ``None`` leaves it
+            unchanged.
         control_matrix : Tensor or None, optional
-            Control matrix ``B`` when ``control_dim > 0``.
+            New ``B`` with shape ``(control_dim, latent_dim)``. Required when
+            ``control_dim > 0``.
         bilinear_matrices : Tensor or None, optional
-            Full-rank bilinear stack when ``control_mode="bilinear"``.
+            New ``N`` with shape ``(control_dim, latent_dim, latent_dim)``. Required
+            when ``control_mode="bilinear"`` with full matrices.
 
         Raises
         ------
         ValueError
-            If ``l_bwd`` is set when ``adjacency`` is not dual.
+            If the operator is not dense, ``l_bwd`` is given without
+            ``"dual_random_walk"``, or a shape is wrong.
         """
         if l_bwd is not None and self._bwd is None:
             msg = "l_bwd is only valid when adjacency='dual_random_walk'"
@@ -541,59 +543,73 @@ class ContinuousGraphKoopmanOperator(nn.Module):
 
     @property
     def B(self) -> Tensor | None:
-        """Control matrix from the self factor, when controlled.
+        """Control matrix ``B``, or ``None`` without control.
 
         Returns
         -------
-        Tensor | None
-            Control matrix ``B``, or ``None`` when uncontrolled.
+        Tensor or None
+            Matrix with shape ``(control_dim, latent_dim)``.
         """
         if self.control_dim <= 0:
             return None
         return self._self.B
 
     def bound_metric(self) -> Tensor:
-        """Return ``max`` of self / neighbor factor bounds (surrogate).
+        """Return the largest bound among the self and neighbor generators.
 
-        Notes
-        -----
-        Not a whole-network Hurwitz certificate for the ``N·d`` generator.
+        With ``parameterization="stable"`` this bounds the real part of every eigenvalue
+        of the network, on every undirected graph with non-negative weights. Otherwise
+        it is only the largest of the separate bounds, and the network can be unstable
+        even when it is negative. Use :meth:`spectrum` for the network.
 
         Returns
         -------
         Tensor
-            Scalar factor bound metric.
+            Scalar.
         """
+        if self._stable is not None:
+            return self._stable.certified_bound()
         metric = torch.maximum(self._self.bound_metric(), self._nbr.bound_metric())
         if self._bwd is not None:
             metric = torch.maximum(metric, self._bwd.bound_metric())
         return metric
 
     def max_real_part(self) -> Tensor:
-        """Maximum real eigenvalue of ``L_self`` (not the full ``N·d`` generator).
+        """Return the largest real part of the eigenvalues of ``L_self``.
 
         Returns
         -------
         Tensor
-            See summary line."""
+            Scalar. It describes one node without neighbors; for the network use
+            :meth:`spectrum`.
+        """
         return self._self.max_real_part()
 
     def spectral_radius(self) -> Tensor:
-        """Contract alias: reports ``max_real_part`` of ``L_self``.
+        """Return :meth:`max_real_part`, under the name discrete operators use.
 
         Returns
         -------
         Tensor
-            See summary line."""
+            Scalar ``max Re λ(L_self)``. It is a rate, not a magnitude, and can be
+            negative.
+        """
         return self.max_real_part()
 
     def stability_certificate(self) -> StabilityCertificate | None:
-        """Structural certificate for ``L_self`` when available.
+        """Return the stability margin guaranteed by the parameterization, if any.
+
+        With ``parameterization="stable"`` it holds for the network on every undirected
+        graph with non-negative weights. Otherwise it covers ``L_self`` only.
 
         Returns
         -------
-        StabilityCertificate | None
-            See summary line."""
+        StabilityCertificate or None
+            Certificate, or ``None`` when the parameterization does not guarantee
+            stability.
+        """
+        if self._stable is not None:
+            return build_stability_certificate(-self._stable.certified_bound())
         return self._self.stability_certificate()
 
     def _dense_neighbor_coupling(
@@ -604,23 +620,23 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         edge_weight: Tensor | None,
         dtype: torch.dtype,
     ) -> Tensor:
-        """Assemble neighbor Kronecker terms for the configured adjacency mode.
+        """Assemble the coupling term of the network generator.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
         dtype : torch.dtype
-            Floating dtype for the dense adjacency factors.
+            Type of the result.
 
         Returns
         -------
         Tensor
-            Dense neighbor coupling with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
         """
         from koopman_graph.graph_utils.topology import (
             dense_random_walk_normalized_adjacency,
@@ -665,37 +681,37 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         l_self: Tensor | None = None,
         l_self_blocks: Tensor | None = None,
     ) -> Tensor:
-        """Assemble the dense effective networked generator ``(N·d, N·d)``.
+        """Assemble the generator of the whole network.
 
         Parameters
         ----------
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
         l_self : Tensor or None, optional
-            Optional override for a shared self generator.
+            Generator to use for every node in place of ``L_self``.
         l_self_blocks : Tensor or None, optional
-            Optional per-node self blocks ``(N, d, d)``.
+            One self generator per node, with shape ``(N, d, d)``. Cannot be combined
+            with ``l_self``.
 
         Returns
         -------
         Tensor
-            Dense generator with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
 
         Raises
         ------
         ValueError
-            If both ``l_self`` and ``l_self_blocks`` are set, or if
-            ``l_self_blocks`` has the wrong shape.
+            If both ``l_self`` and ``l_self_blocks`` are given, or ``l_self_blocks`` has
+            the wrong shape.
 
         Notes
         -----
-        When ``l_self`` and ``l_self_blocks`` are both omitted, repeated calls
-        with the same topology reuse an evaluation-scoped ``L_eff`` (see
-        :meth:`clear_transition_cache`). Overrides skip that cache.
+        The result is reused for the same graph and parameters unless ``l_self`` or
+        ``l_self_blocks`` is given.
         """
         if l_self is not None and l_self_blocks is not None:
             msg = "Pass at most one of l_self and l_self_blocks"
@@ -741,8 +757,8 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         if use_cache:
             self._leff_cache.append(
                 (
-                    edge_index,
-                    edge_weight,
+                    edge_index.clone(),
+                    None if edge_weight is None else edge_weight.detach().clone(),
                     num_nodes,
                     generator.dtype,
                     generator.device,
@@ -758,48 +774,41 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         *,
         edge_weight: Tensor | None = None,
     ) -> KoopmanSpectrum:
-        """Eigendecomposition of the effective ``N·d`` networked generator.
+        """Return the eigenvalues and modes of the network on a graph.
 
-        Directed / dual modes may yield complex spectra; growth rates and
-        frequencies come from the complex eigendecomposition (generator
-        conventions: real-part growth rates).
+        Growth rates are the real parts of the eigenvalues, per unit of time. For
+        ``adjacency`` in ``"symmetric"`` and ``"random_walk"`` the ``N·d`` eigenvalues
+        come from ``N`` small problems. This is exact and much faster than decomposing
+        the assembled generator, which is done otherwise.
 
-        Routing (auto; no path-selection kwarg):
-
-        1. ``sparsity="distributed"`` — matrix-free Arnoldi surrogate on
-           the generator factors (leading-modulus Ritz values;
-           placeholder eigenvectors). Not a certified continuous
-           spectrum.
-        2. Else if Kronecker-sum eligible (shared ``L_self``,
-           ``adjacency`` in ``{"symmetric", "random_walk"}``,
-           ``sparsity`` in ``{"dense", "block_diagonal"}``) — exact
-           reduction via
-           :func:`~koopman_graph.operators.kronecker_spectrum.spectrum_l_eff_kronecker_sum`
-           when the helper succeeds.
-        3. Else — dense
-           :func:`~koopman_graph.spectrum_types.compute_generator_spectrum`
-           on :meth:`effective_generator` (``dual_random_walk`` or
-           Kronecker helper fall-back).
-
-        ``transition_matrix`` /
-        :math:`\\exp(\\Delta t\\, L_{\\mathrm{eff}})` caching remains
-        separate. Distributed inverse is uncontrolled implicit Euler on
-        :math:`I - \\Delta t L_{\\mathrm{eff}}`.
+        With ``sparsity="distributed"`` only a few eigenvalues of largest magnitude are
+        computed. For decaying dynamics these are usually the fastest modes; use
+        ``"dense"`` to see the slow ones.
 
         Parameters
         ----------
         edge_index : Tensor
-            Pairwise edge index with shape ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
-            Node count ``N``.
+            Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional scalar edge weights with shape ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         KoopmanSpectrum
-            Magnitude-sorted spectrum of ``L_eff``.
+            Eigenvalues and modes, slowest decay first. With
+            ``sparsity="block_diagonal"`` they belong to ``I ⊗ L_self``, the generator
+            that the forward step uses.
         """
+        if self.sparsity == "block_diagonal":
+            # The forward step of this mode uses ``L_self`` only.
+            identity = torch.eye(
+                num_nodes, dtype=self.L_self.dtype, device=self.L_self.device
+            )
+            return compute_generator_spectrum(
+                torch.kron(identity, self.L_self.contiguous())
+            )
         if self.sparsity == "distributed":
             ambient = int(num_nodes) * int(self.latent_dim)
             n_modes = min(DEFAULT_DISTRIBUTED_SPECTRUM_NUM_MODES, ambient)
@@ -813,22 +822,7 @@ class ContinuousGraphKoopmanOperator(nn.Module):
                 edge_weight=edge_weight,
                 k_bwd=None if self._bwd is None else self.L_bwd,
             )
-            eigenvalues = result.eigenvalues
-            magnitudes = eigenvalues.abs()
-            num_modes = int(eigenvalues.numel())
-            return KoopmanSpectrum(
-                eigenvalues=eigenvalues,
-                eigenvectors=torch.eye(
-                    num_modes,
-                    dtype=eigenvalues.dtype,
-                    device=eigenvalues.device,
-                ),
-                magnitudes=magnitudes,
-                growth_rates=eigenvalues.real,
-                frequencies=eigenvalues.imag / (2.0 * torch.pi),
-                time_step=1.0,
-                residuals=result.residual_norms,
-            )
+            return leading_spectrum(result, None)
 
         if kronecker_sum_spectrum_eligible(
             adjacency=self.adjacency,
@@ -857,27 +851,25 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         num_nodes: int,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Return ``exp(L_eff Δt)`` for the dense networked generator.
+        """Return ``expm(L_eff Δt)``, the matrix of one step of the network.
 
-        Within an evaluation, repeated calls with the same topology and
-        scalar ``Δt`` reuse a cached ``Φ``; distinct ``Δt`` values reuse
-        cached ``L_eff`` (see :meth:`clear_transition_cache`).
+        The result is reused for the same graph, ``Δt``, and parameters.
 
         Parameters
         ----------
         delta_t : float or Tensor
-            Integration interval.
+            Length of the interval.
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         num_nodes : int
             Number of nodes ``N``.
         edge_weight : Tensor or None, optional
-            Optional edge weights ``(E,)``.
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
         Tensor
-            Dense transition matrix with shape ``(N·d, N·d)``.
+            Matrix with shape ``(N·d, N·d)``.
         """
         dtype = self.L_self.dtype
         device = self.L_self.device
@@ -895,11 +887,11 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         generator = self.effective_generator(
             edge_index, num_nodes, edge_weight=edge_weight
         )
-        phi = torch.linalg.matrix_exp(generator * delta)
+        phi = _linalg.matrix_exp(generator * delta)
         self._phi_cache.append(
             (
-                edge_index,
-                edge_weight,
+                edge_index.clone(),
+                None if edge_weight is None else edge_weight.detach().clone(),
                 delta_value,
                 generator.dtype,
                 generator.device,
@@ -907,32 +899,6 @@ class ContinuousGraphKoopmanOperator(nn.Module):
             )
         )
         return phi
-
-    def _networked_control_matrix(self, num_nodes: int) -> Tensor:
-        """Build ``B_eff`` with shape ``(C, N·d)`` for global additive control.
-
-        Parameters
-        ----------
-
-        num_nodes : int
-            See the function signature / summary for ``num_nodes``.
-
-        Returns
-        -------
-
-        Tensor
-            See summary line.
-
-        Raises
-        ------
-
-        ValueError
-            Raised when inputs are invalid."""
-        if self.control_dim <= 0 or self.B is None:
-            msg = "control matrix requested for an uncontrolled operator"
-            raise ValueError(msg)
-        # Stack the same B across nodes: B_eff = [B, B, ..., B].
-        return self.B.repeat(1, num_nodes)
 
     def _advance_dense(
         self,
@@ -943,43 +909,48 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         edge_index: Tensor,
         edge_weight: Tensor | None,
     ) -> Tensor:
-        """Dense ``N·d`` matrix-exponential advance (with optional Van Loan).
+        """Advance with the matrix exponential of the whole network.
 
         Parameters
         ----------
-
         z : Tensor
-            See the function signature / summary for ``z``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         delta_t : Tensor
-            See the function signature / summary for ``delta_t``.
-        control : Tensor | None
-            See the function signature / summary for ``control``.
+            Length of the interval.
+        control : Tensor or None
+            Control, constant over the interval.
         edge_index : Tensor
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
+            Edge index with shape ``(2, num_edges)``.
+        edge_weight : Tensor or None
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
-
         Tensor
-            See summary line.
+            Latent states after ``delta_t``, with the shape of ``z``.
 
         Raises
         ------
-
         ValueError
-            Raised when inputs are invalid."""
+            If ``control`` is missing, not applicable, or has the wrong shape.
+        """
         num_nodes = z.shape[0]
-        flat = z.reshape(1, -1)
+        if self.control_dim == 0:
+            if control is not None:
+                msg = "control input provided to an uncontrolled operator"
+                raise ValueError(msg)
+            # Without control the exponential can be reused.
+            transition = self.transition_matrix(
+                delta_t, edge_index, num_nodes, edge_weight=edge_weight
+            )
+            return (z.reshape(1, -1) @ transition.T).view_as(z)
+        if control is None:
+            msg = "control input is required when control_dim > 0"
+            raise ValueError(msg)
 
         l_self_override: Tensor | None = None
         l_self_blocks: Tensor | None = None
-        if (
-            self.control_dim > 0
-            and self.control_mode == "bilinear"
-            and control is not None
-        ):
+        if self.control_mode == "bilinear":
             coupling = self._self.bilinear_matrices()
             if control.ndim == 1:
                 l_self_override = effective_bilinear_matrix(
@@ -990,17 +961,6 @@ class ContinuousGraphKoopmanOperator(nn.Module):
                     self.L_self, control, coupling
                 )
 
-        # Uncontrolled dense path: reuse evaluation-scoped Φ when the generator
-        # is the default (no bilinear self overrides).
-        if self.control_dim == 0 and l_self_override is None and l_self_blocks is None:
-            if control is not None:
-                msg = "control input provided to an uncontrolled operator"
-                raise ValueError(msg)
-            transition = self.transition_matrix(
-                delta_t, edge_index, num_nodes, edge_weight=edge_weight
-            )
-            return (flat @ transition.T).view_as(z)
-
         generator = self.effective_generator(
             edge_index,
             num_nodes,
@@ -1009,62 +969,10 @@ class ContinuousGraphKoopmanOperator(nn.Module):
             l_self_blocks=l_self_blocks,
         )
 
-        if self.control_dim == 0:
-            if control is not None:
-                msg = "control input provided to an uncontrolled operator"
-                raise ValueError(msg)
-            advanced = advance_uncontrolled_fixed(flat, generator, delta_t)
-            return advanced.view_as(z)
-
-        if control is None:
-            msg = "control input is required when control_dim > 0"
-            raise ValueError(msg)
-
-        b_eff = self._networked_control_matrix(num_nodes)
-        if control.ndim == 1:
-            advanced = advance_van_loan(
-                flat,
-                delta_t,
-                control,
-                generator=generator,
-                control_matrix=b_eff,
-                latent_dim=num_nodes * self.latent_dim,
-            )
-            return advanced.view_as(z)
-        if control.ndim == 2:
-            # Per-node controls: integrate each node against a shared Phi11 from
-            # L_eff and a node-local Van Loan control block built from B.
-            phi11, _ = van_loan_factors(generator, b_eff, delta_t)
-            free = (flat @ phi11.T).view_as(z)
-            # Rebuild per-node offsets via the self-term Van Loan factors.
-            node_advanced = torch.empty_like(z)
-            for node_idx in range(num_nodes):
-                node_u = control[node_idx]
-                node_gen = self.L_self
-                if self.control_mode == "bilinear":
-                    node_gen = effective_bilinear_matrix(
-                        self.L_self,
-                        node_u,
-                        self._self.bilinear_matrices(),
-                    )
-                node_advanced[node_idx : node_idx + 1] = advance_van_loan(
-                    z[node_idx : node_idx + 1],
-                    delta_t,
-                    node_u,
-                    generator=node_gen,
-                    control_matrix=self.B,
-                    latent_dim=self.latent_dim,
-                )
-            # Topology-coupled free motion + per-node control offsets relative
-            # to the uncontrolled self advance.
-            self_free = advance_uncontrolled_fixed(z, self.L_self, delta_t)
-            return free + (node_advanced - self_free)
-
-        msg = (
-            "control input must have shape (control_dim,) or "
-            f"(num_nodes, control_dim), got {tuple(control.shape)}"
+        assert self.B is not None
+        return advance_controlled_network(
+            z, delta_t, control, generator=generator, control_matrix=self.B
         )
-        raise ValueError(msg)
 
     def _advance_block_diagonal(
         self,
@@ -1073,24 +981,21 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         *,
         control: Tensor | None,
     ) -> Tensor:
-        """Self-dominated approximate advance via per-node ``exp(L_self Δt)``.
-
-        Ignores neighbor factors and ``adjacency`` (documented self-only
-        shortcut; exact when neighbor generators are zero).
+        """Advance each node by ``L_self`` only.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         delta_t : float or Tensor
-            Integration interval.
+            Length of the interval.
         control : Tensor or None
-            Optional control input.
+            Control, constant over the interval.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Latent states after ``delta_t``, with the shape of ``z``.
         """
         return self._self.advance(z, delta_t, control=control)
 
@@ -1102,25 +1007,34 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         edge_weight: Tensor | None = None,
         control: Tensor | None = None,
     ) -> Tensor:
-        """Advance latents over ``Δt`` with topology-coupled continuous dynamics.
+        """Advance node states over an interval.
+
+        The step is exact for a control that is constant over the interval, whether all
+        nodes share it or each has its own.
 
         Parameters
         ----------
         z : Tensor
-            Latent node states ``(num_nodes, latent_dim)``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
         delta_t : float or Tensor
-            Integration interval (required; ``0`` returns ``z``).
+            Length of the interval. ``0`` returns ``z``.
         edge_index : Tensor
-            Edge index ``(2, E)``.
+            Edge index with shape ``(2, num_edges)``.
         edge_weight : Tensor or None, optional
-            Optional edge weights.
+            Edge weights with shape ``(num_edges,)``.
         control : Tensor or None, optional
-            Piecewise-constant control over ``[0, Δt]``.
+            Control, constant over the interval, with shape ``(control_dim,)`` or
+            ``(num_nodes, control_dim)``. Required when ``control_dim > 0``.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Latent states after ``delta_t``, with the shape of ``z``.
+
+        Raises
+        ------
+        ValueError
+            If ``z`` does not have shape ``(num_nodes, latent_dim)``.
         """
         if z.ndim != 2 or z.shape[-1] != self.latent_dim:
             msg = (
@@ -1151,33 +1065,33 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Contract advance; requires ``delta_t`` and ``edge_index``.
+        """Advance node states over an interval, the same as calling the operator.
 
         Parameters
         ----------
-
         z : Tensor
-            See the function signature / summary for ``z``.
-        delta_t : float | Tensor | None
-            See the function signature / summary for ``delta_t``.
-        control : Tensor | None
-            See the function signature / summary for ``control``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
+            Latent states with shape ``(num_nodes, latent_dim)``.
+        delta_t : float, Tensor, or None, optional
+            Length of the interval, required. ``0`` returns ``z``.
+        control : Tensor or None, optional
+            Control, constant over the interval, with shape ``(control_dim,)`` or
+            ``(num_nodes, control_dim)``.
+        edge_index : Tensor or None, optional
+            Edge index with shape ``(2, num_edges)``, required.
+        edge_weight : Tensor or None, optional
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
-
         Tensor
-            See summary line.
+            Latent states after ``delta_t``, with the shape of ``z``.
 
         Raises
         ------
-
         ValueError
-            Raised when inputs are invalid."""
+            If ``delta_t`` or ``edge_index`` is missing, or ``z`` or ``control`` has the
+            wrong shape.
+        """
         if delta_t is None:
             msg = "delta_t is required for ContinuousGraphKoopmanOperator.advance"
             raise ValueError(msg)
@@ -1198,42 +1112,41 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Approximate inverse over ``-Δt`` (dense uses ``exp(-L_eff Δt)``).
+        """Recover the node states at the start of an interval.
 
         Parameters
         ----------
-
         z : Tensor
-            See the function signature / summary for ``z``.
-        delta_t : float | Tensor | None
-            See the function signature / summary for ``delta_t``.
-        control : Tensor | None
-            See the function signature / summary for ``control``.
-        inverse_matrix : Tensor | None
-            See the function signature / summary for ``inverse_matrix``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
+            Latent states at the end of the interval, with shape
+            ``(num_nodes, latent_dim)``.
+        delta_t : float, Tensor, or None, optional
+            Length of the interval, required.
+        control : Tensor or None, optional
+            Control applied during the interval. Required when ``control_dim > 0``.
+        inverse_matrix : Tensor or None, optional
+            Precomputed inverse step with shape ``(N·d, N·d)``. Only without control and
+            not with ``sparsity="block_diagonal"``.
+        edge_index : Tensor or None, optional
+            Edge index with shape ``(2, num_edges)``, required.
+        edge_weight : Tensor or None, optional
+            Edge weights with shape ``(num_edges,)``.
 
         Returns
         -------
-
         Tensor
-            See summary line.
+            Latent states at the start of the interval.
 
         Raises
         ------
-
         ValueError
-            Raised when inputs are invalid.
+            If a required argument is missing, or ``inverse_matrix`` or ``control`` does
+            not apply.
 
         Notes
         -----
-
-        ``sparsity="block_diagonal"`` inverts the self-term only. Controlled
-        dense inverse uses Van Loan factors of ``L_eff``; ``inverse_matrix``
-        is supported only for uncontrolled dense steps."""
+        With ``sparsity="block_diagonal"`` only ``L_self`` is inverted, which matches
+        the forward step.
+        """
         if delta_t is None:
             msg = (
                 "delta_t is required for ContinuousGraphKoopmanOperator.inverse_advance"
@@ -1261,84 +1174,33 @@ class ContinuousGraphKoopmanOperator(nn.Module):
                 raise ValueError(msg)
             return self._self.inverse_advance(z, delta_t, control=control)
 
-        num_nodes = z.shape[0]
         delta = torch.as_tensor(delta_t, dtype=z.dtype, device=z.device)
-
-        if self.sparsity == "distributed":
+        if self.control_dim > 0:
             if inverse_matrix is not None:
                 msg = (
-                    "inverse_matrix is only supported for "
-                    "ContinuousGraphKoopmanOperator sparsity='dense'"
+                    "inverse_matrix is not supported for controlled "
+                    "ContinuousGraphKoopmanOperator.inverse_advance"
                 )
                 raise ValueError(msg)
-            if self.control_dim != 0:
-                msg = (
-                    "distributed continuous-graph inverse is uncontrolled "
-                    "only (implicit Euler on I - Δt L_eff)"
-                )
-                raise ValueError(msg)
-            eye = torch.eye(self.latent_dim, dtype=z.dtype, device=z.device)
-            result = invert_k_eff_graph(
-                flatten_node_latents(z),
-                k_self=eye - delta * self.L_self,
-                k_nbr=(-delta) * self.L_nbr,
+            # The control is constant over the interval, so a step of length -delta_t
+            # undoes the forward step.
+            return self._advance_dense(
+                z,
+                -delta,
+                control=control,
                 edge_index=edge_index,
-                num_nodes=num_nodes,
-                adjacency=self.adjacency,
                 edge_weight=edge_weight,
-                k_bwd=None if self._bwd is None else ((-delta) * self.L_bwd),
-            )
-            return unflatten_node_latents(
-                result.solution,
-                num_nodes=num_nodes,
-                latent_dim=self.latent_dim,
             )
 
-        generator = self.effective_generator(
-            edge_index, num_nodes, edge_weight=edge_weight
-        )
-        flat = z.reshape(1, -1)
-
-        if self.control_dim == 0:
-            if control is not None:
-                msg = "control input provided to an uncontrolled operator"
-                raise ValueError(msg)
-            if inverse_matrix is None:
-                inverse_matrix = torch.linalg.matrix_exp(generator * (-delta))
-            recovered = flat @ inverse_matrix.T
-            return recovered.view_as(z)
-
-        if control is None:
-            msg = "control input is required when control_dim > 0"
+        if control is not None:
+            msg = "control input provided to an uncontrolled operator"
             raise ValueError(msg)
-        if inverse_matrix is not None:
-            msg = (
-                "inverse_matrix is not supported for controlled "
-                "ContinuousGraphKoopmanOperator.inverse_advance"
+        # "distributed" steps with expm(L_eff dt), so the inverse is the same as for
+        # "dense".
+        if inverse_matrix is None:
+            generator = self.effective_generator(
+                edge_index, z.shape[0], edge_weight=edge_weight
             )
-            raise ValueError(msg)
-
-        # Uncontrolled backward free step, then remove the forward Van Loan
-        # control offset evaluated at +Δt (same pattern as continuous peers).
-        b_eff = self._networked_control_matrix(num_nodes)
-        phi11, phi12 = van_loan_factors(generator, b_eff, delta)
-        if control.ndim == 1:
-            offset = control @ phi12.T
-            adjusted = flat - offset
-        elif control.ndim == 2:
-            # Approximate: subtract per-node self-term control offsets.
-            adjusted = flat.clone()
-            node_view = adjusted.view_as(z)
-            for node_idx in range(num_nodes):
-                _, node_phi12 = van_loan_factors(self.L_self, self.B, delta)
-                offset = control[node_idx] @ node_phi12.T
-                node_view[node_idx] = node_view[node_idx] - offset
-            adjusted = node_view.reshape(1, -1)
-        else:
-            msg = (
-                "control input must have shape (control_dim,) or "
-                f"(num_nodes, control_dim), got {tuple(control.shape)}"
-            )
-            raise ValueError(msg)
-        recovered = adjusted @ torch.linalg.inv(phi11).T
+            inverse_matrix = _linalg.matrix_exp(generator * (-delta))
+        recovered = z.reshape(1, -1) @ inverse_matrix.T
         return recovered.view_as(z)

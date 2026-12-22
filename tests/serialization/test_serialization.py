@@ -631,12 +631,13 @@ def test_fit_restore_best_weights_reloads_lowest_loss_epoch(
         nonlocal best_state
         loss = float(len(losses) + 1)
         losses.append(loss)
-        for param in model.parameters():
-            param.data.add_(0.01)
         if loss == 1.0:
+            # The loss of a full-batch epoch is measured before its update.
             best_state = {
                 key: value.detach().clone() for key, value in model.state_dict().items()
             }
+        for param in model.parameters():
+            param.data.add_(0.01)
         scalar = torch.tensor(loss)
         return TrainingLossBreakdown(
             reconstruction=scalar,

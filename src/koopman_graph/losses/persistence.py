@@ -1,8 +1,4 @@
-"""Optional persistence regularizer on 0-dimensional diagrams.
-
-Uses the core union-find diagram in :mod:`koopman_graph.analysis.tda`.
-This is not a persistent-homology library replacement.
-"""
+"""Mean merging distance of a point cloud."""
 
 from __future__ import annotations
 
@@ -12,21 +8,31 @@ from koopman_graph.analysis.tda import persistence_diagram_0d
 
 
 class PersistenceRegularizer(nn.Module):
-    """Penalize total 0-dimensional persistence of decoded coordinates.
+    """Weighted mean distance at which the points of a cloud join.
+
+    When balls around the points grow, separate clusters merge one after another. The
+    distances at which this happens are the death times of the 0-dimensional persistence
+    diagram. A small mean indicates a compact cloud. As a loss term it pulls together
+    the pairs of points at which clusters merge.
 
     Parameters
     ----------
     weight : float, optional
-        Scale of the mean death time. Default is ``1.0``.
+        Factor for the mean. Default is ``1.0``.
     """
 
     def __init__(self, weight: float = 1.0) -> None:
-        """Initialize the regularizer weight.
+        """Store the weight.
 
         Parameters
         ----------
         weight : float, optional
-            Scale of the mean death time.
+            Factor for the mean, not negative. Default is ``1.0``.
+
+        Raises
+        ------
+        ValueError
+            If ``weight`` is negative.
         """
         super().__init__()
         if weight < 0:
@@ -34,7 +40,7 @@ class PersistenceRegularizer(nn.Module):
         self.weight = float(weight)
 
     def forward(self, points: Tensor) -> Tensor:
-        """Return ``weight * mean(death)`` for a point cloud.
+        """Return the weighted mean merging distance.
 
         Parameters
         ----------
@@ -44,7 +50,7 @@ class PersistenceRegularizer(nn.Module):
         Returns
         -------
         Tensor
-            Scalar regularizer value.
+            ``weight`` times the mean death time, or zero without any merger.
         """
         diagram = persistence_diagram_0d(points)
         if diagram.pairs.numel() == 0:

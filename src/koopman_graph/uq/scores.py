@@ -1,11 +1,8 @@
-"""Proper scoring rules for Gaussian and ensemble forecasts.
+"""Proper scoring rules for probabilistic forecasts.
 
-Closed-form univariate Gaussian CRPS / NLL and the energy score on
-iid samples. Scores are not coverage certificates and do not change
-``dynamics_mode="stochastic"``.
-
-This module must not import :mod:`koopman_graph.model` or
-:mod:`koopman_graph.operators`.
+A proper score is best, on average, when the forecast distribution is the true one, so
+it rewards calibration and sharpness together. Coverage alone can be met by wide
+intervals. Lower is better for every score here.
 """
 
 from __future__ import annotations
@@ -27,19 +24,24 @@ __all__ = [
 
 
 def _reduce(values: Tensor, reduction: ScoreReduction) -> Tensor:
-    """Reduce a score tensor.
+    """Average or sum a tensor of scores.
 
     Parameters
     ----------
     values : Tensor
-        Per-event scores.
+        One score per value.
     reduction : {"mean", "sum", "none"}
-        Reduction over all elements.
+        How to combine the scores.
 
     Returns
     -------
     Tensor
-        Reduced scalar, or ``values`` when ``reduction="none"``.
+        Scalar, or ``values`` for ``"none"``.
+
+    Raises
+    ------
+    ValueError
+        If ``reduction`` is unknown.
     """
     if reduction == "none":
         return values
@@ -52,22 +54,22 @@ def _reduce(values: Tensor, reduction: ScoreReduction) -> Tensor:
 
 
 def _positive_variance(variance: Tensor) -> Tensor:
-    """Refuse non-finite or non-positive variances.
+    """Check that variances are positive and keep them away from zero.
 
     Parameters
     ----------
     variance : Tensor
-        Predictive variances (same unit squared as the observation).
+        Predictive variances.
 
     Returns
     -------
     Tensor
-        Clamped positive variance.
+        Variances with a small lower limit.
 
     Raises
     ------
     ValueError
-        If any variance is non-finite or non-positive before the floor.
+        If any variance is not finite or not positive.
     """
     if not bool(torch.all(torch.isfinite(variance))):
         msg = "variance must be finite"
@@ -85,24 +87,26 @@ def gaussian_nll(
     *,
     reduction: ScoreReduction = "mean",
 ) -> Tensor:
-    """Univariate Gaussian negative log-likelihood.
+    """Compute the negative log-likelihood of a Gaussian forecast.
 
-    :math:`\\frac{1}{2}\\bigl(\\log(2\\pi\\sigma^2) + (y-\\mu)^2/\\sigma^2\\bigr)`
-    per entry. Proper for a Gaussian predictive density.
+    The value for each entry is :math:`\\frac{1}{2}\\bigl(\\log(2\\pi\\sigma^2) +
+    (y-\\mu)^2/\\sigma^2\\bigr)`. A few large errors with small predicted variance
+    dominate this score. :func:`gaussian_crps` is less sensitive to them.
 
     Parameters
     ----------
     observation, mean : Tensor
-        Observation and predictive mean (same unit; broadcastable).
+        Observed values and predicted means, in the same unit and of broadcastable
+        shape.
     variance : Tensor
-        Predictive variance (unit squared). Must be positive and finite.
+        Predicted variances, in the squared unit. Must be positive and finite.
     reduction : {"mean", "sum", "none"}, optional
-        Reduction over broadcast elements. Default ``mean``.
+        How to combine the scores of all entries. Default is ``"mean"``.
 
     Returns
     -------
     Tensor
-        NLL in nats.
+        Negative log-likelihood in nats, scalar unless ``reduction="none"``.
     """
     sigma2 = _positive_variance(variance)
     residual = observation - mean
@@ -117,26 +121,27 @@ def gaussian_crps(
     *,
     reduction: ScoreReduction = "mean",
 ) -> Tensor:
-    """Closed-form univariate Gaussian CRPS.
+    """Compute the continuous ranked probability score of a Gaussian forecast.
 
-    For :math:`Z\\sim\\mathcal{N}(\\mu,\\sigma^2)` and residual
-    :math:`z=(y-\\mu)/\\sigma`,
+    For :math:`Z\\sim\\mathcal{N}(\\mu,\\sigma^2)` and :math:`z=(y-\\mu)/\\sigma`,
     :math:`\\mathrm{CRPS}=\\sigma\\bigl(z(2\\Phi(z)-1)+2\\varphi(z)-1/\\sqrt{\\pi}\\bigr)`.
-    Proper for a Gaussian predictive distribution.
+    The score has the unit of the data and becomes the absolute error as :math:`\\sigma`
+    goes to zero, so it can be compared with the error of a point forecast.
 
     Parameters
     ----------
     observation, mean : Tensor
-        Observation and predictive mean (same unit; broadcastable).
+        Observed values and predicted means, in the same unit and of broadcastable
+        shape.
     variance : Tensor
-        Predictive variance (unit squared). Must be positive and finite.
+        Predicted variances, in the squared unit. Must be positive and finite.
     reduction : {"mean", "sum", "none"}, optional
-        Reduction over broadcast elements. Default ``mean``.
+        How to combine the scores of all entries. Default is ``"mean"``.
 
     Returns
     -------
     Tensor
-        CRPS in the observation unit.
+        Score in the unit of the observations, scalar unless ``reduction="none"``.
     """
     sigma2 = _positive_variance(variance)
     sigma = torch.sqrt(sigma2)
@@ -153,30 +158,32 @@ def energy_score(
     *,
     reduction: ScoreReduction = "mean",
 ) -> Tensor:
-    """Energy score of an iid ensemble against an observation.
+    """Compute the energy score of a set of forecast samples.
 
-    :math:`\\mathbb{E}\\|y-x\\| - \\tfrac{1}{2}\\mathbb{E}\\|x-x'\\|` with
-    an unbiased pairwise term. Proper for a multivariate forecast.
-    ``samples`` lead with the ensemble axis.
+    The score is :math:`\\mathbb{E}\\|y-x\\| - \\tfrac{1}{2}\\mathbb{E}\\|x-x'\\|`,
+    where :math:`x` and :math:`x'` are independent samples of the forecast. It extends
+    the CRPS to vectors, so it also rewards correct correlation between the ``d``
+    components. Distinct pairs of samples are used for the second term, which makes the
+    estimate unbiased.
 
     Parameters
     ----------
     observation : Tensor
-        Observation with shape ``(..., d)``.
+        Observed vectors with shape ``(..., d)``.
     samples : Tensor
-        Ensemble with shape ``(S, ..., d)`` and ``S >= 2``.
+        Forecast samples with shape ``(S, ..., d)`` and ``S >= 2``.
     reduction : {"mean", "sum", "none"}, optional
-        Reduction over event axes (not the ensemble). Default ``mean``.
+        How to combine the scores of all vectors. Default is ``"mean"``.
 
     Returns
     -------
     Tensor
-        Energy score in the observation unit.
+        Score in the unit of the observations, scalar unless ``reduction="none"``.
 
     Raises
     ------
     ValueError
-        If the ensemble axis has fewer than two draws or shapes disagree.
+        If there are fewer than two samples or the shapes do not match.
     """
     if samples.ndim < 2:
         msg = "samples must have shape (S, ..., d) with S >= 2"

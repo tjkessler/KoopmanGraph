@@ -143,7 +143,9 @@ def test_multiplex_fit_smoke() -> None:
 def test_multiplex_per_snapshot_fit_requires_hold_perm() -> None:
     """``per_snapshot`` multiplex fit raises toward ``hold_perm``."""
     model = _multiplex_model()
-    hier = HierarchicalGraphKoopmanModel(model, pool_ratios=(0.5,))
+    hier = HierarchicalGraphKoopmanModel(
+        model, pool_ratios=(0.5,), pool_schedule="per_snapshot"
+    )
     sequence = _multiplex_sequence(timesteps=4, num_nodes=8)
     with pytest.raises(ValueError, match="hold_perm"):
         hier.fit(sequence, epochs=1, lr=1e-2, unpool_epochs=0)
@@ -172,8 +174,8 @@ def test_checkpoint_preserves_coarse_relation_schema(tmp_path: Path) -> None:
     assert isinstance(coarse, HeteroData)
 
 
-def test_homo_default_pool_schedule_unchanged() -> None:
-    """Homogeneous hierarchical default pool_schedule remains per_snapshot."""
+def test_homo_default_pool_schedule_holds_nodes() -> None:
+    """The default schedule keeps one node selection, so coarse rows are nodes."""
     from koopman_graph.nn import GNNDecoder, GNNEncoder
 
     model = GraphKoopmanModel(
@@ -183,7 +185,7 @@ def test_homo_default_pool_schedule_unchanged() -> None:
         time_step=0.1,
     )
     hier = HierarchicalGraphKoopmanModel(model, pool_ratios=(0.5,))
-    assert hier.pool_schedule == "per_snapshot"
+    assert hier.pool_schedule == "hold_perm"
     assert hier._uses_hetero is False
 
 
@@ -310,7 +312,9 @@ def test_typed_fit_smoke() -> None:
 def test_typed_per_snapshot_fit_requires_hold_perm() -> None:
     """``per_snapshot`` typed fit raises toward ``hold_perm``."""
     model = _typed_model()
-    hier = HierarchicalGraphKoopmanModel(model, pool_ratios=(0.5,))
+    hier = HierarchicalGraphKoopmanModel(
+        model, pool_ratios=(0.5,), pool_schedule="per_snapshot"
+    )
     sequence = _typed_sequence(timesteps=4, n_a=8, n_b=6)
     with pytest.raises(ValueError, match="hold_perm"):
         hier.fit(sequence, epochs=1, lr=1e-2, unpool_epochs=0)
@@ -530,25 +534,21 @@ def test_pooling_helper_validation_and_weight_paths() -> None:
     edge_weight = torch.tensor([0.25, 0.75])
     features = torch.randn(2, 2)
 
-    class MultiEdgePool(nn.Module):
+    class GatingPool(nn.Module):
         ratio = 0.5
 
-        def forward(
-            self,
-            x: torch.Tensor,
-            edges: torch.Tensor,
-            edge_attr: torch.Tensor | None = None,
-        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None, torch.Tensor, None]:
-            del edge_attr
-            attrs = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
-            return x, edges, attrs, None, torch.arange(x.size(0)), None
+        def forward(self, x: torch.Tensor, edges: torch.Tensor) -> tuple[object, ...]:
+            return 0.1 * x, edges, None, None, torch.tensor([1, 0]), None
 
-    _, _, trimmed, _ = apply_pool_layer(
-        MultiEdgePool(),  # type: ignore[arg-type]
+    kept, _, weights, perm = apply_pool_layer(
+        GatingPool(),  # type: ignore[arg-type]
         features,
         edge_index,
+        edge_weight,
     )
-    assert trimmed is not None and trimmed.shape == (2,)
+    assert torch.equal(kept, features)
+    assert torch.equal(perm, torch.tensor([0, 1]))
+    assert weights is not None and torch.equal(weights, edge_weight)
 
     with pytest.raises(ValueError, match="expected 1 relation banks"):
         multiplex_snapshot_from_features(
@@ -722,6 +722,7 @@ def test_homogeneous_pool_predict_and_sequence_paths(
             time_step=0.1,
         ),
         pool_ratios=(0.5,),
+        pool_schedule="per_snapshot",
     )
     dynamic, dynamic_steps = per_snapshot._pool_sequence(
         GraphSnapshotSequence(snapshots)
@@ -740,6 +741,7 @@ def test_model_validation_and_unpool_training_guards() -> None:
             time_step=0.1,
         ),
         pool_ratios=(0.5,),
+        refine_unpool=True,
     )
     edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
     fine = Data(x=torch.randn(2, 1), edge_index=edge_index)
@@ -759,7 +761,9 @@ def test_model_validation_and_unpool_training_guards() -> None:
         lr=1e-2,
     )
 
-    typed = HierarchicalGraphKoopmanModel(_typed_model(), pool_ratios=(0.5,))
+    typed = HierarchicalGraphKoopmanModel(
+        _typed_model(), pool_ratios=(0.5,), refine_unpool=True
+    )
     typed_sequence = _typed_sequence(timesteps=1)
     typed_coarse, typed_steps = typed.pool_down(typed_sequence[0])
     malformed = PoolStep(

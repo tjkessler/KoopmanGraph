@@ -1,4 +1,4 @@
-"""Finite-sample subspace invariance leakage :math:`\\eta`."""
+"""Empirical invariance proximity :math:`\\eta=\\sin\\theta_{\\max}`."""
 
 from __future__ import annotations
 
@@ -36,7 +36,10 @@ def _path_edges(num_nodes: int) -> torch.Tensor:
 
 
 def _line_encodings(*, n_times: int = 8, n_nodes: int = 4) -> torch.Tensor:
-    """Time-major encodings on :math:`\\mathrm{span}\\{e_1\\}\\subset\\mathbb{R}^{2}`.
+    """Decaying encodings on :math:`\\mathrm{span}\\{e_1\\}\\subset\\mathbb{R}^{2}`.
+
+    The first coordinate of node ``n`` is ``(n + 1) * 0.9**t``, so that
+    observable spans a Koopman-invariant subspace with eigenvalue 0.9.
 
     Parameters
     ----------
@@ -49,9 +52,9 @@ def _line_encodings(*, n_times: int = 8, n_nodes: int = 4) -> torch.Tensor:
         ``(T, N, 2)`` float64 encodings.
     """
     encodings = torch.zeros(n_times, n_nodes, 2, dtype=torch.float64)
-    encodings[:, :, 0] = torch.linspace(
-        0.2, 1.6, n_times, dtype=torch.float64
-    ).unsqueeze(1)
+    steps = torch.arange(n_times, dtype=torch.float64).unsqueeze(1)
+    amplitudes = torch.arange(1, n_nodes + 1, dtype=torch.float64)
+    encodings[:, :, 0] = 0.9**steps * amplitudes
     return encodings
 
 
@@ -78,43 +81,62 @@ def _line_sequence(*, n_times: int = 8, n_nodes: int = 4) -> GraphSnapshotSequen
 
 
 def test_leakage_vanishes_on_invariant_line() -> None:
-    """Diagonal ``K`` leaves :math:`\\mathrm{span}\\{e_1\\}` invariant, so ``η→0``.
+    """``x_{t+1} = 0.9 x_t`` keeps the observable span invariant, so ``η→0``.
 
-    Noiseless float64 construction; ``atol=1e-8``.
+    Noiseless float64 construction; ``atol=1e-8``. Four held-out snapshots
+    give three transitions for each of four nodes.
     """
-    encodings = _line_encodings()
     matrix = torch.diag(torch.tensor([0.9, 0.5], dtype=torch.float64))
-    report = subspace_invariance_report(encodings, matrix, held_out=True)
+    report = subspace_invariance_report(_line_encodings(), matrix, held_out=True)
     assert isinstance(report, SubspaceInvarianceReport)
     assert report.leakage == pytest.approx(0.0, abs=1e-8)
+    assert report.operator_error == pytest.approx(0.0, abs=1e-8)
     assert report.rank == 1
     assert report.held_out is True
-    assert report.n_samples == 4 * 4
+    assert report.n_samples == 3 * 4
 
 
-def test_leakage_positive_when_map_leaves_the_span() -> None:
-    """A 90° map sends :math:`e_1` to :math:`e_2`, so leakage is order-one."""
+@pytest.mark.parametrize("angle", [0.3, 1.0])
+def test_leakage_equals_sine_of_rotation_angle(angle: float) -> None:
+    """One coordinate of a rotation has ``η = sin(angle)``.
+
+    Nodes carry evenly spaced phases, so the sample inner products of
+    ``cos(φ)`` and ``cos(φ + angle)`` equal their orbit averages exactly.
+    """
+    n_nodes = 5
+    phases = 2.0 * torch.pi * torch.arange(n_nodes, dtype=torch.float64) / n_nodes
+    times = torch.arange(8, dtype=torch.float64).unsqueeze(1)
+    encodings = torch.cos(angle * times + phases).unsqueeze(-1)
+    best = torch.tensor([[torch.cos(torch.tensor(angle))]], dtype=torch.float64)
+    report = subspace_invariance_report(encodings, best)
+    expected = float(torch.sin(torch.tensor(angle, dtype=torch.float64)))
+    assert report.leakage == pytest.approx(expected, abs=1e-7)
+    # cos(angle) is the least-squares map, so it attains the bound.
+    assert report.operator_error == pytest.approx(expected, abs=1e-7)
+
+
+def test_operator_error_flags_a_wrong_map_on_an_invariant_span() -> None:
+    """Leakage is a property of the data; the supplied ``K`` is scored apart."""
     encodings = _line_encodings()
-    matrix = torch.tensor([[0.0, 1.0], [-1.0, 0.0]], dtype=torch.float64)
-    report = subspace_invariance_report(encodings, matrix, held_out=True)
-    assert report.leakage > 0.5
-    assert report.rank == 1
+    rotation = torch.tensor([[0.0, 1.0], [-1.0, 0.0]], dtype=torch.float64)
+    report = subspace_invariance_report(encodings, rotation, held_out=True)
+    assert report.leakage == pytest.approx(0.0, abs=1e-8)
+    assert report.operator_error == pytest.approx(1.0, abs=1e-8)
+    zero = subspace_invariance_report(encodings, torch.zeros(2, 2).double())
+    assert zero.operator_error == pytest.approx(1.0, abs=1e-8)
 
 
 def test_held_out_uses_last_half_only() -> None:
-    """Full-span early snapshots do not enlarge ``P`` when ``held_out=True``."""
-    n_times, n_nodes = 8, 4
-    encodings = torch.zeros(n_times, n_nodes, 2, dtype=torch.float64)
-    encodings[:4, 0, 0] = 1.0
-    encodings[:4, 1, 1] = 1.0
-    encodings[4:, :, 0] = torch.linspace(0.2, 0.8, 4, dtype=torch.float64).unsqueeze(1)
-    rotation = torch.tensor([[0.0, 1.0], [-1.0, 0.0]], dtype=torch.float64)
-    held = subspace_invariance_report(encodings, rotation, held_out=True)
-    full = subspace_invariance_report(encodings, rotation, held_out=False)
-    assert held.rank == 1
-    assert held.leakage > 0.5
-    assert full.rank == 2
-    assert full.leakage == pytest.approx(0.0, abs=1e-8)
+    """Irregular early snapshots do not affect the held-out proximity."""
+    encodings = _line_encodings()
+    torch.manual_seed(0)
+    encodings[:4, :, 0] = torch.randn(4, 4, dtype=torch.float64)
+    matrix = torch.diag(torch.tensor([0.9, 0.5], dtype=torch.float64))
+    held = subspace_invariance_report(encodings, matrix, held_out=True)
+    full = subspace_invariance_report(encodings, matrix, held_out=False)
+    assert held.leakage == pytest.approx(0.0, abs=1e-8)
+    assert full.leakage > 0.1
+    assert full.n_samples == 7 * 4
 
 
 def test_held_out_requires_four_snapshots() -> None:
@@ -126,12 +148,20 @@ def test_held_out_requires_four_snapshots() -> None:
         subspace_invariance_report(encodings, matrix, held_out=True)
 
 
-def test_zero_mapped_norm_raises() -> None:
-    """A zero map makes the leakage denominator undefined."""
-    encodings = _line_encodings()
-    matrix = torch.zeros(2, 2, dtype=torch.float64)
-    with pytest.raises(ValueError, match=r"E\|\|K"):
-        subspace_invariance_report(encodings, matrix, held_out=True)
+def test_vanishing_targets_raise() -> None:
+    """No direction of ``span(Psi_1)`` exists when every target is zero."""
+    encodings = _line_encodings(n_times=2)
+    encodings[1] = 0.0
+    with pytest.raises(ValueError, match="encoding basis is degenerate"):
+        subspace_invariance_report(encodings, torch.eye(2).double(), held_out=False)
+
+
+def test_too_few_transitions_raise() -> None:
+    """With as many rows as observables every target is fit exactly."""
+    torch.manual_seed(0)
+    encodings = torch.randn(4, 3, dtype=torch.float64)
+    with pytest.raises(ValueError, match="more node×transition rows"):
+        subspace_invariance_report(encodings, torch.eye(3).double(), held_out=False)
 
 
 def test_evaluate_default_leaves_invariance_unset() -> None:

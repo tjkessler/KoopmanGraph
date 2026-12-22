@@ -1,8 +1,7 @@
-"""Growable node-universe remapping (open-world MVP).
+"""Place recordings with different nodes into one common set of nodes.
 
-Callers supply the index map into a finite :math:`N_{\\max}`. Silent merge
-of unrelated universes is refused. This is **not** automatic entity
-resolution and does **not** allow unbounded node growth.
+You supply the mapping from each recording to the common set, whose size
+:math:`N_{\\max}` is fixed.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ def remap_node_features(
     old_index: Tensor,
     new_capacity: int,
 ) -> Tensor:
-    r"""Scatter node features into a larger union capacity.
+    r"""Copy node features into the rows of a larger node set.
 
     Parameters
     ----------
@@ -111,12 +110,10 @@ def _remap_edge_index(edge_index: Tensor, index: Tensor) -> Tensor:
 
 @dataclass(frozen=True, eq=False)
 class EntityRemap:
-    """Injective placement of source nodes into a fixed union.
+    """Mapping from the nodes of one recording to a fixed common set.
 
-    ``entity_ids`` names the **target** rows (length :math:`N_{\\max}`).
-    ``index`` places each source row into that union. Unused union rows
-    stay zero / absent. This is not entity resolution across unrelated
-    graphs.
+    ``entity_ids`` names the rows of the common set, and ``index`` gives the row of each
+    source node. Rows without a source node stay zero.
 
     Attributes
     ----------

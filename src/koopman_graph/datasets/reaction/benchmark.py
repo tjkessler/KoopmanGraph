@@ -1,8 +1,7 @@
-"""``ReactionNetworkBenchmark``: card-defined reaction-network datasets.
+"""Reaction-network datasets defined by JSON cards.
 
-Each frozen dataset is defined by a FAIR JSON card under
-``koopman_graph/datasets/reaction/data/`` (``<dataset_id>.json``), read with
-:mod:`importlib.resources`. The card is the source of truth. It records:
+Every dataset has a card in ``koopman_graph/datasets/reaction/data/``
+(``<dataset_id>.json``), which fully defines it. The card records:
 
 * the generator (catalog constructor, random-network sampler, Van de Vusse
   CSTR, or Cantera mechanism) and its parameters;
@@ -10,15 +9,12 @@ Each frozen dataset is defined by a FAIR JSON card under
 * per-species initial-concentration ranges (and control ranges for the
   CSTR);
 * the optional log-concentration floor and the graph encoding;
-* oracle references (equilibrium, dynamic Jacobian eigenvalues,
-  timescales, conservation laws) that a learned operator can be checked
-  against;
-* provenance, units, license, limitations, and Cantera provenance where
-  relevant.
+* exact references (equilibrium, Jacobian eigenvalues, timescales, and conservation
+  laws) that a learned operator can be checked against;
+* provenance, units, license, and limitations.
 
-Oracle sections are computed by :func:`compute_card_oracle`;
-``scripts/build_reaction_cards.py`` writes them, and the tests recompute
-them so cards and code cannot drift apart.
+:func:`compute_card_oracle` computes the references, ``scripts/build_reaction_cards.py``
+writes them, and the tests recompute them.
 
 :meth:`ReactionNetworkBenchmark.generate` draws seeded initial conditions
 (and control schedules), integrates every trajectory, and returns a
@@ -106,7 +102,7 @@ _CATALOG_FACTORIES = {
 
 @dataclass(frozen=True, eq=False)
 class ReactionDataset:
-    """Generated reaction-network trajectories plus the card that defines them.
+    """Simulated trajectories of a reaction network, with their description.
 
     Attributes
     ----------
@@ -266,8 +262,14 @@ class ReactionDataset:
 
         Parameters
         ----------
-        index
-            See signature."""
+        index : int
+            Trajectory index.
+
+        Raises
+        ------
+        IndexError
+            If ``index`` is negative or not below the number of trajectories.
+        """
         if not 0 <= index < self.num_trajectories:
             msg = f"index {index} out of range for {self.num_trajectories} trajectories"
             raise IndexError(msg)
@@ -278,14 +280,28 @@ class ReactionDataset:
         Parameters
         ----------
         indices : list of int or Tensor
-            Trajectory indices, in the order to keep.
+            Trajectory indices, in the order to keep, or a boolean mask.
 
         Returns
         -------
         ReactionDataset
             Same card, system, and times; selected trajectories only.
+
+        Raises
+        ------
+        IndexError
+            If an index is out of range or a mask has the wrong length.
         """
-        index = torch.as_tensor(indices, dtype=torch.long)
+        index = torch.as_tensor(indices)
+        if index.dtype == torch.bool:
+            if index.shape != (self.num_trajectories,):
+                msg = (
+                    f"a mask needs one entry for each of the {self.num_trajectories} "
+                    f"trajectories, got shape {tuple(index.shape)}"
+                )
+                raise IndexError(msg)
+            index = index.nonzero().flatten()
+        index = index.to(torch.long)
         return ReactionDataset(
             dataset_id=self.dataset_id,
             card=self.card,
@@ -378,7 +394,7 @@ class ReactionDataset:
 
 @dataclass(frozen=True, eq=False)
 class ReactionDatasetSplit:
-    """Trajectory-level train / validation / test split.
+    """Training, validation, and test trajectories.
 
     Attributes
     ----------
@@ -396,23 +412,20 @@ class ReactionDatasetSplit:
 
 
 class ReactionNetworkBenchmark:
-    """Card-defined, seeded mass-action reaction-network datasets.
+    """Simulated reaction networks with known equilibria and timescales.
+
+    List the datasets with :meth:`dataset_ids` and create one with :meth:`generate`. Use
+    them to check whether a learned operator recovers slow timescales and respects
+    conservation laws.
 
     Notes
     -----
-    Dataset card (per ``dataset_id``; see the JSON for exact values):
-
-    * **Scope:** diagnostic / teaching data for checking whether a learned
-      latent operator recovers slow kinetic timescales and respects
-      conservation; not a production kinetics benchmark
-    * **Format:** per-trajectory ``GraphSnapshotSequence`` (one node per
-      species, ``float32`` features), plus raw ``float64`` concentrations
-      and oracle references in the card
-    * **Source:** in-repo generators; the Cantera card reads ``h2o2.yaml``
-      from the installed Cantera package (illustration-only input)
-    * **License:** Apache-2.0 for generated data; Cantera is BSD-3-Clause
-    * **Version:** encoded in ``dataset_id`` (``*_v1``) and
-      :data:`PAYLOAD_FORMAT_VERSION`
+    * Format: one :class:`~koopman_graph.GraphSnapshotSequence` per trajectory, with one
+      node per species. Raw concentrations are kept in double precision.
+    * Source: simulated here. The Cantera dataset reads ``h2o2.yaml`` from the installed
+      Cantera package, a mechanism that Cantera provides for illustration only.
+    * License: Apache-2.0 for the generated data; Cantera is BSD-3-Clause.
+    * Version: part of the name (``*_v1``).
     """
 
     @staticmethod
@@ -542,9 +555,11 @@ class ReactionNetworkBenchmark:
             ``simulator``, ``time_step``, ``default_num_timesteps``,
             ``default_num_trajectories``, ``default_seed``, ``transform``;
             ``initial_ranges`` for non-Cantera cards, ``controls`` for CSTR
-            cards, ``cantera`` for Cantera cards). A CSTR card may hold one of the
-            two inputs constant with ``controls["fixed"]``, a mapping from
-            ``"temperature_k"`` or ``"dilution_rate"`` to its value.
+            cards, ``cantera`` for Cantera cards). ``graph_encoding`` is needed for
+            :meth:`ReactionDataset.sequence`, unless you name an encoding there. A
+            CSTR card may hold one of the two inputs constant with
+            ``controls["fixed"]``, a mapping from ``"temperature_k"`` or
+            ``"dilution_rate"`` to its value.
         num_trajectories, num_timesteps, seed, simulator, volume
             As in :meth:`generate`.
 
@@ -556,8 +571,11 @@ class ReactionNetworkBenchmark:
         Raises
         ------
         ValueError
-            If arguments are invalid, the card lacks a required key, or
+            If arguments are invalid, the card lacks a key that every card needs, or
             ``simulator="ssa"`` does not apply.
+        KeyError
+            If the card lacks a key that only its kind needs, such as
+            ``initial_ranges``.
         ImportError
             For a Cantera card when the ``[cantera]`` extra is missing.
         RuntimeError
@@ -587,6 +605,12 @@ class ReactionNetworkBenchmark:
         kind = card["simulator"]["kind"]
         if simulator not in ("card", "ssa"):
             msg = f"simulator must be 'card' or 'ssa', got {simulator!r}"
+            raise ValueError(msg)
+        if kind not in ("expm", "rk4", "cstr", "cantera"):
+            msg = (
+                "the simulator of a card must be 'expm', 'rk4', 'cstr', or 'cantera', "
+                f"got {kind!r}"
+            )
             raise ValueError(msg)
         if simulator == "ssa" and kind not in ("expm", "rk4"):
             msg = f"simulator='ssa' is not available for {kind!r} cards"
@@ -645,7 +669,7 @@ class ReactionNetworkBenchmark:
         val_ratio: float = 0.1,
         test_ratio: float = 0.2,
     ) -> ReactionDatasetSplit:
-        """Split trajectories deterministically by index.
+        """Split the trajectories into training, validation, and test sets by index.
 
         Trajectories are i.i.d. draws, so contiguous index blocks are an
         unbiased split; the same seed always yields the same split.
@@ -693,7 +717,7 @@ class ReactionNetworkBenchmark:
 
 
 def system_from_card(card: dict[str, Any]) -> ReactionSystem:
-    """Build the mass-action system a card's generator section describes.
+    """Build the reaction system that a dataset card describes.
 
     Parameters
     ----------
@@ -709,6 +733,8 @@ def system_from_card(card: dict[str, Any]) -> ReactionSystem:
     ------
     ValueError
         If the generator kind or catalog name is unknown.
+    ImportError
+        For a Cantera card when Cantera is not installed.
     RuntimeError
         For a Cantera card whose recorded mechanism SHA-256 differs from the
         installed mechanism file.
@@ -755,7 +781,7 @@ def system_from_card(card: dict[str, Any]) -> ReactionSystem:
 
 
 def compute_card_oracle(card: dict[str, Any]) -> dict[str, Any]:
-    """Compute the oracle section for a card from its generator spec.
+    """Compute the exact references of a dataset card.
 
     Parameters
     ----------
@@ -770,14 +796,25 @@ def compute_card_oracle(card: dict[str, Any]) -> dict[str, Any]:
         ``num_conservation_laws``, ``conservation_laws``,
         ``dynamic_eigenvalues_real`` / ``_imag`` (slowest first), and
         ``timescales`` (``None`` for infinite). For the CSTR the spectrum
-        is that of the controlled field ``J - D I`` at the nominal-input
-        steady state.
+        is that of the controlled field ``J - D I`` at the steady state for the
+        middle of both control ranges.
+
+    Raises
+    ------
+    ImportError
+        For a Cantera card when Cantera is not installed.
+    RuntimeError
+        If no steady state is found, or a Cantera mechanism differs from the one the
+        card records.
     """
     kind = card["generator"]["kind"]
     if kind == "cstr":
-        controls = card["controls"]["ranges"]
-        temperature = sum(controls["temperature_k"]) / 2.0
-        dilution = sum(controls["dilution_rate"]) / 2.0
+        spec = card["controls"]
+        fixed = spec.get("fixed") or {}
+        temperature, dilution = (
+            float(fixed[name]) if name in fixed else sum(spec["ranges"][name]) / 2.0
+            for name in ("temperature_k", "dilution_rate")
+        )
         reactor = van_de_vusse_cstr(**card["generator"].get("params", {}))
         num_species = reactor.system.num_species
         state = reactor.steady_state(temperature_k=temperature, dilution_rate=dilution)
@@ -836,22 +873,24 @@ def compute_card_oracle(card: dict[str, Any]) -> dict[str, Any]:
 def _oracle_dict(
     label: str, state: Tensor, eigenvalues: Tensor, laws: Tensor
 ) -> dict[str, Any]:
-    """Pack oracle quantities into JSON-compatible primitives.
+    """Collect the references as plain JSON values.
 
     Parameters
     ----------
-    label
-        See signature.
-    state
-        See signature.
-    eigenvalues
-        See signature.
-    laws
-        See signature.
+    label : str
+        How the reference state was obtained.
+    state : Tensor
+        Reference state.
+    eigenvalues : Tensor
+        Eigenvalues of the Jacobian without the zeros of conservation laws.
+    laws : Tensor
+        Conservation laws, one per row.
 
     Returns
     -------
-        See signature."""
+    dict
+        Entries of the ``oracle`` section of a card.
+    """
     real = eigenvalues.real
     timescales = [
         None if math.isinf(t) else t
@@ -875,14 +914,16 @@ def _range_midpoints(
 
     Parameters
     ----------
-    ranges
-        See signature.
-    species
-        See signature.
+    ranges : dict
+        ``[low, high]`` per species.
+    species : tuple of str
+        Species order.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Midpoints with shape ``(num_species,)``.
+    """
     _check_ranges(ranges, species)
     return torch.tensor(
         [(ranges[s][0] + ranges[s][1]) / 2.0 for s in species], dtype=torch.float64
@@ -899,18 +940,20 @@ def _sample_ranges(
 
     Parameters
     ----------
-    ranges
-        See signature.
-    species
-        See signature.
-    count
-        See signature.
-    generator
-        See signature.
+    ranges : dict
+        ``[low, high]`` per species.
+    species : tuple of str
+        Species order.
+    count : int
+        Number of samples.
+    generator : torch.Generator
+        Source of randomness.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Samples with shape ``(count, num_species)``.
+    """
     _check_ranges(ranges, species)
     low = torch.tensor([ranges[s][0] for s in species], dtype=torch.float64)
     high = torch.tensor([ranges[s][1] for s in species], dtype=torch.float64)
@@ -923,10 +966,17 @@ def _check_ranges(ranges: dict[str, list[float]], species: tuple[str, ...]) -> N
 
     Parameters
     ----------
-    ranges
-        See signature.
-    species
-        See signature."""
+    ranges : dict
+        ``[low, high]`` per species.
+    species : tuple of str
+        Species that must be covered.
+
+    Raises
+    ------
+    ValueError
+        If the keys of ``ranges`` differ from ``species``, or a range is negative,
+        reversed, or not finite.
+    """
     if set(ranges) != set(species):
         msg = (
             f"initial_ranges keys {sorted(ranges)} do not match species {list(species)}"
@@ -955,20 +1005,27 @@ def _simulate_ssa(
 
     Parameters
     ----------
-    system
-        See signature.
-    initial
-        See signature.
-    times
-        See signature.
-    volume
-        See signature.
-    generator
-        See signature.
+    system : ReactionSystem
+        Reaction system.
+    initial : Tensor
+        Initial states, one per row.
+    times : Tensor
+        Output times.
+    volume : float
+        Volume that converts concentrations to molecule counts.
+    generator : torch.Generator
+        Source of randomness.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Concentrations with shape ``(num_trajectories, num_times, num_species)``.
+
+    Raises
+    ------
+    ValueError
+        If ``volume`` is not finite and positive.
+    """
     if not math.isfinite(volume) or volume <= 0.0:
         msg = f"volume must be finite and > 0, got {volume!r}"
         raise ValueError(msg)
@@ -994,18 +1051,26 @@ def _simulate_cstr(
 
     Parameters
     ----------
-    card
-        See signature.
-    initial
-        See signature.
-    times
-        See signature.
-    generator
-        See signature.
+    card : dict
+        Dataset card.
+    initial : Tensor
+        Initial states, one per row.
+    times : Tensor
+        Output times.
+    generator : torch.Generator
+        Source of randomness.
 
     Returns
     -------
-        See signature."""
+    tuple of Tensor
+        Concentrations and the control schedule.
+
+    Raises
+    ------
+    ValueError
+        If the card does not list each reactor input exactly once, as a control or as a
+        fixed value, with at least one control.
+    """
     reactor = van_de_vusse_cstr(**card["generator"].get("params", {}))
     spec = card["controls"]
     names = list(spec["names"])
@@ -1052,18 +1117,20 @@ def _simulate_cantera(
 
     Parameters
     ----------
-    card
-        See signature.
-    times
-        See signature.
-    count
-        See signature.
-    generator
-        See signature.
+    card : dict
+        Dataset card.
+    times : Tensor
+        Output times.
+    count : int
+        Number of trajectories.
+    generator : torch.Generator
+        Source of randomness.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Concentrations with shape ``(count, num_times, num_species)``.
+    """
     from koopman_graph.datasets.reaction.cantera_io import simulate_cantera_reactor
 
     cantera = card["cantera"]
@@ -1094,16 +1161,23 @@ def _count(name: str, value: Any, *, low: int) -> int:
 
     Parameters
     ----------
-    name
-        See signature.
-    value
-        See signature.
-    low
-        See signature.
+    name : str
+        Argument name for the error message.
+    value : int
+        Value to check.
+    low : int
+        Smallest accepted value.
 
     Returns
     -------
-        See signature."""
+    int
+        The checked value.
+
+    Raises
+    ------
+    ValueError
+        If ``value`` is not an integer or is below ``low``.
+    """
     if isinstance(value, bool) or not isinstance(value, int) or value < low:
         msg = f"{name} must be an int >= {low}, got {value!r}"
         raise ValueError(msg)

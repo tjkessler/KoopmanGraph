@@ -2,9 +2,10 @@
 
 ``WindowSampler`` yields fixed-length temporal windows over full graphs.
 ``NeighborWindowSampler`` adds PyG ``k_hop_subgraph`` spatial sampling so
-large static graphs can train on subgraph windows. Sampled-subgraph training
-is an approximation (loss over induced subgraphs, not the full graph);
-``predict`` / ``evaluate`` remain full-graph.
+large static graphs can train on subgraph windows. Its windows are
+:class:`SubgraphWindow` objects: nodes whose neighborhood was cut off take part in
+message passing but not in the loss, because their truncated neighbor sums would
+bias the neighbor coupling. ``predict`` / ``evaluate`` remain full-graph.
 
 :func:`resolve_window_sampler` is the shared construction entry point for
 single-process ``run_fit_loop`` and distributed fit adapters so sampler
@@ -20,7 +21,7 @@ from typing import Any, NamedTuple
 import torch
 from torch import Tensor
 from torch_geometric.data import Data
-from torch_geometric.utils import k_hop_subgraph
+from torch_geometric.utils import k_hop_subgraph, subgraph
 
 from koopman_graph.data.containers import (
     GraphSnapshotSequence,
@@ -31,7 +32,7 @@ from koopman_graph.graph_utils import snapshot_edge_weight
 
 
 class WindowOrigin(NamedTuple):
-    """Index of one valid fixed-length temporal window.
+    """Trajectory and first time step of a window.
 
     Notes
     -----
@@ -72,7 +73,7 @@ def build_window_index_list(
     sequences: Sequence[SnapshotSequence],
     window_length: int,
 ) -> list[WindowOrigin]:
-    """Build the list of valid temporal window origins for ``sequences``.
+    """List every position at which a window fits into the trajectories.
 
     Parameters
     ----------
@@ -119,7 +120,7 @@ def build_window_index_list(
 
 
 class WindowSampler:
-    """Sample fixed-length temporal windows from one or more trajectories.
+    """Sample time windows of fixed length from one or more trajectories.
 
     Parameters
     ----------
@@ -136,7 +137,8 @@ class WindowSampler:
     shuffle : bool, optional
         Randomize window order each epoch. Default is ``True``.
     seed : int or None, optional
-        Base seed for reproducible epoch-specific shuffling.
+        Base seed for reproducible epoch-specific shuffling. ``None`` takes one
+        from PyTorch's global generator.
     """
 
     def __init__(
@@ -165,6 +167,12 @@ class WindowSampler:
             Whether to randomize window order. Default is ``True``.
         seed : int or None, optional
             Base seed for reproducible epoch-specific shuffling.
+
+        Raises
+        ------
+        ValueError
+            If ``batch_size`` or ``windows_per_epoch`` is below 1, ``window_length`` is
+            below 2, or a trajectory is shorter than ``window_length``.
         """
         if batch_size < 1:
             msg = f"batch_size must be >= 1, got {batch_size}"
@@ -181,6 +189,9 @@ class WindowSampler:
         self.windows_per_epoch = windows_per_epoch
         self.shuffle = shuffle
         self.seed = seed
+        # Without a seed, take one from PyTorch's global generator: runs differ
+        # unless ``torch.manual_seed`` was called.
+        self._base_seed = int(torch.randint(2**31, ())) if seed is None else seed
         self._origins = build_window_index_list(sequence_list, window_length)
 
     @property
@@ -209,6 +220,11 @@ class WindowSampler:
         ------
         list of GraphSnapshotSequence
             A batch containing at most ``batch_size`` temporal windows.
+
+        Raises
+        ------
+        ValueError
+            If ``epoch`` is negative.
         """
         if epoch < 0:
             msg = f"epoch must be >= 0, got {epoch}"
@@ -216,10 +232,8 @@ class WindowSampler:
 
         indices = list(range(self.num_windows))
         if self.shuffle:
-            generator = None
-            if self.seed is not None:
-                generator = torch.Generator()
-                generator.manual_seed(self.seed + epoch)
+            generator = torch.Generator()
+            generator.manual_seed(self._base_seed + epoch)
             indices = torch.randperm(
                 self.num_windows,
                 generator=generator,
@@ -290,6 +304,116 @@ def _require_static_pairwise_graph(sequence: SnapshotSequence) -> None:
         raise ValueError(msg)
 
 
+class SubgraphWindow(GraphSnapshotSequence):
+    """Subgraph window whose losses count only some of its nodes.
+
+    The other nodes keep their features and still send messages. This is why the
+    restriction is not an observation mask: encoders zero unobserved features.
+
+    Parameters
+    ----------
+    snapshots : sequence of Data
+        Time-ordered snapshots of the subgraph.
+    loss_nodes : Tensor
+        Boolean mask ``(N,)`` of the nodes that contribute to losses.
+    **kwargs
+        Forwarded to :class:`~koopman_graph.data.GraphSnapshotSequence`.
+    """
+
+    def __init__(
+        self,
+        snapshots: Sequence[Data],
+        *,
+        loss_nodes: Tensor,
+        **kwargs: Any,
+    ) -> None:
+        """Store the snapshots and the contributing nodes.
+
+        Parameters
+        ----------
+        snapshots : sequence of Data
+            Time-ordered snapshots of the subgraph.
+        loss_nodes : Tensor
+            Boolean mask ``(N,)``.
+        **kwargs
+            Forwarded to :class:`~koopman_graph.data.GraphSnapshotSequence`.
+
+        Raises
+        ------
+        ValueError
+            If ``loss_nodes`` is not a boolean mask over the nodes.
+        """
+        super().__init__(snapshots, **kwargs)
+        if loss_nodes.dtype != torch.bool or loss_nodes.shape != (self.num_nodes,):
+            msg = (
+                f"loss_nodes must be a boolean mask of shape ({self.num_nodes},), "
+                f"got {loss_nodes.dtype} with shape {tuple(loss_nodes.shape)}"
+            )
+            raise ValueError(msg)
+        self.loss_nodes = loss_nodes
+
+    def loss_mask_at(self, index: int) -> Tensor:
+        """Return the contributing-node mask for loss reductions at ``index``.
+
+        Parameters
+        ----------
+        index : int
+            Timestep index in ``[0, num_timesteps - 1]``.
+
+        Returns
+        -------
+        Tensor
+            Boolean mask ``(N,)``: present, observed, and in ``loss_nodes``.
+        """
+        mask = super().loss_mask_at(index)
+        return self.loss_nodes if mask is None else mask & self.loss_nodes
+
+    def pair_loss_mask(self, index: int) -> Tensor:
+        """Return the contributing-node mask for the pair at ``index``.
+
+        Parameters
+        ----------
+        index : int
+            Source snapshot of the transition pair ``(index, index + 1)``.
+
+        Returns
+        -------
+        Tensor
+            Boolean mask ``(N,)``.
+        """
+        mask = super().pair_loss_mask(index)
+        return self.loss_nodes if mask is None else mask & self.loss_nodes
+
+    def slice(self, start: int, stop: int) -> SubgraphWindow:
+        """Return a contiguous temporal sub-sequence with the same loss nodes.
+
+        Parameters
+        ----------
+        start : int
+            Inclusive start index.
+        stop : int
+            Exclusive stop index.
+
+        Returns
+        -------
+        SubgraphWindow
+            Snapshots in ``[start, stop)``.
+        """
+        part = super().slice(start, stop)
+        return SubgraphWindow(
+            list(part),
+            loss_nodes=self.loss_nodes,
+            allow_dynamic_topology=part.allow_dynamic_topology,
+            control_inputs=part.control_inputs,
+            timestamps=part.timestamps,
+            parameter_trajectory=part.parameter_trajectory,
+            observation_masks=part.observation_masks,
+            presence_masks=part.presence_masks,
+            entity_ids=part.entity_ids,
+            allow_node_churn=part.allow_node_churn,
+        )
+
+
 def induce_neighbor_subgraph_sequence(
     sequence: GraphSnapshotSequence,
     *,
@@ -297,6 +421,11 @@ def induce_neighbor_subgraph_sequence(
     num_hops: int,
 ) -> GraphSnapshotSequence:
     """Return a remapped k-hop subgraph sequence for a static graph window.
+
+    Neighborhoods follow edges in both directions, so every adjacency mode finds
+    the neighbors it aggregates. A node counts in the loss when its own
+    ``num_hops`` neighborhood lies inside the subgraph, which always holds for
+    the seeds.
 
     Parameters
     ----------
@@ -311,6 +440,7 @@ def induce_neighbor_subgraph_sequence(
     -------
     GraphSnapshotSequence
         Window with remapped node indices ``0 .. n_sub - 1`` and induced edges.
+        A :class:`SubgraphWindow` unless every node counts in the loss.
 
     Raises
     ------
@@ -320,13 +450,21 @@ def induce_neighbor_subgraph_sequence(
     _require_static_pairwise_graph(sequence)
     num_nodes = sequence.num_nodes
     edge_index = sequence.edge_index
-    subset, sub_edge_index, _, edge_mask = k_hop_subgraph(
-        seed_nodes,
-        num_hops,
+    both_ways = torch.cat([edge_index, edge_index.flip(0)], dim=1)
+    subset = k_hop_subgraph(seed_nodes, num_hops, both_ways, num_nodes=num_nodes)[0]
+    sub_edge_index, _, edge_mask = subgraph(
+        subset,
         edge_index,
         relabel_nodes=True,
         num_nodes=num_nodes,
+        return_edge_mask=True,
     )
+    # Nodes within num_hops of an omitted node miss part of their neighborhood.
+    cut_off = torch.ones(num_nodes, dtype=torch.bool, device=subset.device)
+    cut_off[subset] = False
+    for _ in range(num_hops):
+        cut_off[both_ways[1, cut_off[both_ways[0]]]] = True
+    loss_nodes = ~cut_off[subset]
 
     snapshots: list[Data] = []
     for timestep in range(sequence.num_timesteps):
@@ -356,28 +494,30 @@ def induce_neighbor_subgraph_sequence(
     if sequence.entity_ids is not None:
         entity_ids = tuple(sequence.entity_ids[int(i)] for i in subset.tolist())
 
-    return GraphSnapshotSequence(
-        snapshots,
-        control_inputs=control_inputs,
-        timestamps=sequence.timestamps,
-        parameter_trajectory=sequence.parameter_trajectory,
-        observation_masks=observation_masks,
-        presence_masks=presence_masks,
-        entity_ids=entity_ids,
-        allow_node_churn=sequence.allow_node_churn,
-    )
+    options: dict[str, Any] = {
+        "control_inputs": control_inputs,
+        "timestamps": sequence.timestamps,
+        "parameter_trajectory": sequence.parameter_trajectory,
+        "observation_masks": observation_masks,
+        "presence_masks": presence_masks,
+        "entity_ids": entity_ids,
+        "allow_node_churn": sequence.allow_node_churn,
+    }
+    if bool(loss_nodes.all()):
+        return GraphSnapshotSequence(snapshots, **options)
+    return SubgraphWindow(snapshots, loss_nodes=loss_nodes, **options)
 
 
 class NeighborWindowSampler:
-    """Sample temporal windows on k-hop subgraphs of a static large graph.
+    """Sample short time windows on neighborhoods of a large fixed graph.
 
     Combines :class:`WindowSampler`-style temporal origins with PyG
     :func:`~torch_geometric.utils.k_hop_subgraph` spatial sampling. Each
     yielded window uses a freshly sampled seed set (seeded by ``seed`` and
-    epoch / window index). Training losses therefore see **sampled** topology;
-    eigenvalue regularization on graph operators is likewise an approximation
-    over the induced subgraph. Full-graph ``predict`` / ``evaluate`` are
-    unchanged.
+    epoch / window index). Losses average over the nodes whose ``num_hops``
+    neighborhood is complete (:class:`SubgraphWindow`); eigenvalue
+    regularization on graph operators still sees the induced subgraph and is an
+    approximation. Full-graph ``predict`` / ``evaluate`` are unchanged.
 
     Parameters
     ----------
@@ -397,6 +537,16 @@ class NeighborWindowSampler:
         Shuffle temporal origins each epoch. Default is ``True``.
     seed : int or None, optional
         Base seed for origin shuffle and seed-node sampling.
+
+    Notes
+    -----
+    A loss node gets the same prediction as on the full graph only if
+    ``num_hops`` covers everything the prediction reads: encoder layers, plus
+    operator hops times the rollout horizon, plus decoder layers, plus one more
+    hop for degree-normalized layers (GCN, ``adjacency="symmetric"``), which
+    also read the degrees of the outermost neighbors. The default of 2 is exact
+    for a one-hop operator between node-wise encoders and decoders. A smaller
+    radius biases the fitted neighbor coupling.
     """
 
     def __init__(
@@ -418,24 +568,20 @@ class NeighborWindowSampler:
         sequences : GraphSnapshotSequence or sequence of GraphSnapshotSequence
             Homogeneous source trajectories (hetero rejected).
         window_length : int
-            See signature.
+            Number of snapshots per temporal window.
         num_nodes : int
-            See signature.
-        num_hops : int
-            See signature.
-        batch_size : int
-            See signature.
-        windows_per_epoch : int or None
-            See signature.
-        shuffle : bool
-            See signature.
-        seed : int or None
-            See signature.
-
-        Returns
-        -------
-        None
-            Nothing.
+            Seed nodes drawn per window, ``>= 1``; capped at the graph size.
+        num_hops : int, optional
+            Hop radius added around the seeds, ``>= 0``. Default ``2``.
+        batch_size : int, optional
+            Windows per yielded batch, ``>= 1``. Default ``8``.
+        windows_per_epoch : int or None, optional
+            Cap on windows per epoch. ``None`` (default) uses every window.
+        shuffle : bool, optional
+            Shuffle window order each epoch. Default ``True``.
+        seed : int or None, optional
+            Base seed for window order and node draws. ``None`` takes one from
+            PyTorch's global generator.
 
         Raises
         ------
@@ -473,7 +619,8 @@ class NeighborWindowSampler:
         Returns
         -------
         list[GraphSnapshotSequence]
-            See summary line."""
+            Full-graph trajectories that windows are cut from.
+        """
         return self._temporal.sequences
 
     @sequences.setter
@@ -482,15 +629,10 @@ class NeighborWindowSampler:
 
         Parameters
         ----------
-
         value : list[GraphSnapshotSequence]
-            See the function signature / summary for ``value``.
-
-        Returns
-        -------
-
-        None
-            See summary line."""
+            Replacements in the same order and lengths; window origins are not
+            recomputed.
+        """
         self._temporal.sequences = value
 
     @property
@@ -500,7 +642,8 @@ class NeighborWindowSampler:
         Returns
         -------
         int
-            See summary line."""
+            Number of snapshots in each window.
+        """
         return self._temporal.window_length
 
     @property
@@ -510,7 +653,8 @@ class NeighborWindowSampler:
         Returns
         -------
         int
-            See summary line."""
+            Maximum windows in a batch; the last batch may be smaller.
+        """
         return self._temporal.batch_size
 
     @property
@@ -520,7 +664,8 @@ class NeighborWindowSampler:
         Returns
         -------
         int | None
-            See summary line."""
+            Window cap per epoch, or ``None`` for every valid window.
+        """
         return self._temporal.windows_per_epoch
 
     @property
@@ -530,7 +675,8 @@ class NeighborWindowSampler:
         Returns
         -------
         bool
-            See summary line."""
+            ``True`` when window order is randomized each epoch.
+        """
         return self._temporal.shuffle
 
     @property
@@ -540,7 +686,8 @@ class NeighborWindowSampler:
         Returns
         -------
         int | None
-            See summary line."""
+            Base seed, or ``None`` when window order is not seeded.
+        """
         return self._temporal.seed
 
     @property
@@ -550,27 +697,27 @@ class NeighborWindowSampler:
         Returns
         -------
         int
-            See summary line."""
+            Valid window starts summed over all trajectories.
+        """
         return self._temporal.num_windows
 
     def _seed_generator(self, *, epoch: int, window_index: int) -> torch.Generator:
-        """Build a generator for one window's seed-node draw.
+        """Return the generator that draws the seed nodes of one window.
 
         Parameters
         ----------
-
         epoch : int
-            See the function signature / summary for ``epoch``.
+            Epoch number.
         window_index : int
-            See the function signature / summary for ``window_index``.
+            Position of the window in the epoch.
 
         Returns
         -------
-
         torch.Generator
-            See summary line."""
+            Generator seeded from ``seed``, the epoch, and the window.
+        """
         generator = torch.Generator()
-        base = 0 if self.seed is None else self.seed
+        base = self._temporal._base_seed
         # Mix epoch and window index; keep within signed 64-bit range.
         mixed = (base + 1_000_003 * epoch + 9_701 * window_index) % (2**63 - 1)
         generator.manual_seed(int(mixed))
@@ -583,23 +730,22 @@ class NeighborWindowSampler:
         epoch: int,
         window_index: int,
     ) -> GraphSnapshotSequence:
-        """Sample seeds and induce a k-hop subgraph for one temporal window.
+        """Draw seed nodes and cut out their k-hop neighborhood for one window.
 
         Parameters
         ----------
-
         window : GraphSnapshotSequence
-            See the function signature / summary for ``window``.
+            Window on the full graph.
         epoch : int
-            See the function signature / summary for ``epoch``.
+            Epoch number.
         window_index : int
-            See the function signature / summary for ``window_index``.
+            Position of the window in the epoch.
 
         Returns
         -------
-
         GraphSnapshotSequence
-            See summary line."""
+            The window restricted to the sampled nodes.
+        """
         graph_nodes = window.num_nodes
         n_seeds = min(self.num_nodes, graph_nodes)
         generator = self._seed_generator(epoch=epoch, window_index=window_index)
@@ -640,12 +786,13 @@ class NeighborWindowSampler:
             yield sampled_batch
 
     def __iter__(self) -> Iterator[list[GraphSnapshotSequence]]:
-        """Yield the epoch-zero batch sequence.
+        """Yield the batches of epoch zero.
 
         Returns
         -------
         Iterator[list[GraphSnapshotSequence]]
-            See summary line."""
+            Batches of windows.
+        """
         return self.iter_epoch(0)
 
 
@@ -666,11 +813,9 @@ def resolve_window_sampler(
     api_name: str = "fit",
     shuffle: bool = True,
 ) -> WindowLikeSampler | Any | None:
-    """Resolve a local or distributed temporal window sampler.
+    """Return the window sampler that ``fit`` should use.
 
-    Shared by single-process :func:`~koopman_graph.training.loop.run_fit_loop`
-    and distributed fit adapters so mutual-exclusion and construction policy
-    stay aligned.
+    Accepts either a ready sampler or a ``window_length``.
 
     Parameters
     ----------
@@ -725,19 +870,10 @@ DistributedWindowSampler, or None, optional
 
     Notes
     -----
-    **Hetero vs homogeneous legality** (documented for callers; this helper
-    does not raise on hetero sequences by itself):
-
-    - :class:`WindowSampler` and
-      :class:`~koopman_graph.distributed.DistributedWindowSampler` are the
-      intended temporal-window samplers for both homogeneous and hetero
-      trajectories (single-process hetero windowed fit is gated separately
-      in :func:`~koopman_graph.training.loop.run_fit_loop` until that guard
-      is narrowed).
-    - :class:`NeighborWindowSampler` remains **homogeneous-only** (static
-      pairwise topology); it rejects
-      :class:`~koopman_graph.data.HeteroGraphSnapshotSequence` at
-      construction.
+    :class:`WindowSampler` and
+    :class:`~koopman_graph.distributed.DistributedWindowSampler` accept sequences with
+    one or several node types. :class:`NeighborWindowSampler` accepts only one node type
+    and a fixed graph.
     """
     if sampler is not None and window_length is not None:
         msg = "pass sampler or window_length, not both"

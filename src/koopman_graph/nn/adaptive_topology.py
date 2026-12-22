@@ -1,14 +1,7 @@
-"""Self-adaptive pairwise adjacency (Graph WaveNet construction).
+"""A graph learned from data instead of given.
 
-Learns node embeddings ``E_1, E_2 ∈ R^{N×k}`` and forms the row-stochastic
-adjacency::
-
-    Â_adp = softmax(ReLU(E_1 E_2ᵀ))
-
-following Wu et al., Graph WaveNet (IJCAI 2019; ``Wu2019WaveNet``). The module
-materializes a dense COO ``(edge_index, edge_weight)`` for encode / networked
-advance / spectrum. This is an inductive bias for forecasting, **not** a causal
-structure-discovery procedure.
+The weights come from two learned vectors per node, as in Graph WaveNet (Wu et al.,
+IJCAI 2019; ``Wu2019WaveNet``).
 """
 
 from __future__ import annotations
@@ -20,17 +13,21 @@ DEFAULT_TOPOLOGY_EMBEDDING_DIM = 8
 
 
 class AdaptiveAdjacency(nn.Module):
-    """Learned dense pairwise adjacency from source/target node embeddings.
+    """Learned weights between all pairs of nodes.
 
-    Parameters are allocated lazily via :meth:`set_num_nodes` (static per fit:
-    changing ``N`` after the first allocation raises).
+    The adjacency matrix is ``softmax(ReLU(E_1 E_2ᵀ))`` with learned ``E_1`` and ``E_2``
+    of shape ``(N, k)``. Each row sums to one. The weights are chosen to make forecasts
+    accurate, so a large weight does not show that one node causes changes in another.
+    The matrix also depends on the random start, even when forecasts are equally good.
+    :class:`~koopman_graph.model.GraphKoopmanModel` uses this class with
+    ``learn_topology="self_adaptive"``.
 
     Attributes
     ----------
     embedding_dim : int
-        Node embedding width ``k``.
+        Number of entries ``k`` of each node vector.
     num_nodes : int or None
-        Bound graph size ``N``, or ``None`` before the first allocation.
+        Number of nodes, or ``None`` until it is known. It cannot change afterwards.
     """
 
     def __init__(
@@ -38,20 +35,20 @@ class AdaptiveAdjacency(nn.Module):
         embedding_dim: int = DEFAULT_TOPOLOGY_EMBEDDING_DIM,
         num_nodes: int | None = None,
     ) -> None:
-        """Initialize optional embeddings.
+        """Create the module.
 
         Parameters
         ----------
         embedding_dim : int, optional
-            Embedding width ``k``. Default is ``8``.
+            Number of entries of each node vector. Default is ``8``.
         num_nodes : int or None, optional
-            Optional initial node count. When ``None``, call
-            :meth:`set_num_nodes` before :meth:`dense_adjacency`.
+            Number of nodes. If ``None``, call :meth:`set_num_nodes` before using the
+            module.
 
         Raises
         ------
         ValueError
-            If ``embedding_dim`` is not positive or ``num_nodes`` is invalid.
+            If a size is not positive.
         """
         super().__init__()
         if embedding_dim < 1:
@@ -70,19 +67,19 @@ class AdaptiveAdjacency(nn.Module):
         *,
         device: torch.device | str | None = None,
     ) -> None:
-        """Allocate or validate embeddings for a fixed node count.
+        """Set the number of nodes and create the node vectors.
 
         Parameters
         ----------
         num_nodes : int
-            Graph size ``N``.
+            Number of nodes.
         device : torch.device, str, or None, optional
-            Allocation device. Defaults to existing embedding device, else CPU.
+            Device of the vectors. Defaults to the current one, or the CPU.
 
         Raises
         ------
         ValueError
-            If ``num_nodes`` is not positive, or differs from a prior binding.
+            If ``num_nodes`` is not positive or differs from an earlier call.
         """
         if num_nodes < 1:
             msg = f"num_nodes must be positive, got {num_nodes}"
@@ -112,17 +109,17 @@ class AdaptiveAdjacency(nn.Module):
         )
 
     def dense_adjacency(self) -> Tensor:
-        """Return the row-stochastic dense adjacency ``(N, N)``.
+        """Return the adjacency matrix.
 
         Returns
         -------
         Tensor
-            ``softmax(ReLU(E_1 E_2ᵀ), dim=1)``.
+            Matrix ``softmax(ReLU(E_1 E_2ᵀ), dim=1)`` with shape ``(N, N)``.
 
         Raises
         ------
         RuntimeError
-            If embeddings have not been allocated.
+            If the number of nodes is not set.
         """
         if self.source_embedding is None or self.target_embedding is None:
             msg = "AdaptiveAdjacency requires set_num_nodes before dense_adjacency"
@@ -131,17 +128,22 @@ class AdaptiveAdjacency(nn.Module):
         return torch.softmax(torch.relu(product), dim=1)
 
     def materialize(self) -> tuple[Tensor, Tensor]:
-        """Convert dense ``Â`` into COO ``edge_index`` / ``edge_weight``.
+        """Return the adjacency matrix as edges and weights.
 
-        Includes every entry of the ``N×N`` matrix (self-loops included) so
-        encode, networked advance, and spectrum share the same adjacency.
+        All ``N²`` entries are included, self-loops too.
 
         Returns
         -------
         edge_index : Tensor
-            Edge index with shape ``(2, N²)``.
+            Edges with shape ``(2, N²)``. The edge from node ``i`` to node ``j`` has the
+            weight in row ``i`` and column ``j`` of the matrix.
         edge_weight : Tensor
-            Edge weights with shape ``(N²,)`` (row-major flatten of ``Â``).
+            Weights with shape ``(N²,)``, row by row.
+
+        Raises
+        ------
+        RuntimeError
+            If the number of nodes is not set.
         """
         adjacency = self.dense_adjacency()
         num_nodes = adjacency.shape[0]
@@ -154,10 +156,17 @@ class AdaptiveAdjacency(nn.Module):
         return edge_index, edge_weight
 
     def forward(self) -> tuple[Tensor, Tensor]:
-        """Materialize learned ``(edge_index, edge_weight)``.
+        """Return the learned edges and weights.
 
         Returns
         -------
-        tuple[Tensor, Tensor]
-            See summary line."""
+        tuple of Tensor
+            ``edge_index`` ``(2, N**2)`` and ``edge_weight`` ``(N**2,)``, self-loops
+            included.
+
+        Raises
+        ------
+        RuntimeError
+            If the number of nodes is not set.
+        """
         return self.materialize()

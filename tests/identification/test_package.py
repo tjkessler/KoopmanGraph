@@ -106,7 +106,6 @@ def test_config_defaults_and_solver_names() -> None:
     config = IdentificationConfig()
     assert config.solver == "ridge"
     assert config.ridge == pytest.approx(1e-4)
-    assert config.select_on == ("rollout", "invariance", "resdmd")
     assert config.gate_resdmd is False
     assert {
         "ridge",

@@ -63,7 +63,7 @@ def test_tensorboard_logger_lifecycle_with_mocked_writer(tmp_path: Path) -> None
         log_dir=str(tmp_path / "events"),
         comment="coverage",
     )
-    assert writer.add_scalar.call_count == 22
+    assert writer.add_scalar.call_count == 2 * len(tensorboard_mod._LOSS_TERM_KEYS)
     assert writer.flush.call_count == 2
     writer.close.assert_called_once_with()
     assert logger._writer is None

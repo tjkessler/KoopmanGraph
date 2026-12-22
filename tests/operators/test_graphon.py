@@ -224,7 +224,7 @@ def test_estimate_graphon_refuses_mixed_and_unbounded_n() -> None:
         x=torch.zeros(MAX_GRAPHON_NODES + 1, 1),
         edge_index=torch.empty(2, 0, dtype=torch.long),
     )
-    with pytest.raises(ValueError, match="teaching ceiling"):
+    with pytest.raises(ValueError, match="at most 256 nodes"):
         estimate_graphon([huge], kernel_family="constant")
     with pytest.raises(ValueError, match="at least one graph"):
         estimate_graphon([], kernel_family="constant")

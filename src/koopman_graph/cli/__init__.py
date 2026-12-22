@@ -1,8 +1,7 @@
-"""Config-driven CLI for KoopmanGraph (``koopman-graph`` console script).
+"""The ``koopman-graph`` command: train, predict, and check benchmarks from the shell.
 
-Power-user package: import as ``koopman_graph.cli``. Intentionally omitted
-from root ``koopman_graph.__all__``. Other library modules must not import
-this package (CLI is a leaf façade).
+Every command reads a configuration file. See :func:`~koopman_graph.cli.load_config` for
+the accepted formats.
 """
 
 from koopman_graph.cli.config import (

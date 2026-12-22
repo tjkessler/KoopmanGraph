@@ -235,9 +235,9 @@ def test_k_eff_eigenpairs_block_eig_nonfinite_returns_none() -> None:
         # First call is adjacency (random_walk path unused); for symmetric,
         # adjacency uses eigh. Block eig uses eig — first eig call is a block.
         values, vectors = real_eig(matrix)
-        if matrix.shape == (2, 2):
+        if matrix.shape == (3, 2, 2):
             values = values.clone()
-            values[0] = complex(float("nan"), 0.0)
+            values[0, 0] = complex(float("nan"), 0.0)
         return values, vectors
 
     with patch("torch.linalg.eig", side_effect=_spoof):
@@ -256,61 +256,11 @@ def test_k_eff_eigenpairs_block_eig_nonfinite_returns_none() -> None:
     assert calls["n"] >= 1
 
 
-def test_k_eff_eigenpairs_nonfinite_ambient_returns_none() -> None:
-    """Non-finite ambient Kronecker product columns abort the reduction."""
-    edge_index = _path_edge_index(3)
-    with patch(
-        "torch.kron",
-        return_value=torch.full((6,), float("nan"), dtype=torch.complex64),
-    ):
-        assert (
-            _k_eff_eigenpairs_kronecker_sum(
-                k_self=torch.eye(2),
-                k_nbr=torch.zeros(2, 2),
-                edge_index=edge_index,
-                num_nodes=3,
-                adjacency="symmetric",
-                edge_weight=None,
-                residual_tol=1e-6,
-            )
-            is None
-        )
-
-
-def test_k_eff_eigenpairs_shape_mismatch_returns_none() -> None:
-    """Mismatched stacked ambient dimension refuses the assembled spectrum."""
-    edge_index = _path_edge_index(3)
-    real_stack = torch.stack
-
-    def _short_stack(tensors: list[torch.Tensor], *args: object, **kwargs: object):
-        if args or kwargs.get("dim") == 1:
-            # Eigenvector stack path uses dim=1; shorten eigenvalues stack only.
-            pass
-        stacked = real_stack(tensors, *args, **kwargs)
-        if stacked.ndim == 1 and stacked.numel() > 1:
-            return stacked[:1]
-        return stacked
-
-    with patch("torch.stack", side_effect=_short_stack):
-        assert (
-            _k_eff_eigenpairs_kronecker_sum(
-                k_self=torch.eye(2),
-                k_nbr=torch.zeros(2, 2),
-                edge_index=edge_index,
-                num_nodes=3,
-                adjacency="symmetric",
-                edge_weight=None,
-                residual_tol=1e-6,
-            )
-            is None
-        )
-
-
 def test_spectrum_helpers_return_none_when_pairs_fail() -> None:
     """Public spectrum wrappers propagate None from the eigenpair core."""
     edge_index = _path_edge_index(3)
     with patch(
-        "koopman_graph.operators.kronecker_spectrum._k_eff_eigenpairs_kronecker_polynomial",
+        "koopman_graph.operators.kronecker_spectrum._factor_pencil_blocks",
         return_value=None,
     ):
         assert (

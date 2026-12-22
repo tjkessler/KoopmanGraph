@@ -1,14 +1,7 @@
-"""Global / local discrete Koopman operator for non-stationary series.
+"""A fixed operator with a correction that depends on recent history.
 
-Implements a shared global operator ``K_g`` plus a per-step low-rank local
-correction ``K_ℓ(z_{t-w:t})`` from a small MLP over a recent latent window
-(inspired by Koopman Neural Forecaster / global–local splits; see Wang et al.
-and related non-stationary Koopman forecasting work). Discrete-time only.
-
-``matrix`` / ``spectral_radius`` / ``bound_metric`` report the stationary
-backbone ``K_g``. The effective step operator is state-dependent and does
-**not** provide a single global spectral certificate (same vocabulary
-precedent as continuous ``parameterization="auxiliary_spectral"``).
+Select it with ``koopman="global_local"``. The idea follows the Koopman Neural
+Forecaster (Wang et al.), which separates global from local dynamics.
 """
 
 from __future__ import annotations
@@ -36,22 +29,22 @@ DEFAULT_LOCAL_HIDDEN_DIMS: tuple[int, ...] = (32,)
 def normalize_local_hidden_dims(
     hidden_dims: Sequence[int] | None,
 ) -> tuple[int, ...]:
-    """Validate and normalize local-correction MLP hidden widths.
+    """Check the hidden widths of the correction network and return them as a tuple.
 
     Parameters
     ----------
     hidden_dims : sequence of int or None
-        Per-layer widths. ``None`` selects :data:`DEFAULT_LOCAL_HIDDEN_DIMS`.
+        Width of each hidden layer. ``None`` selects ``(32,)``.
 
     Returns
     -------
     tuple of int
-        Non-empty tuple of positive hidden widths.
+        Positive widths, at least one.
 
     Raises
     ------
     ValueError
-        If empty or any width is not a positive integer.
+        If there are no widths or one is not positive.
     """
     dims = (
         DEFAULT_LOCAL_HIDDEN_DIMS
@@ -68,14 +61,14 @@ def normalize_local_hidden_dims(
 
 
 def pad_latent_window(z: Tensor, window: int) -> Tensor:
-    """Build a cold-start latent window by repeating ``z``.
+    """Build a history window by repeating the current state.
 
     Parameters
     ----------
     z : Tensor
         Current latent state with shape ``(..., latent_dim)``.
     window : int
-        Window length ``w``.
+        Number of steps in the window.
 
     Returns
     -------
@@ -91,19 +84,19 @@ def stack_latent_window(
     window: int,
     current: Tensor,
 ) -> Tensor:
-    """Stack a rolling history into a length-``window`` latent window.
+    """Stack past states and the current state into a history window.
 
-    Pads on the left by repeating the earliest available state when history is
-    shorter than ``window``. The current state is always the last frame.
+    The current state comes last. A history that is too short is padded with its oldest
+    state.
 
     Parameters
     ----------
     history : sequence of Tensor
-        Prior latent states (oldest first), each matching ``current`` shape.
+        Past latent states, oldest first, each with the shape of ``current``.
     window : int
-        Target window length.
+        Number of steps in the window.
     current : Tensor
-        Latent state at the step being advanced.
+        Latent state before the step.
 
     Returns
     -------
@@ -120,31 +113,37 @@ def stack_latent_window(
 
 
 class GlobalLocalKoopmanOperator(nn.Module):
-    """Discrete Koopman step with global backbone and low-rank local correction.
+    """One fixed matrix plus a low-rank correction computed from recent history.
 
-    Advances latents via::
+    Use it for non-stationary series. The step is::
 
-        z_{t+1} = z_t (K_g + K_ℓ(z_{t-w:t}))^T + control
+        z_next = z @ (K_g + K_l(history)).T
 
-    where ``K_ℓ = U V^T`` and ``(U, V)`` come from a small MLP over a recent
-    latent window. Control (when enabled) is owned by the global factor.
+    ``K_l = U V^T`` has rank ``local_rank``. A small network computes it from the last
+    ``local_window`` latent states. Controls enter as in
+    :class:`~koopman_graph.KoopmanOperator`.
+
+    :attr:`matrix`, :meth:`spectrum`, :meth:`bound_metric`, and
+    :meth:`stability_certificate` describe ``K_g`` only. They do not bound the full
+    step, because the correction changes with the state.
 
     Attributes
     ----------
     latent_dim : int
-        Latent feature dimension ``d``.
+        Width of the latent state.
     control_dim : int
-        Exogenous control dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     parameterization : Parameterization
-        Parameterization of the global backbone ``K_g``.
+        Parameterization of ``K_g``.
     local_window : int
-        Latent history length ``w``.
+        Number of latent states in the history.
     local_rank : int
-        Rank ``r`` of the local correction.
+        Rank of the correction.
     local_hidden_dims : tuple of int
-        MLP hidden widths for the local network.
+        Hidden widths of the correction network.
     max_spectral_radius : float
-        Stability bound forwarded to ``K_g``.
+        Limit on the spectral radius of ``K_g``. The default parameterization
+        ``"dense"`` ignores it.
     """
 
     _LOCAL_SCALE_MAX = 1.0
@@ -164,37 +163,38 @@ class GlobalLocalKoopmanOperator(nn.Module):
         local_rank: int = DEFAULT_LOCAL_RANK,
         local_hidden_dims: Sequence[int] | None = None,
     ) -> None:
-        """Initialize global backbone and local-correction MLP.
+        """Create ``K_g`` and the network of the correction.
 
         Parameters
         ----------
         latent_dim : int
-            Latent dimension ``d``.
+            Width of the latent state.
         init_mode : {"identity", "identity_noise", "xavier"}, optional
-            Initialization for ``K_g``.
+            How ``K_g`` starts.
         init_scale : float, optional
-            Noise scale for ``identity_noise``.
+            Noise scale for ``"identity_noise"``.
         parameterization : Parameterization, optional
-            Parameterization for ``K_g`` (not the local MLP).
+            Parameterization of ``K_g``. Default is ``"dense"``.
         max_spectral_radius : float, optional
-            Spectral bound for soft/structural modes on ``K_g``.
+            Limit on the spectral radius of ``K_g``. The default parameterization
+            ``"dense"`` ignores it.
         control_dim : int, optional
-            Additive / bilinear control dimension. Default ``0``.
+            Number of control inputs. Default is ``0``.
         control_mode : {"additive", "bilinear"}, optional
-            Control coupling on the global factor.
+            How controls enter the step.
         bilinear_rank : int or None, optional
-            Low-rank bilinear size when ``control_mode="bilinear"``.
+            Rank of the bilinear matrices, or ``None`` for full matrices.
         local_window : int, optional
-            History length ``w`` for ``K_ℓ``. Default ``4``.
+            Number of latent states in the history. Default is ``4``.
         local_rank : int, optional
-            Rank of ``U V^T``. Default ``2``.
+            Rank of the correction. Default is ``2``.
         local_hidden_dims : sequence of int or None, optional
-            Local MLP hidden widths. Default ``(32,)``.
+            Hidden widths of the correction network. Default is ``(32,)``.
 
         Raises
         ------
         ValueError
-            If window/rank/hidden dims are invalid or construction args fail.
+            If the window, the rank, a hidden width, or an option of ``K_g`` is invalid.
         """
         super().__init__()
         if local_window < 1:
@@ -233,19 +233,21 @@ class GlobalLocalKoopmanOperator(nn.Module):
             bilinear_rank=bilinear_rank,
         )
         self._local_net = self._build_local_mlp()
-        # Soft gate keeps K_ℓ small at start without a vanishing bilinear Jacobian
-        # (zeroing both U and V kills gradients through U Vᵀ). Cap at
-        # ``_LOCAL_SCALE_MAX`` so corrections stay a bounded perturbation of K_g.
+        # A gate keeps the correction small at the start. Zero U and V would do the same
+        # but
+        # leave no gradient. The gate never exceeds ``_LOCAL_SCALE_MAX``.
         self._local_logit = nn.Parameter(torch.tensor(-4.0))
         self.reset_local_parameters()
 
     def _build_local_mlp(self) -> nn.Sequential:
-        """Construct the MLP mapping a flattened window to low-rank factors.
+        """Build the network that maps a history window to ``U`` and ``V``.
 
         Returns
         -------
         nn.Sequential
-            See summary line."""
+            Network with ``local_window * latent_dim`` inputs and
+            ``2 * latent_dim * local_rank`` outputs.
+        """
         in_dim = self.local_window * self.latent_dim
         out_dim = 2 * self.latent_dim * self.local_rank
         layers: list[nn.Module] = []
@@ -258,12 +260,7 @@ class GlobalLocalKoopmanOperator(nn.Module):
         return nn.Sequential(*layers)
 
     def reset_local_parameters(self) -> None:
-        """Initialize the local MLP toward a small (but trainable) correction.
-
-        Returns
-        -------
-        None
-            See summary line."""
+        """Reinitialize the correction so that it starts small."""
         for module in self._local_net.modules():
             if isinstance(module, nn.Linear):
                 nn.init.xavier_uniform_(module.weight, gain=0.05)
@@ -272,12 +269,7 @@ class GlobalLocalKoopmanOperator(nn.Module):
             self._local_logit.fill_(-4.0)
 
     def reset_parameters(self) -> None:
-        """Reinitialize ``K_g`` (and control) plus the local MLP.
-
-        Returns
-        -------
-        None
-            See summary line."""
+        """Reinitialize ``K_g``, the control matrices, and the correction."""
         self._global.reset_parameters()
         if self.control_dim > 0:
             self._global.reset_control_parameters()
@@ -285,104 +277,106 @@ class GlobalLocalKoopmanOperator(nn.Module):
 
     @property
     def matrix(self) -> Tensor:
-        """Stationary global backbone ``K_g`` (not the state-dependent ``K_eff``).
+        """Fixed matrix ``K_g``, without the correction.
 
         Returns
         -------
         Tensor
-            See summary line."""
+            Matrix with shape ``(latent_dim, latent_dim)``.
+        """
         return self._global.matrix
 
     @property
     def K(self) -> Tensor:
-        """Alias of :attr:`matrix` (global backbone).
+        """Fixed matrix ``K_g``, the same as :attr:`matrix`.
 
         Returns
         -------
         Tensor
-            See summary line."""
+            Matrix with shape ``(latent_dim, latent_dim)``.
+        """
         return self.matrix
 
     @property
     def B(self) -> Tensor | None:
-        """Control matrix from the global factor, when controlled.
+        """Control matrix ``B``, or ``None`` without control.
 
         Returns
         -------
-        Tensor | None
-            See summary line."""
+        Tensor or None
+            Matrix with shape ``(control_dim, latent_dim)``.
+        """
         if self.control_dim <= 0:
             return None
         return self._global.B
 
     def bound_metric(self) -> Tensor:
-        """Cheap monitoring bound for the global backbone ``K_g``.
+        """Return an upper bound on the spectral radius of ``K_g``.
 
         Returns
         -------
         Tensor
-            See summary line."""
+            Scalar bound, without the correction.
+        """
         return self._global.bound_metric()
 
     def spectral_radius(self) -> Tensor:
-        """True spectral radius of the global backbone ``K_g``.
+        """Return the spectral radius of ``K_g``.
 
         Returns
         -------
         Tensor
-            See summary line."""
+            Scalar ``max |λ(K_g)|``.
+        """
         return self._global.spectral_radius()
 
     def stability_certificate(self) -> StabilityCertificate | None:
-        """Structural certificate for ``K_g`` when the parameterization provides one.
+        """Return the stability margin of ``K_g``, if it is guaranteed.
 
         Returns
         -------
-        StabilityCertificate | None
-            See summary line."""
+        StabilityCertificate or None
+            Certificate for ``K_g`` alone, or ``None``.
+        """
         return self._global.stability_certificate()
 
     def spectrum(self, *, time_step: float = 1.0) -> KoopmanSpectrum:
-        """Eigenanalysis of the global backbone ``K_g``.
+        """Return the eigenvalues and modes of ``K_g``.
 
         Parameters
         ----------
-
         time_step : float, optional
-            Discrete time step forwarded to :func:`compute_spectrum`.
+            Time between snapshots. Default is ``1.0``.
 
         Returns
         -------
-
         KoopmanSpectrum
-            See summary line.
+            Eigenvalues and modes of ``K_g``, largest magnitude first.
 
         Notes
         -----
-
-        The effective per-step operator ``K_g + K_ℓ(·)`` is state-dependent;
-        this spectrum is **not** a certificate for the local correction."""
+        The matrix of a step also contains the correction. Use :meth:`effective_matrix`
+        for the matrix at a given history.
+        """
         return compute_spectrum(self.matrix, time_step=time_step)
 
     def local_correction(self, latent_window: Tensor) -> Tensor:
-        """Assemble the low-rank local correction ``K_ℓ`` from a latent window.
+        """Return the correction for a history window.
 
         Parameters
         ----------
         latent_window : Tensor
-            History with shape ``(window, ..., latent_dim)`` matching
-            :attr:`local_window`.
+            Latent states with shape ``(local_window, ..., latent_dim)``, oldest first.
 
         Returns
         -------
         Tensor
-            Correction with shape ``(..., latent_dim, latent_dim)`` broadcast
-            to the batch dims of the window (excluding the leading time axis).
+            Matrices with shape ``(..., latent_dim, latent_dim)``.
 
         Raises
         ------
         ValueError
-            If the window length or trailing dimension is invalid.
+            If the window has the wrong length or width.
         """
         if latent_window.ndim < 2:
             msg = (
@@ -416,19 +410,19 @@ class GlobalLocalKoopmanOperator(nn.Module):
         return scale * (u @ v.transpose(-1, -2))
 
     def effective_matrix(self, latent_window: Tensor) -> Tensor:
-        """Return ``K_g + K_ℓ(latent_window)`` for diagnostics.
+        """Return the matrix of a step, ``K_g`` plus the correction.
 
         Parameters
         ----------
-
         latent_window : Tensor
-            See the function signature / summary for ``latent_window``.
+            Latent states with shape ``(local_window, ..., latent_dim)``, oldest first.
 
         Returns
         -------
-
         Tensor
-            See summary line."""
+            Matrices with shape ``(..., latent_dim, latent_dim)``, without the control
+            terms.
+        """
         return self.matrix + self.local_correction(latent_window)
 
     def resolve_latent_window(
@@ -436,19 +430,26 @@ class GlobalLocalKoopmanOperator(nn.Module):
         z: Tensor,
         latent_window: Tensor | None,
     ) -> Tensor:
-        """Validate or cold-start a latent window for ``z``.
+        """Check a history window, or build one from the current state.
 
         Parameters
         ----------
         z : Tensor
-            Current latent state ``(..., d)``.
+            Current latent state with shape ``(..., latent_dim)``.
         latent_window : Tensor or None
-            Optional history ``(w, ..., d)``. When ``None``, repeats ``z``.
+            Window with shape ``(local_window, ..., latent_dim)``. ``None`` repeats
+            ``z``.
 
         Returns
         -------
         Tensor
-            Window with shape ``(w, ..., d)``.
+            Window with shape ``(local_window, ..., latent_dim)``.
+
+        Raises
+        ------
+        ValueError
+            If ``latent_window`` does not hold ``local_window`` states with the shape of
+            ``z``.
         """
         if latent_window is None:
             return pad_latent_window(z, self.local_window)
@@ -473,22 +474,28 @@ class GlobalLocalKoopmanOperator(nn.Module):
         *,
         latent_window: Tensor | None = None,
     ) -> Tensor:
-        """Advance latent states one discrete step with local correction.
+        """Advance latent states by one step.
 
         Parameters
         ----------
         z : Tensor
             Latent states with shape ``(..., latent_dim)``.
         control : Tensor or None, optional
-            Exogenous control when :attr:`control_dim` is positive.
+            Control for this step. Required when ``control_dim > 0``.
         latent_window : Tensor or None, optional
-            Recent latent history ``(w, ..., d)``. Cold-starts by repeating
-            ``z`` when omitted.
+            Latent states with shape ``(local_window, ..., latent_dim)``, oldest first,
+            ending with ``z``. ``None`` repeats ``z``.
 
         Returns
         -------
         Tensor
-            Advanced latents with the same shape as ``z``.
+            Next latent states with the shape of ``z``.
+
+        Raises
+        ------
+        ValueError
+            If the last dimension of ``z`` is not ``latent_dim``, ``control`` is missing
+            or has the wrong shape, or ``latent_window`` does not fit ``z``.
         """
         window = self.resolve_latent_window(z, latent_window)
         k_ell = self.local_correction(window)
@@ -497,8 +504,7 @@ class GlobalLocalKoopmanOperator(nn.Module):
             if self.control_mode == "bilinear"
             else None
         )
-        # Global backbone + control via the shared discrete helper, then add
-        # the batched low-rank local correction ``z @ K_ℓ.T``.
+        # K_g and control first, then the correction ``z @ K_l.T``.
         z_next = advance_step(
             z,
             control,
@@ -524,35 +530,29 @@ class GlobalLocalKoopmanOperator(nn.Module):
         edge_weight: Tensor | None = None,
         latent_window: Tensor | None = None,
     ) -> Tensor:
-        """Contract advance; optional ``latent_window`` for the local MLP.
+        """Advance latent states by one step, the same as calling the operator.
 
         Parameters
         ----------
-
         z : Tensor
-            See the function signature / summary for ``z``.
-        delta_t : float | Tensor | None
-            See the function signature / summary for ``delta_t``.
-        control : Tensor | None
-            See the function signature / summary for ``control``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
-        latent_window : Tensor | None
-            See the function signature / summary for ``latent_window``.
+            Latent states with shape ``(..., latent_dim)``.
+        delta_t : float, Tensor, or None, optional
+            Ignored in discrete time.
+        control : Tensor or None, optional
+            Control for this step. Required when ``control_dim > 0``.
+        edge_index : Tensor or None, optional
+            Ignored; this operator has no neighbor coupling.
+        edge_weight : Tensor or None, optional
+            Ignored.
+        latent_window : Tensor or None, optional
+            Latent states with shape ``(local_window, ..., latent_dim)``, oldest first.
+            ``None`` repeats ``z``.
 
         Returns
         -------
-
         Tensor
-            See summary line.
-
-        Notes
-        -----
-
-        Topology kwargs are accepted for API symmetry and ignored. ``delta_t``
-        is ignored (discrete-only)."""
+            Next latent states with the shape of ``z``.
+        """
         _ = delta_t, edge_index, edge_weight
         return self.forward(z, control=control, latent_window=latent_window)
 
@@ -567,43 +567,38 @@ class GlobalLocalKoopmanOperator(nn.Module):
         edge_weight: Tensor | None = None,
         latent_window: Tensor | None = None,
     ) -> Tensor:
-        """Approximate inverse using the global backbone ``K_g`` only.
+        """Recover the previous latent state approximately, with ``K_g`` only.
 
-        The true forward map is state-dependent; recovering the exact prior
-        state would require the same ``K_ℓ`` used at the forward step. This
-        method inverts ``K_g`` (plus control) as a documented approximation
-        and rejects caller-supplied ``inverse_matrix`` values that would
-        imply an exact state-dependent inverse.
+        The correction of the forward step depends on states that are unknown here, so
+        it is left out. The error grows with the size of the correction.
 
         Parameters
         ----------
-
         z : Tensor
-            Latent states at time ``t+1``.
+            Latent states after the forward step.
         latent_window : Tensor or None, optional
-            Ignored (approximate inverse does not use ``K_ℓ``).
-        delta_t : float | Tensor | None
-            See the function signature / summary for ``delta_t``.
-        control : Tensor | None
-            See the function signature / summary for ``control``.
-        inverse_matrix : Tensor | None
-            See the function signature / summary for ``inverse_matrix``.
-        edge_index : Tensor | None
-            See the function signature / summary for ``edge_index``.
-        edge_weight : Tensor | None
-            See the function signature / summary for ``edge_weight``.
+            Ignored.
+        delta_t : float, Tensor, or None, optional
+            Ignored in discrete time.
+        control : Tensor or None, optional
+            Control applied during the forward step.
+        inverse_matrix : Tensor or None, optional
+            Must be ``None``.
+        edge_index : Tensor or None, optional
+            Ignored; this operator has no neighbor coupling.
+        edge_weight : Tensor or None, optional
+            Ignored.
 
         Returns
         -------
-
         Tensor
-            See summary line.
+            Approximate previous latent states with the shape of ``z``.
 
         Raises
         ------
-
         ValueError
-            If ``inverse_matrix`` is provided."""
+            If ``inverse_matrix`` is given.
+        """
         _ = delta_t, edge_index, edge_weight, latent_window
         if inverse_matrix is not None:
             msg = (

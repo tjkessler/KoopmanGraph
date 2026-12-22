@@ -1,22 +1,21 @@
-"""Koopman spectral clustering for dynamically coherent node groups.
+"""Group nodes that move together, using the leading Koopman modes.
 
-Embeds nodes from leading Koopman eigenmodes (or caller-supplied mode
-shapes), then runs seeded k-means. Cluster quality inherits the quality of
-the underlying operator / spectrum — this is a structural diagnostic, not a
-guarantee of ground-truth communities.
+Each node is described by its value in the slowest-decaying modes, and k-means groups
+nodes with similar values. The groups describe the operator you supply, so check its
+forecasts before you interpret them.
 
-Eigenpairs follow the existing magnitude-sorted
-:class:`~koopman_graph.spectrum_types.KoopmanSpectrum` convention. Selected
-mode columns are sign-canonicalized so the largest-magnitude entry has
-positive real part. Networked ``N·d`` eigenvectors are reduced to per-node
-coordinates by the signed mean over the latent block (preserving Fiedler
-polarity).
+A networked eigenvector has ``N·d`` entries and is reshaped to ``(N, d)``. The node
+coordinate is the leading left singular vector of that array. For a mode of the form
+:math:`u\\otimes w` this recovers the graph mode :math:`u` for every latent direction
+:math:`w`, whereas an average over the latent block would vanish when the entries of
+:math:`w` sum to zero. Complex modes are rotated to a common phase, and a conjugate pair
+contributes its real and imaginary parts. The sign of each column is chosen so that its
+largest entry is positive.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import torch
 from torch import Tensor
@@ -26,24 +25,24 @@ from koopman_graph.analysis.similarity import SpectrumSource, resolve_spectrum
 from koopman_graph.analysis.spectrum import decode_mode_shapes
 from koopman_graph.spectrum_types import KoopmanSpectrum
 
-if TYPE_CHECKING:
-    pass
+_KMEANS_RESTARTS = 10
+_CONJUGATE_ATOL = 1e-4
 
 
 @dataclass(frozen=True)
 class ClusteringResult:
-    """Node clusters from Koopman spectral embedding + k-means.
+    """Node clusters found from the leading Koopman modes.
 
     Attributes
     ----------
     labels : Tensor
-        Integer cluster labels with shape ``(num_nodes,)``.
+        Cluster of each node, integers with shape ``(num_nodes,)``.
     embedding : Tensor
-        Sign-canonicalized node embedding with shape ``(num_nodes, n_modes)``.
+        Node coordinates used for k-means, shape ``(num_nodes, n_modes)``.
     eigen_indices : tuple of int
-        Magnitude-sorted spectrum indices used for the embedding.
+        Indices of the modes used, slowest-decaying first.
     inertia : float
-        Final k-means within-cluster sum of squared distances.
+        Within-cluster sum of squared distances of the best of several k-means runs.
     """
 
     labels: Tensor
@@ -57,21 +56,19 @@ def _canonicalize_columns(matrix: Tensor) -> Tensor:
 
     Parameters
     ----------
-
     matrix : Tensor
-        See the function signature / summary for ``matrix``.
+        Real or complex array with shape ``(N, n_modes)``.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        Real array with the same shape.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``matrix`` is not two-dimensional.
+    """
     if matrix.ndim != 2:
         msg = f"matrix must be 2D, got shape {tuple(matrix.shape)}"
         raise ValueError(msg)
@@ -93,23 +90,21 @@ def _normalize_modes_matrix(modes: Tensor, n_modes: int) -> Tensor:
 
     Parameters
     ----------
-
     modes : Tensor
-        See the function signature / summary for ``modes``.
+        Mode matrix in either orientation. A square matrix is read as ``(N, n_modes)``.
     n_modes : int
-        See the function signature / summary for ``n_modes``.
+        Number of modes.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        Single-precision embedding with shape ``(N, n_modes)`` and fixed signs.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``modes`` is not two-dimensional or no axis has length ``n_modes``.
+    """
     if modes.ndim != 2:
         msg = f"modes must be 2D, got shape {tuple(modes.shape)}"
         raise ValueError(msg)
@@ -134,49 +129,96 @@ def _embedding_from_effective_eigenvectors(
     num_nodes: int,
     n_modes: int,
 ) -> Tensor:
-    """Build ``(N, n_modes)`` embeddings from an ``N·d`` effective eigenbasis.
+    """Build ``(N, n_modes)`` node coordinates from ``N·d`` eigenvectors.
 
     Parameters
     ----------
-
     eigenvectors : Tensor
-        See the function signature / summary for ``eigenvectors``.
+        Eigenvectors of the assembled operator in columns, shape ``(N * d, M)``.
     num_nodes : int
-        See the function signature / summary for ``num_nodes``.
+        Number of nodes ``N``.
     n_modes : int
-        See the function signature / summary for ``n_modes``.
+        Number of leading columns to use.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        Real embedding with shape ``(N, n_modes)``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If the eigenvector length is not a multiple of ``num_nodes`` or ``n_modes``
+        exceeds the number of eigenvectors.
+    """
     state_dim = eigenvectors.shape[0]
     if state_dim % num_nodes != 0:
         msg = (
             f"eigenvector length {state_dim} is not divisible by num_nodes={num_nodes}"
         )
         raise ValueError(msg)
-    latent_dim = state_dim // num_nodes
     if n_modes > eigenvectors.shape[1]:
         msg = f"n_modes={n_modes} exceeds spectrum size {eigenvectors.shape[1]}"
         raise ValueError(msg)
+    blocks = eigenvectors[:, :n_modes].T.reshape(n_modes, num_nodes, -1)
+    return _embedding_from_node_blocks(blocks)
+
+
+def _embedding_from_node_blocks(blocks: Tensor) -> Tensor:
+    """Reduce ``(n_modes, N, C)`` mode arrays to one real column per mode.
+
+    Each mode is replaced by the node factor of its best rank-one
+    approximation, rotated so that the energy of the real part is maximal.
+    When a mode is the complex conjugate of the previous one, its column
+    holds the imaginary part of that node factor instead of repeating the
+    real part.
+
+    Parameters
+    ----------
+    blocks : Tensor
+        Real or complex mode arrays with shape ``(n_modes, N, C)``.
+
+    Returns
+    -------
+    Tensor
+        Real node coordinates with shape ``(N, n_modes)`` and fixed signs.
+    """
+    left, singular_values, _ = torch.linalg.svd(blocks.detach(), full_matrices=False)
+    profiles = left[..., 0] * singular_values[..., :1]
+    if not profiles.is_complex():
+        return _canonicalize_columns(profiles.T.contiguous())
+    half_phase = 0.5 * torch.angle(profiles.square().sum(dim=-1, keepdim=True))
+    profiles = profiles * torch.polar(torch.ones_like(half_phase), -half_phase)
 
     columns: list[Tensor] = []
-    for mode_id in range(n_modes):
-        vec = eigenvectors[:, mode_id]
-        reshaped = vec.reshape(num_nodes, latent_dim).real
-        # Signed reduction preserves community-separating Fiedler structure;
-        # L2 norms would discard essential sign information.
-        columns.append(reshaped.mean(dim=-1))
-    embedding = torch.stack(columns, dim=-1)
-    return _canonicalize_columns(embedding)
+    for index, profile in enumerate(profiles):
+        column = profile.real
+        if index > 0 and _is_conjugate_pair(profiles[index - 1], profile):
+            column = profiles[index - 1].imag
+        columns.append(column)
+    return _canonicalize_columns(torch.stack(columns, dim=-1))
+
+
+def _is_conjugate_pair(first: Tensor, second: Tensor) -> bool:
+    """Return whether two phase-aligned node profiles are complex conjugates.
+
+    Parameters
+    ----------
+    first, second : Tensor
+        Complex node profiles with shape ``(N,)``.
+
+    Returns
+    -------
+    bool
+        ``True`` when ``second`` equals ``conj(first)`` up to a phase and
+        ``first`` is not real.
+    """
+    scale = float(first.norm() * second.norm())
+    if scale == 0.0:
+        return False
+    overlap = float((first * second).sum().abs()) / scale
+    imaginary = float(first.imag.norm() / first.norm())
+    return overlap > 1.0 - _CONJUGATE_ATOL and imaginary > _CONJUGATE_ATOL
 
 
 def _embedding_from_mode_shapes(mode_shapes: Tensor, n_modes: int) -> Tensor:
@@ -184,23 +226,21 @@ def _embedding_from_mode_shapes(mode_shapes: Tensor, n_modes: int) -> Tensor:
 
     Parameters
     ----------
-
     mode_shapes : Tensor
-        See the function signature / summary for ``mode_shapes``.
+        Decoded mode shapes with shape ``(M, N, C)`` and ``M >= n_modes``.
     n_modes : int
-        See the function signature / summary for ``n_modes``.
+        Number of leading modes to use.
 
     Returns
     -------
-
     Tensor
-        See summary line.
+        Real embedding with shape ``(N, n_modes)``.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If ``mode_shapes`` is not three-dimensional or has fewer than ``n_modes`` modes.
+    """
     if mode_shapes.ndim != 3:
         msg = (
             "mode_shapes must have shape (n_modes, num_nodes, channels), "
@@ -212,28 +252,24 @@ def _embedding_from_mode_shapes(mode_shapes: Tensor, n_modes: int) -> Tensor:
             f"mode_shapes provides {mode_shapes.shape[0]} modes, need n_modes={n_modes}"
         )
         raise ValueError(msg)
-    selected = mode_shapes[:n_modes]
-    # Signed mean over feature channels (keeps eigenfunction polarity).
-    reduced = selected.real.mean(dim=-1)  # (n_modes, N)
-    return _canonicalize_columns(reduced.T.contiguous())
+    return _embedding_from_node_blocks(mode_shapes[:n_modes])
 
 
 def _relabel_by_embedding_mean(labels: Tensor, embedding: Tensor) -> Tensor:
-    """Permute labels so cluster means of the first embedding coord ascend.
+    """Renumber clusters by ascending mean of the first embedding column.
 
     Parameters
     ----------
-
     labels : Tensor
-        See the function signature / summary for ``labels``.
+        Cluster of each node with shape ``(N,)``.
     embedding : Tensor
-        See the function signature / summary for ``embedding``.
+        Node coordinates with shape ``(N, n_modes)``.
 
     Returns
     -------
-
     Tensor
-        See summary line."""
+        Renumbered labels with shape ``(N,)``.
+    """
     n_clusters = int(labels.max().item()) + 1
     means = []
     for cluster_id in range(n_clusters):
@@ -256,32 +292,33 @@ def _kmeans(
     *,
     seed: int,
     max_iter: int,
+    n_init: int = _KMEANS_RESTARTS,
 ) -> tuple[Tensor, float]:
-    """Seeded Lloyd k-means on rows of ``embedding``.
+    """Run k-means several times and keep the best result.
 
     Parameters
     ----------
-
     embedding : Tensor
-        See the function signature / summary for ``embedding``.
+        Node coordinates with shape ``(N, n_modes)``.
     n_clusters : int
-        See the function signature / summary for ``n_clusters``.
+        Number of clusters.
     seed : int
-        See the function signature / summary for ``seed``.
+        Random seed shared by every restart.
     max_iter : int
-        See the function signature / summary for ``max_iter``.
+        Maximum Lloyd iterations per restart.
+    n_init : int, optional
+        Number of restarts. The run with the lowest inertia is returned.
 
     Returns
     -------
-
     tuple[Tensor, float]
-        See summary line.
+        Labels with shape ``(N,)`` and the within-cluster sum of squares.
 
     Raises
     ------
-
     ValueError
-        Raised when inputs are invalid."""
+        If the embedding is not 2-D or a count is out of range.
+    """
     if embedding.ndim != 2:
         msg = f"embedding must be 2D, got shape {tuple(embedding.shape)}"
         raise ValueError(msg)
@@ -298,16 +335,90 @@ def _kmeans(
 
     generator = torch.Generator(device=embedding.device)
     generator.manual_seed(seed)
-    # Deterministic init: pick n_clusters distinct rows by seeded permutation.
-    perm = torch.randperm(num_nodes, generator=generator, device=embedding.device)
-    centers = embedding[perm[:n_clusters]].clone()
-    labels = torch.zeros(num_nodes, dtype=torch.long, device=embedding.device)
+    best_labels: Tensor | None = None
+    best_inertia = float("inf")
+    for _ in range(n_init):
+        centers = _kmeans_plus_plus(embedding, n_clusters, generator)
+        labels, inertia = _lloyd(embedding, centers, generator, max_iter=max_iter)
+        if best_labels is None or inertia < best_inertia:
+            best_labels, best_inertia = labels, inertia
+    assert best_labels is not None
+    return _relabel_by_embedding_mean(best_labels, embedding), best_inertia
 
+
+def _kmeans_plus_plus(
+    embedding: Tensor,
+    n_clusters: int,
+    generator: torch.Generator,
+) -> Tensor:
+    """Draw k-means++ initial centers, favoring points far from earlier ones.
+
+    Parameters
+    ----------
+    embedding : Tensor
+        Node coordinates with shape ``(N, n_modes)``.
+    n_clusters : int
+        Number of centers.
+    generator : torch.Generator
+        Random source.
+
+    Returns
+    -------
+    Tensor
+        Centers with shape ``(n_clusters, n_modes)``.
+    """
+    num_nodes = embedding.shape[0]
+    chosen = [
+        int(
+            torch.randint(
+                0, num_nodes, (1,), generator=generator, device=embedding.device
+            ).item()
+        )
+    ]
+    distances = (embedding - embedding[chosen[0]]).square().sum(dim=1)
+    while len(chosen) < n_clusters:
+        # Duplicated rows can leave every distance at zero.
+        weights = (
+            distances if float(distances.sum()) > 0.0 else torch.ones_like(distances)
+        )
+        index = int(torch.multinomial(weights, 1, generator=generator).item())
+        chosen.append(index)
+        distances = torch.minimum(
+            distances, (embedding - embedding[index]).square().sum(dim=1)
+        )
+    return embedding[chosen].clone()
+
+
+def _lloyd(
+    embedding: Tensor,
+    centers: Tensor,
+    generator: torch.Generator,
+    *,
+    max_iter: int,
+) -> tuple[Tensor, float]:
+    """Run Lloyd iterations from given centers.
+
+    Parameters
+    ----------
+    embedding : Tensor
+        Node coordinates with shape ``(N, n_modes)``.
+    centers : Tensor
+        Initial centers with shape ``(n_clusters, n_modes)``; updated in place.
+    generator : torch.Generator
+        Random source for re-seeding empty clusters.
+    max_iter : int
+        Maximum number of iterations.
+
+    Returns
+    -------
+    tuple[Tensor, float]
+        Labels with shape ``(N,)`` and the within-cluster sum of squares.
+    """
+    num_nodes, n_clusters = embedding.shape[0], centers.shape[0]
+    labels = torch.full((num_nodes,), -1, dtype=torch.long, device=embedding.device)
     for _ in range(max_iter):
-        distances = torch.cdist(embedding, centers)
-        new_labels = torch.argmin(distances, dim=1)
+        new_labels = torch.argmin(torch.cdist(embedding, centers), dim=1)
         if torch.equal(new_labels, labels):
-            labels = new_labels
             break
         labels = new_labels
         for cluster_id in range(n_clusters):
@@ -326,48 +437,42 @@ def _kmeans(
                     ).item()
                 )
                 centers[cluster_id] = embedding[idx]
-
-    inertia = float(torch.sum((embedding - centers[labels]) ** 2).item())
-    labels = _relabel_by_embedding_mean(labels, embedding)
-    return labels, inertia
+    return labels, float(torch.sum((embedding - centers[labels]) ** 2).item())
 
 
 def _is_graph_koopman_model(source: object) -> bool:
-    """Return whether ``source`` is a networked GraphKoopmanModel.
+    """Return whether ``source`` is a model whose operator couples nodes.
 
     Parameters
     ----------
-
     source : object
-        See the function signature / summary for ``source``.
+        Spectrum provider to inspect.
 
     Returns
     -------
-
     bool
-        See summary line."""
+        ``True`` for graph and continuous graph operators.
+    """
     return bool(
         getattr(source, "uses_graph_koopman", False)
         or getattr(source, "uses_continuous_graph_koopman", False)
-        or getattr(source, "uses_hypergraph_koopman", False)
     )
 
 
 def _is_graph_koopman_model_type(source: object) -> bool:
-    """Return whether ``source`` looks like GraphKoopmanModel (has encode).
+    """Return whether ``source`` has an encoder method and a decoder.
 
     Parameters
     ----------
-
     source : object
-        See the function signature / summary for ``source``.
+        Spectrum provider to inspect.
 
     Returns
     -------
-
     bool
-        See summary line."""
-    return hasattr(source, "encode") and hasattr(source, "decode")
+        ``True`` when both exist.
+    """
+    return hasattr(source, "encode") and hasattr(source, "decoder")
 
 
 def koopman_spectral_clustering(
@@ -384,7 +489,7 @@ def koopman_spectral_clustering(
     seed: int = 0,
     max_iter: int = 100,
 ) -> ClusteringResult:
-    """Cluster nodes from leading Koopman eigenmodes via seeded k-means.
+    """Cluster nodes by their values in the leading Koopman modes.
 
     Call patterns::
 
@@ -396,48 +501,47 @@ def koopman_spectral_clustering(
         )
         koopman_spectral_clustering(spectrum, 2, modes=node_modes)
 
-    .. warning::
-
-       Recovered communities reflect the supplied operator / spectrum. Poorly
-       identified dynamics yield unreliable clusters.
+    The clusters describe the operator you supply. If its forecasts are poor, the
+    clusters are not meaningful either.
 
     Parameters
     ----------
     source : KoopmanSpectrum or SpectrumProvider
-        Precomputed spectrum or an object with ``spectrum`` (for example
-        :class:`~koopman_graph.model.GraphKoopmanModel`).
+        Precomputed spectrum, or an object with a ``spectrum`` method such as
+        :class:`~koopman_graph.model.GraphKoopmanModel`.
     n_clusters : int
         Number of k-means clusters (``≥ 1``).
     n_modes : int or None, optional
-        Number of leading magnitude-sorted modes in the embedding. Defaults
-        to ``n_clusters``.
+        Number of leading (slowest-decaying) modes in the embedding.
+        Defaults to ``n_clusters``.
     modes : Tensor or None, optional
-        Precomputed node embedding / mode matrix with shape ``(N, n_modes)``
-        or ``(n_modes, N)``. Required when ``source`` is a bare
-        :class:`~koopman_graph.spectrum_types.KoopmanSpectrum`.
+        Node coordinates with shape ``(N, n_modes)`` or ``(n_modes, N)``. Required when
+        ``source`` is a :class:`~koopman_graph.spectrum_types.KoopmanSpectrum` or a
+        baseline, because their eigenvectors do not say which entry belongs to which
+        node.
     x_or_data : Tensor, Data, or None, optional
-        Reference graph for per-node models (``decode_mode_shapes`` path).
+        Snapshot whose encoding and decoding map modes to nodes. Required for models
+        with a per-node operator.
     delta_t, edge_index, num_nodes, edge_weight
-        Forwarded to :func:`~koopman_graph.analysis.resolve_spectrum` when
-        accepted by the provider (same rules as
-        :func:`~koopman_graph.analysis.dynamical_similarity`).
+        Passed to :func:`~koopman_graph.analysis.resolve_spectrum` when the source
+        accepts them. ``num_nodes`` is required for operators that couple nodes.
     seed : int, optional
-        RNG seed for k-means initialization. Default ``0``.
+        Random seed for k-means. Default is ``0``.
     max_iter : int, optional
-        Maximum Lloyd iterations. Default ``100``.
+        Maximum k-means iterations per restart. Default is ``100``.
 
     Returns
     -------
     ClusteringResult
-        Labels, embedding, eigen-indices, and inertia.
+        Labels, node coordinates, mode indices, and inertia.
 
     Raises
     ------
     ValueError
-        If arguments are inconsistent (missing modes / topology / reference
-        graph, invalid sizes).
+        If ``modes``, ``num_nodes``, or ``x_or_data`` is needed and missing, or a count
+        is out of range, or ``source`` is a hypergraph model and ``modes`` is missing.
     TypeError
-        If ``source`` is not a spectrum or spectrum provider.
+        If ``modes`` is given and ``source`` has no ``spectrum`` method.
     """
     if n_clusters < 1:
         msg = f"n_clusters must be >= 1, got {n_clusters}"
@@ -451,8 +555,7 @@ def koopman_spectral_clustering(
 
     if modes is not None:
         embedding = _normalize_modes_matrix(modes, resolved_n_modes)
-        # Still resolve spectrum when a provider is given so eigen_indices stay
-        # aligned with a real spectrum size check.
+        # Resolve the spectrum anyway, to check that it has this many modes.
         if isinstance(source, KoopmanSpectrum):
             if resolved_n_modes > source.eigenvalues.numel():
                 msg = (
@@ -478,6 +581,12 @@ def koopman_spectral_clustering(
         msg = (
             "modes is required when source is a KoopmanSpectrum "
             "(pass a (num_nodes, n_modes) mode matrix)"
+        )
+        raise ValueError(msg)
+    elif getattr(source, "uses_hypergraph_koopman", False):
+        msg = (
+            "hypergraph models are not supported directly; compute model.spectrum(...) "
+            "and pass its node coordinates as modes"
         )
         raise ValueError(msg)
     elif _is_graph_koopman_model(source):
@@ -512,7 +621,7 @@ def koopman_spectral_clustering(
         )
         embedding = _embedding_from_mode_shapes(mode_shapes, resolved_n_modes)
     else:
-        # Generic SpectrumProvider without model encode/decode: require modes.
+        # A source that only offers spectrum() cannot map modes to nodes.
         msg = (
             "Unable to build a node embedding from this source; pass modes= "
             "explicitly, or supply a GraphKoopmanModel"

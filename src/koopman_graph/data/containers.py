@@ -42,68 +42,54 @@ from koopman_graph.graph_utils import (
 
 
 class GraphSnapshotSequence:
-    """Container for a time-ordered sequence of PyG ``Data`` graph snapshots.
+    """A time series on a graph: one ``Data`` snapshot per time step.
 
-    By default all snapshots must share the same ``edge_index``, optional
-    ``edge_weight``, node count, and feature dimension. Set
-    ``allow_dynamic_topology=True`` to permit per-snapshot ``edge_index`` while
-    still requiring a fixed node count and feature dimension. Optional
-    ``hyperedge_index`` / ``hyperedge_weight`` on each ``Data`` snapshot carry
-    a PyG bipartite hyperedge incidence (row 0 = nodes, row 1 = hyperedges);
-    when present they must be identical across timesteps (static hyperedges
-    only). Optional :attr:`control_inputs` store exogenous inputs ``u_t``
-    applied when advancing from snapshot ``t`` to ``t+1`` (global ``(T, C)``
-    or per-node ``(T, N, C)``). Not every consumer supports both layouts:
-    neural model / adaptation preserve per-node rows;
-    :class:`~koopman_graph.env.GraphKoopmanEnv` and
-    :class:`~koopman_graph.baselines.DMDcBaseline` are global-only (see
-    architecture control layout capability matrix). Optional
-    :attr:`parameter_trajectory` stores caller-defined regime coordinates
-    :math:`\\mu_t` with shape ``(T, d_mu)``. That tensor is a data record
-    for :class:`~koopman_graph.data.ConditioningContext`; it does not
-    select ``koopman="switched"`` / ``"mixture"`` or evaluate
-    :math:`K(\\mu)`. Optional
-    :attr:`observation_masks` mark which nodes are **measured** at each
-    timestep (``True`` = observed). Optional :attr:`presence_masks` mark
-    which entities **exist** in a fixed union universe of size ``N_max`` at
-    each timestep (``True`` = present). Do not conflate the two: an entity can
-    be present but unobserved, and observation masks alone do not model
-    entity drop-in/out. Training losses use :meth:`loss_mask_at` /
-    :meth:`pair_loss_mask`: a row contributes only when it is present (if
-    presence masks exist) and observed (if observation masks exist).
-    Reconstruction at pair ``(t, t+1)`` uses the composed target mask at
-    ``t+1``; consistency uses the composed pair mask. Reductions normalize by
-    contributing-row count, not ``N_max``. Optional :attr:`entity_ids` name the
-    fixed union rows; :attr:`allow_node_churn` must be ``True`` before presence
-    masks may drop entities. This is a **fixed-union** ``N_max`` MVP: unbounded
-    open-world growth and index remapping across unrelated universes are out of
-    scope. Inactive (presence ``False``) rows may be padded zeros (conventional,
-    not enforced here). Downstream training APIs should require at least two
-    snapshots; construction here allows a single snapshot for inspection or
-    prediction-only workflows.
+    This is the input of every model in the package. Build it from an array of shape
+    ``(time, nodes, features)`` with :meth:`from_arrays`, or from a list of PyG ``Data``
+    objects. All snapshots have the same nodes and features. They also share one graph,
+    unless ``allow_dynamic_topology=True`` lets the edges change from step to step.
+    Hyperedges, if present, must be the same in every snapshot.
 
-    The snapshot **collection** is logically immutable after construction:
-    :attr:`snapshots` returns a ``tuple`` that cannot be appended to or
-    replaced in place. Individual ``Data`` objects are **borrowed** (not
-    cloned): in-place mutation of node features or topology on a returned
-    ``Data`` is possible and is not prevented. Callers that need isolation
-    should clone snapshots explicitly.
+    Optional records travel with the snapshots:
+
+    * :attr:`control_inputs`: known inputs. Entry ``t`` acts on the step from ``t`` to
+      ``t + 1``. Shape ``(T, C)`` for one input vector per step, or ``(T, N, C)`` for
+      one per node. :class:`~koopman_graph.env.GraphKoopmanEnv` and
+      :class:`~koopman_graph.baselines.DMDcBaseline` accept only the first.
+    * :attr:`timestamps`: times of the snapshots, for irregular sampling.
+    * :attr:`parameter_trajectory`: known parameters :math:`\\mu_t` of shape
+      ``(T, d_mu)``, used by ``koopman="parametric"``.
+    * :attr:`observation_masks`: which nodes were measured at each step.
+    * :attr:`presence_masks`: which nodes exist at each step. Nodes that come and go
+      need a row for every node that ever appears, and ``allow_node_churn=True``.
+
+    A node can exist without being measured, so the two masks are separate. A row counts
+    in a training loss only if the node exists and was measured, and losses are averaged
+    over the rows that count.
+
+    The sequence itself cannot be changed after construction. The ``Data`` objects are
+    not copied, so changing one in place changes the sequence.
 
     Notes
     -----
-    Read-only views of sequence metadata are exposed as :attr:`snapshots`,
-    :attr:`edge_index`, :attr:`edge_weight`, :attr:`hyperedge_index`,
-    :attr:`hyperedge_weight`, :attr:`has_hyperedges`,
-    :attr:`is_dynamic_topology`, :attr:`control_inputs`, :attr:`has_controls`,
-    :attr:`control_dim`, :attr:`timestamps`, :attr:`has_timestamps`,
-    :attr:`parameter_trajectory`, :attr:`has_parameter_trajectory`,
-    :attr:`observation_masks`, :attr:`has_observation_masks`,
-    :attr:`presence_masks`, :attr:`has_presence_masks`,
-    :attr:`entity_ids`, :attr:`has_entity_ids`, :attr:`allow_node_churn`,
-    :meth:`loss_mask_at`, :meth:`pair_loss_mask`, and :attr:`num_nodes`.
-    :attr:`edge_index` and :attr:`edge_weight` properties are only defined for
-    static-topology sequences; use ``sequence[t].edge_index`` when
-    :attr:`is_dynamic_topology` is ``True``.
+    :attr:`edge_index` and :attr:`edge_weight` exist only when all snapshots share one
+    graph. Otherwise use ``sequence[t].edge_index``. Training needs at least two
+    snapshots; a single one is enough to start a forecast.
+
+    Examples
+    --------
+    Fifty time steps of two features on three nodes in a row, with both edge directions
+    listed:
+
+    >>> import torch
+    >>> from koopman_graph import GraphSnapshotSequence
+    >>> features = torch.randn(50, 3, 2)
+    >>> edge_index = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    >>> sequence = GraphSnapshotSequence.from_arrays(features, edge_index)
+    >>> sequence.num_timesteps, sequence.num_nodes
+    (50, 3)
+    >>> sequence[0].x.shape
+    torch.Size([3, 2])
     """
 
     def __init__(
@@ -119,7 +105,7 @@ class GraphSnapshotSequence:
         entity_ids: Sequence[str | int] | None = None,
         allow_node_churn: bool = False,
     ) -> None:
-        """Initialize from a sequence of graph snapshots.
+        """Check the snapshots and attach the optional records.
 
         Parameters
         ----------
@@ -149,19 +135,17 @@ class GraphSnapshotSequence:
             ``(num_timesteps, num_nodes)``. ``True`` (or ``1``) marks an
             observed node measurement at that snapshot.
         presence_masks : Tensor or None, optional
-            Per-timestep entity presence mask with shape
-            ``(num_timesteps, num_nodes)`` for a fixed union universe
-            ``N_max``. ``True`` (or ``1``) marks that the entity exists at
-            that snapshot. Distinct from :attr:`observation_masks` (measured
-            vs present). Drops require ``allow_node_churn=True``.
+            Which nodes exist at each step, shape ``(num_timesteps, num_nodes)``.
+            ``True`` (or ``1``) marks a node that exists. Masks with absent nodes need
+            ``allow_node_churn=True``.
         entity_ids : sequence of str or int, optional
-            Stable key per universe row (length ``N_max``, unique). Absent
-            keys are unnamed row indices ``0 … N_max - 1``.
+            One unique name per node row. Without it, rows are identified by their
+            index.
         allow_node_churn : bool, optional
-            When ``False`` (default), presence masks that drop any entity
-            raise. When ``True``, presence masks are required and inactive
-            rows may be padded zeros (conventional, not enforced). Fixed-union
-            MVP only — not unbounded growth.
+            Whether nodes may be absent at some steps. When ``True``, ``presence_masks``
+            is required. Rows of absent nodes are usually filled with zeros. The set of
+            all nodes must be known in advance; see
+            :class:`~koopman_graph.data.EntityRemap` to map recordings into it.
         """
         snapshot_list = list(snapshots)
         if allow_dynamic_topology:
@@ -277,8 +261,9 @@ class GraphSnapshotSequence:
         allow_node_churn : bool, optional
             Permit presence drops when ``True``. Default ``False``.
         dtype : torch.dtype, optional
-            Floating dtype used when converting numpy inputs to torch tensors.
-            Default is ``torch.float32``.
+            Type to which features, weights, controls, and parameters are converted,
+            tensors included. Default is ``torch.float32``. Timestamps are stored in
+            ``torch.float64``.
 
         Returns
         -------
@@ -363,8 +348,9 @@ class GraphSnapshotSequence:
         allow_node_churn : bool, optional
             Permit presence drops when ``True``. Default ``False``.
         dtype : torch.dtype, optional
-            Floating dtype used when converting numpy inputs to torch tensors.
-            Default is ``torch.float32``.
+            Type to which features, weights, controls, and parameters are converted,
+            tensors included. Default is ``torch.float32``. Timestamps are stored in
+            ``torch.float64``.
 
         Returns
         -------
@@ -402,14 +388,14 @@ class GraphSnapshotSequence:
 
     @property
     def is_dynamic_topology(self) -> bool:
-        """Return whether snapshots use time-varying ``edge_index``.
+        """Return whether the edges or their weights change between snapshots.
 
         Returns
         -------
         bool
             ``True`` when the sequence was constructed with
-            ``allow_dynamic_topology=True`` and at least one snapshot differs in
-            ``edge_index`` from the first snapshot.
+            ``allow_dynamic_topology=True`` and at least one snapshot has another
+            ``edge_index`` or ``edge_weight`` than the first.
         """
         return self._is_dynamic_topology
 
@@ -511,21 +497,19 @@ class GraphSnapshotSequence:
 
         Parameters
         ----------
-
         index : int
             Source snapshot index for the transition pair.
 
         Returns
         -------
-
         Tensor
-            See summary line.
+            Scalar time gap ``Δt`` in the units of ``timestamps``.
 
         Raises
         ------
-
         ValueError
-            If timestamps are absent or ``index`` is out of range."""
+            If timestamps are absent or ``index`` is out of range.
+        """
         if self._timestamps is None:
             msg = "sequence does not contain timestamps"
             raise ValueError(msg)
@@ -590,12 +574,10 @@ class GraphSnapshotSequence:
 
     @property
     def presence_masks(self) -> Tensor | None:
-        """Return per-timestep entity presence masks when present.
+        """Return which nodes exist at each step, or ``None``.
 
-        Presence marks whether an entity **exists** at a timestep in the fixed
-        union universe (``N_max`` rows). Distinct from
-        :attr:`observation_masks`, which mark whether an existing entity was
-        **measured**.
+        :attr:`observation_masks` record something else: whether an existing node was
+        measured.
 
         Returns
         -------
@@ -736,14 +718,11 @@ class GraphSnapshotSequence:
         return self._presence_masks[index] & self._presence_masks[index + 1]
 
     def loss_mask_at(self, index: int) -> Tensor | None:
-        """Return the contributing-node mask for loss reductions at ``index``.
+        """Return which nodes count in a loss at snapshot ``index``.
 
-        A row contributes only when it is **present** (if
-        :attr:`presence_masks` exist) and **observed** (if
-        :attr:`observation_masks` exist). When neither mask family is
-        attached, returns ``None`` so callers use unmasked MSE (bit-identical
-        to the fixed-cardinality 0.10 path). Masked reductions should
-        normalize by the count of contributing rows, not by ``N_max``.
+        A node counts if it exists (:attr:`presence_masks`) and was measured
+        (:attr:`observation_masks`). Returns ``None`` when the sequence has neither
+        mask. Average over the nodes that count, not over all rows.
 
         Parameters
         ----------
@@ -1080,13 +1059,13 @@ class GraphSnapshotSequence:
         pad: bool = True,
         zero_unobserved: bool = True,
     ) -> GraphSnapshotSequence:
-        """Return a sequence whose features are Hankel-stacked delay windows.
+        """Return a sequence whose node features are stacked past snapshots.
 
         Each output snapshot at position ``i`` stores node features
         ``(num_nodes, n_delays * F)`` built from the source window ending at
         source index ``start + i * stride`` (with optional left zero-padding).
         Topology, controls, timestamps, observation masks, and presence masks
-        are taken from the **end** of each window. Topology changes inside a
+        are taken from the end of each window. Topology changes inside a
         window raise unless :attr:`allow_dynamic_topology` is ``True``.
 
         Parameters
@@ -1146,44 +1125,41 @@ class GraphSnapshotSequence:
 
 
 class HeteroGraphSnapshotSequence:
-    """Container for time-ordered PyG ``HeteroData`` multiplex / typed snapshots.
+    """A time series on a graph with several node or edge types.
 
     Snapshots use PyG ``(src_type, relation, dst_type)`` edge stores. Node
     counts ``N_τ``, feature dims ``F_τ``, and the edge-type set are fixed across
     the sequence. Per-relation ``edge_index`` values are shared unless
     ``allow_dynamic_topology=True``.
 
-    **Multiplex** graphs are the one-node-type case (commonly ``"node"``) with
-    ``|R| >= 1`` edge types. Multiple node types are validated here for the
-    typed path; encode/advance consumers land in later tasks.
+    Use it for systems with different kinds of nodes, such as generators and loads, or
+    different kinds of edges between the same nodes.
 
-    Optional per-type :attr:`observation_masks` mark whether a node was
-    **measured**; optional :attr:`presence_masks` mark whether it **exists**
-    in each type's fixed union. Losses use :meth:`loss_mask_at` /
-    :meth:`pair_loss_mask` (present ∧ observed). Presence drops require
-    ``allow_node_churn=True``.
+    Per-type :attr:`observation_masks` mark which nodes were measured, and
+    :attr:`presence_masks` which nodes exist. A node counts in a loss only if both hold.
+    Absent nodes need ``allow_node_churn=True``.
 
-    There is **no** homogeneous :attr:`edge_index` property. Use
-    :attr:`edge_index_dict` (static topology) or ``sequence[t][edge_type]``.
+    Edges are stored per type: use :attr:`edge_index_dict` for a fixed graph, or
+    ``sequence[t][edge_type]``.
 
-    The snapshot collection is immutable after construction; individual
-    ``HeteroData`` objects are borrowed (not cloned).
+    The sequence cannot be changed after construction. The ``HeteroData`` objects are
+    not copied.
 
     Parameters
     ----------
     snapshots : sequence of HeteroData
         Time-ordered heterogeneous snapshots.
     allow_dynamic_topology : bool, optional
-        When ``True``, permit per-snapshot per-relation ``edge_index``.
-        Default is ``False``.
+        When ``True``, permit ``edge_index`` and ``edge_weight`` per snapshot and
+        relation. Default is ``False``.
     control_inputs : Tensor or mapping of str to Tensor or None, optional
         Global ``(T, C)`` controls, single-type ``(T, N, C)``, or a dict of
         per-type ``(T, C)`` / ``(T, N_τ, C)`` tensors.
     timestamps : Tensor or None, optional
         Strictly increasing timestamps with shape ``(T,)``.
     observation_masks : mapping of str to Tensor or None, optional
-        Per-type masks with shape ``(T, N_τ)`` for every node type
-        (``True`` = measured). Distinct from :attr:`presence_masks`.
+        Masks with shape ``(T, N_τ)`` for every node type. ``True`` marks a measured
+        node.
     presence_masks : mapping of str to Tensor or None, optional
         Per-type entity-existence masks with shape ``(T, N_τ)``. Drops require
         ``allow_node_churn=True``.
@@ -1212,8 +1188,8 @@ class HeteroGraphSnapshotSequence:
             ``N_τ``, ``F_τ``, and edge-type set. Topology is shared unless
             ``allow_dynamic_topology=True``.
         allow_dynamic_topology : bool, optional
-            When ``True``, permit per-snapshot per-relation ``edge_index``.
-            Default is ``False``.
+            When ``True``, permit ``edge_index`` and ``edge_weight`` per snapshot
+            and relation. Default is ``False``.
         control_inputs : Tensor or mapping of str to Tensor or None, optional
             Global ``(T, C)`` controls, single-type ``(T, N, C)``, or a dict of
             per-type ``(T, C)`` / ``(T, N_τ, C)`` tensors.
@@ -1225,6 +1201,16 @@ class HeteroGraphSnapshotSequence:
             Per-type entity-existence masks with shape ``(T, N_τ)``.
         allow_node_churn : bool, optional
             Permit presence drops when ``True``. Default ``False``.
+
+        Raises
+        ------
+        TypeError
+            If a snapshot is not a ``HeteroData`` object.
+        ValueError
+            If there are no snapshots, nodes, features, or edge types differ between
+            snapshots, edges differ without ``allow_dynamic_topology``, controls,
+            timestamps, or masks have a wrong shape, or a node is absent without
+            ``allow_node_churn``.
         """
         snapshot_list = list(snapshots)
         for idx, snapshot in enumerate(snapshot_list):
@@ -1425,7 +1411,7 @@ class HeteroGraphSnapshotSequence:
 
     @property
     def is_dynamic_topology(self) -> bool:
-        """Return whether any relation uses time-varying ``edge_index``.
+        """Return whether the edges or weights of any relation change.
 
         Returns
         -------
@@ -1626,12 +1612,10 @@ class HeteroGraphSnapshotSequence:
 
     @property
     def presence_masks(self) -> dict[str, Tensor] | None:
-        """Return per-type entity presence masks when present.
+        """Return which nodes of each type exist at each step, or ``None``.
 
-        Presence marks whether an entity **exists** at a timestep in each
-        type's fixed union (``N_τ`` rows). Distinct from
-        :attr:`observation_masks`, which mark whether an existing entity was
-        **measured**.
+        :attr:`observation_masks` record something else: whether an existing node was
+        measured.
 
         Returns
         -------
@@ -1728,13 +1712,11 @@ class HeteroGraphSnapshotSequence:
         return self._allow_node_churn
 
     def loss_mask_at(self, index: int) -> dict[str, Tensor] | None:
-        """Return per-type contributing-node masks for losses at ``index``.
+        """Return, for each type, which nodes count in a loss at ``index``.
 
-        A row contributes only when it is **present** (if
-        :attr:`presence_masks` exist) and **observed** (if
-        :attr:`observation_masks` exist). When neither mask family is
-        attached, returns ``None`` so callers use unmasked MSE (bit-identical
-        to the fixed-cardinality 0.10 path).
+        A node counts if it exists (:attr:`presence_masks`) and was measured
+        (:attr:`observation_masks`). Returns ``None`` when the sequence has neither
+        mask.
 
         Parameters
         ----------

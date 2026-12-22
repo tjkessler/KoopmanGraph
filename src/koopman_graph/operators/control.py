@@ -1,13 +1,19 @@
-"""Shared additive / bilinear control helpers for Koopman operators."""
+"""Additive and bilinear control terms shared by all operators."""
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
 from typing import Literal
 
 import torch
 from torch import Tensor, nn
 
+from koopman_graph.operators._cache import MatrixCache
+
 ControlMode = Literal["additive", "bilinear"]
+
+_LOW_RANK_INIT_STD = 0.1
 
 
 def validate_control_mode(
@@ -17,24 +23,23 @@ def validate_control_mode(
     bilinear_rank: int | None,
     latent_dim: int,
 ) -> None:
-    """Validate control-mode settings for operator construction.
+    """Check that the control settings of an operator are consistent.
 
     Parameters
     ----------
     control_dim : int
-        Exogenous control dimension (``0`` disables control).
+        Number of control inputs. ``0`` means no control.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the step.
     bilinear_rank : int or None
-        Optional low-rank factor size for bilinear ``N_i``. ``None`` means
-        full-rank ``N_i``.
+        Rank of the bilinear matrices ``N_i``, or ``None`` for full matrices.
     latent_dim : int
-        Latent state dimension.
+        Width of the latent state.
 
     Raises
     ------
     ValueError
-        If the mode / rank combination is invalid.
+        If the settings contradict each other.
     """
     if control_mode not in {"additive", "bilinear"}:
         msg = f"control_mode must be 'additive' or 'bilinear', got {control_mode!r}"
@@ -63,21 +68,21 @@ def broadcast_control_term(
     *,
     latent_dim: int,
 ) -> Tensor:
-    """Broadcast a global control offset to match latent state shape.
+    """Expand a control term shared by all nodes to the shape of ``z``.
 
     Parameters
     ----------
     z : Tensor
         Latent states with shape ``(..., latent_dim)``.
     control_term : Tensor
-        Global control offset with shape ``(latent_dim,)``.
+        Term with shape ``(latent_dim,)``.
     latent_dim : int
-        Latent dimension (trailing axis of ``z`` / ``control_term``).
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Broadcast control offset with the same shape as ``z``.
+        Term with the shape of ``z``.
     """
     view_shape = (1,) * (z.ndim - 1) + (latent_dim,)
     return control_term.view(view_shape).expand_as(z)
@@ -90,33 +95,31 @@ def map_control_term(
     control_dim: int,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Map control inputs to a latent-space offset ``u @ B``.
+    """Return the additive control term ``u @ B``.
 
     Parameters
     ----------
     u : Tensor
-        Global control with shape ``(control_dim,)`` or per-node control
-        with shape ``(num_nodes, control_dim)``.
+        Control with shape ``(control_dim,)`` for all nodes, or
+        ``(num_nodes, control_dim)`` per node.
     control_matrix : Tensor or None
-        Control matrix ``B`` with shape ``(control_dim, latent_dim)``.
-        May be ``None`` when ``control_dim == 0`` (raises immediately).
+        Control matrix ``B`` with shape ``(control_dim, latent_dim)``, or ``None``
+        without control.
     control_dim : int
-        Expected control dimension (must be ``> 0``).
+        Number of control inputs.
     num_nodes : int or None, optional
-        Expected node count when ``u`` is per-node. Used for validation
-        only.
+        Number of nodes, used to check a per-node ``u``.
 
     Returns
     -------
     Tensor
-        Latent offset with shape ``(latent_dim,)`` for global control or
-        ``(num_nodes, latent_dim)`` for per-node control.
+        Offset with shape ``(latent_dim,)`` or ``(num_nodes, latent_dim)``.
 
     Raises
     ------
     ValueError
-        If ``control_dim`` is zero, ``u`` has invalid shape, or per-node
-        ``u`` does not match ``num_nodes``.
+        If ``control_dim`` is zero, ``control_matrix`` is missing, or ``u`` has the
+        wrong shape.
     """
     if control_dim == 0:
         msg = "control_term requires control_dim > 0"
@@ -163,48 +166,41 @@ def write_dense_operator_parameters(
     bilinear_matrices: Tensor | None = None,
     matrix_label: str = "matrix",
 ) -> None:
-    """Write dense operator and optional control parameters in place.
-
-    Copies ``matrix`` into ``dense_param`` under ``torch.no_grad()``. When
-    ``control_dim > 0``, also validates and copies ``control_matrix`` into
-    ``control_parameter`` (``B``) and, for full-rank bilinear mode,
-    ``bilinear_matrices`` into ``bilinear_parameter`` (``N``).
+    """Overwrite a dense operator, and its control matrices if there are any.
 
     Parameters
     ----------
     dense_param : Tensor
-        Learnable dense operator buffer (``K`` or ``L``) to overwrite.
+        Parameter that stores ``K`` or ``L``.
     matrix : Tensor
-        Dense operator with shape ``(latent_dim, latent_dim)``.
+        New value with shape ``(latent_dim, latent_dim)``.
     control_dim : int
-        Exogenous control dimension (``0`` disables control write-back).
+        Number of control inputs. ``0`` means no control.
     latent_dim : int
-        Latent state dimension.
+        Width of the latent state.
     control_mode : {"additive", "bilinear"}
-        Control coupling mode.
+        How controls enter the step.
     bilinear_rank : int or None
-        Low-rank factor size, or ``None`` for full-rank ``N``.
+        Rank of the bilinear matrices, or ``None`` for full matrices.
     control_parameter : Tensor or None, optional
-        Learnable ``B`` parameter. Required when ``control_dim > 0``.
+        Parameter that stores ``B``. Required when ``control_dim > 0``.
     bilinear_parameter : Tensor or None, optional
-        Learnable full-rank ``N`` parameter. Required when writing bilinear
-        couplings.
+        Parameter that stores the full matrices ``N``.
     control_matrix : Tensor or None, optional
-        Dense control matrix ``B`` with shape
-        ``(control_dim, latent_dim)``. Required when ``control_dim > 0``.
+        New ``B`` with shape ``(control_dim, latent_dim)``. Required when
+        ``control_dim > 0``.
     bilinear_matrices : Tensor or None, optional
-        Full-rank bilinear stack ``N`` with shape
-        ``(control_dim, latent_dim, latent_dim)``. Required when
-        ``control_mode="bilinear"`` and ``bilinear_rank is None``.
+        New ``N`` with shape ``(control_dim, latent_dim, latent_dim)``. Required when
+        ``control_mode="bilinear"`` and ``bilinear_rank`` is ``None``.
     matrix_label : str, optional
-        Noun used in shape error messages (``"matrix"`` or
-        ``"generator"``). Default is ``"matrix"``.
+        Name of ``matrix`` in error messages. Default is ``"matrix"``.
 
     Raises
     ------
     ValueError
-        If shapes are invalid or control / bilinear write-back arguments
-        are inconsistent with ``control_dim`` / ``control_mode``.
+        If a shape is wrong, a control argument is missing or not applicable, or
+        ``control_mode="bilinear"`` is used with a ``bilinear_rank``. Low-rank factors
+        cannot be overwritten.
     """
     if matrix.shape != (latent_dim, latent_dim):
         msg = (
@@ -213,60 +209,53 @@ def write_dense_operator_parameters(
         )
         raise ValueError(msg)
 
-    with torch.no_grad():
-        dense_param.copy_(matrix.to(device=dense_param.device, dtype=dense_param.dtype))
-        if control_dim > 0:
-            if control_parameter is None:
-                msg = "control_parameter is required when control_dim > 0"
-                raise ValueError(msg)
-            if control_matrix is None:
-                msg = "control_matrix is required when control_dim > 0"
-                raise ValueError(msg)
-            expected = (control_dim, latent_dim)
-            if control_matrix.shape != expected:
-                msg = (
-                    f"Expected control_matrix shape {expected}, "
-                    f"got {tuple(control_matrix.shape)}"
-                )
-                raise ValueError(msg)
-            control_parameter.copy_(
-                control_matrix.to(
-                    device=control_parameter.device,
-                    dtype=control_parameter.dtype,
-                )
-            )
-            if control_mode == "bilinear":
-                if bilinear_rank is not None:
-                    msg = (
-                        "set_dense_matrix bilinear_matrices writeback "
-                        "requires bilinear_rank=None (full-rank N)"
-                    )
-                    raise ValueError(msg)
-                if bilinear_matrices is None:
-                    msg = "bilinear_matrices is required when control_mode='bilinear'"
-                    raise ValueError(msg)
-                if bilinear_parameter is None:
-                    msg = "bilinear_parameter is required when control_mode='bilinear'"
-                    raise ValueError(msg)
-                expected_n = (control_dim, latent_dim, latent_dim)
-                if bilinear_matrices.shape != expected_n:
-                    msg = (
-                        f"Expected bilinear_matrices shape {expected_n}, "
-                        f"got {tuple(bilinear_matrices.shape)}"
-                    )
-                    raise ValueError(msg)
-                bilinear_parameter.copy_(
-                    bilinear_matrices.to(
-                        device=bilinear_parameter.device,
-                        dtype=bilinear_parameter.dtype,
-                    )
-                )
-            elif bilinear_matrices is not None:
-                msg = "bilinear_matrices provided to an additive-control operator"
-                raise ValueError(msg)
-        elif control_matrix is not None or bilinear_matrices is not None:
-            msg = "control_matrix provided to an uncontrolled operator"
+    # Check everything before the first write, so an error changes nothing.
+    writes = [(dense_param, matrix)]
+    if control_dim > 0:
+        if control_parameter is None:
+            msg = "control_parameter is required when control_dim > 0"
             raise ValueError(msg)
+        if control_matrix is None:
+            msg = "control_matrix is required when control_dim > 0"
+            raise ValueError(msg)
+        expected = (control_dim, latent_dim)
+        if control_matrix.shape != expected:
+            msg = (
+                f"Expected control_matrix shape {expected}, "
+                f"got {tuple(control_matrix.shape)}"
+            )
+            raise ValueError(msg)
+        writes.append((control_parameter, control_matrix))
+        if control_mode == "bilinear":
+            if bilinear_rank is not None:
+                msg = (
+                    "set_dense_matrix bilinear_matrices writeback "
+                    "requires bilinear_rank=None (full-rank N)"
+                )
+                raise ValueError(msg)
+            if bilinear_matrices is None:
+                msg = "bilinear_matrices is required when control_mode='bilinear'"
+                raise ValueError(msg)
+            if bilinear_parameter is None:
+                msg = "bilinear_parameter is required when control_mode='bilinear'"
+                raise ValueError(msg)
+            expected_n = (control_dim, latent_dim, latent_dim)
+            if bilinear_matrices.shape != expected_n:
+                msg = (
+                    f"Expected bilinear_matrices shape {expected_n}, "
+                    f"got {tuple(bilinear_matrices.shape)}"
+                )
+                raise ValueError(msg)
+            writes.append((bilinear_parameter, bilinear_matrices))
+        elif bilinear_matrices is not None:
+            msg = "bilinear_matrices provided to an additive-control operator"
+            raise ValueError(msg)
+    elif control_matrix is not None or bilinear_matrices is not None:
+        msg = "control_matrix provided to an uncontrolled operator"
+        raise ValueError(msg)
+    with torch.no_grad():
+        for parameter, value in writes:
+            parameter.copy_(value.to(device=parameter.device, dtype=parameter.dtype))
 
 
 def allocate_bilinear_parameters(
@@ -276,23 +265,23 @@ def allocate_bilinear_parameters(
     latent_dim: int,
     bilinear_rank: int | None,
 ) -> None:
-    """Allocate learnable bilinear factors on ``module``.
+    """Create the parameters of the bilinear matrices on ``module``.
 
-    Full-rank mode registers ``N`` with shape
-    ``(control_dim, latent_dim, latent_dim)``. Low-rank mode registers
-    ``P`` / ``Q`` with shape ``(control_dim, latent_dim, bilinear_rank)``
-    such that ``N_i = P_i @ Q_i.T``.
+    Without ``bilinear_rank`` this is ``N`` with shape
+    ``(control_dim, latent_dim, latent_dim)``. With it, ``P`` and ``Q`` with shape
+    ``(control_dim, latent_dim, bilinear_rank)`` give ``N_i = P_i Q_i^T``. The values
+    are not set; call :func:`reset_bilinear_parameters` next.
 
     Parameters
     ----------
     module : nn.Module
-        Operator module that will own the parameters.
+        Operator that will own the parameters.
     control_dim : int
-        Number of control channels.
+        Number of control inputs.
     latent_dim : int
-        Latent dimension.
+        Width of the latent state.
     bilinear_rank : int or None
-        Low-rank size, or ``None`` for full-rank ``N``.
+        Rank of the factors, or ``None`` for full matrices.
     """
     if bilinear_rank is None:
         module.register_parameter(
@@ -311,12 +300,15 @@ def allocate_bilinear_parameters(
 
 
 def reset_bilinear_parameters(module: nn.Module) -> None:
-    """Zero-initialize bilinear factors on ``module`` when present.
+    """Reset the bilinear parameters of ``module`` so that every ``N_i`` is zero.
+
+    Of the low-rank factors only ``P`` is set to zero. ``Q`` starts small and random,
+    because two zero factors would never receive a gradient.
 
     Parameters
     ----------
     module : nn.Module
-        Operator that may own ``N`` or ``P`` / ``Q``.
+        Operator that may own ``N``, or ``P`` and ``Q``.
     """
     bilinear_n = getattr(module, "N", None)
     if isinstance(bilinear_n, nn.Parameter):
@@ -326,30 +318,29 @@ def reset_bilinear_parameters(module: nn.Module) -> None:
     bilinear_q = getattr(module, "Q", None)
     if isinstance(bilinear_p, nn.Parameter) and isinstance(bilinear_q, nn.Parameter):
         nn.init.zeros_(bilinear_p)
-        nn.init.zeros_(bilinear_q)
+        nn.init.normal_(bilinear_q, std=_LOW_RANK_INIT_STD)
 
 
 def bilinear_coupling_tensor(module: nn.Module) -> Tensor:
-    """Assemble full bilinear couplings ``N`` with shape ``(C, D, D)``.
+    """Return the bilinear matrices ``N`` with shape ``(control_dim, d, d)``.
 
-    Low-rank ``P`` / ``Q`` factors reuse an ephemeral einsum cache on
-    ``module`` while ``P._version`` and ``Q._version`` are unchanged.
-    Full-rank ``N`` is returned directly (no cache).
+    Low-rank factors are multiplied out. The product is reused until ``P`` or ``Q``
+    changes.
 
     Parameters
     ----------
     module : nn.Module
-        Operator owning full-rank ``N`` or low-rank ``P`` / ``Q``.
+        Operator that owns ``N``, or ``P`` and ``Q``.
 
     Returns
     -------
     Tensor
-        Couplings with shape ``(control_dim, latent_dim, latent_dim)``.
+        Matrices with shape ``(control_dim, latent_dim, latent_dim)``.
 
     Raises
     ------
     AttributeError
-        If neither full-rank nor low-rank factors are present.
+        If ``module`` has no bilinear parameters.
     """
     bilinear_n = getattr(module, "N", None)
     if isinstance(bilinear_n, Tensor):
@@ -357,16 +348,13 @@ def bilinear_coupling_tensor(module: nn.Module) -> Tensor:
     bilinear_p = getattr(module, "P", None)
     bilinear_q = getattr(module, "Q", None)
     if isinstance(bilinear_p, Tensor) and isinstance(bilinear_q, Tensor):
-        key = (bilinear_p._version, bilinear_q._version)
-        cached = getattr(module, "_bilinear_coupling_cache", None)
-        cached_key = getattr(module, "_bilinear_coupling_cache_key", None)
-        if cached is not None and cached_key == key:
+        cache = module.__dict__.setdefault("_bilinear_coupling_cache", MatrixCache())
+        cached = cache.get((bilinear_p, bilinear_q))
+        if cached is not None:
             return cached
         # N_i = P_i @ Q_i.T  →  (D, R) @ (R, D) = (D, D)
         coupling = torch.einsum("cdr,cer->cde", bilinear_p, bilinear_q)
-        module._bilinear_coupling_cache = coupling
-        module._bilinear_coupling_cache_key = key
-        return coupling
+        return cache.put(coupling, (bilinear_p, bilinear_q))
     msg = f"{type(module).__name__} has no bilinear factors (N or P/Q)"
     raise AttributeError(msg)
 
@@ -376,28 +364,27 @@ def bilinear_state_control_term(
     control: Tensor,
     coupling: Tensor,
 ) -> Tensor:
-    """Compute ``sum_i u[..., i] * (z @ N_i.T)``.
+    """Return the bilinear control term ``sum_i u[..., i] * (z @ N_i.T)``.
 
     Parameters
     ----------
     z : Tensor
         Latent states with shape ``(..., latent_dim)``.
     control : Tensor
-        Global control ``(control_dim,)`` or per-node
-        ``(num_nodes, control_dim)`` aligned with ``z``'s node axis.
+        Control with shape ``(control_dim,)`` for all nodes, or
+        ``(num_nodes, control_dim)``, whose rows match the nodes of ``z``.
     coupling : Tensor
-        Bilinear matrices ``N`` with shape
-        ``(control_dim, latent_dim, latent_dim)``.
+        Bilinear matrices ``N`` with shape ``(control_dim, latent_dim, latent_dim)``.
 
     Returns
     -------
     Tensor
-        Bilinear contribution with the same shape as ``z``.
+        Term with the shape of ``z``.
 
     Raises
     ------
     ValueError
-        If ``control`` rank/shape is incompatible with ``z``.
+        If the shape of ``control`` does not fit ``z``.
     """
     if control.ndim == 1:
         # sum_c u_c * (z @ N_c.T) = einsum('c,...d,ced->...e', u, z, N)
@@ -430,26 +417,26 @@ def effective_bilinear_matrix(
     control: Tensor,
     coupling: Tensor,
 ) -> Tensor:
-    """Return ``base + sum_i u_i N_i`` for a **global** control vector.
+    """Return ``base + sum_i u_i N_i`` for a control that acts on all nodes.
 
     Parameters
     ----------
     base : Tensor
-        Base operator ``K`` or generator ``L`` with shape ``(D, D)``.
+        Matrix ``K`` or ``L`` with shape ``(d, d)``.
     control : Tensor
-        Global control with shape ``(control_dim,)``.
+        Control with shape ``(control_dim,)``.
     coupling : Tensor
-        Bilinear couplings with shape ``(control_dim, D, D)``.
+        Bilinear matrices with shape ``(control_dim, d, d)``.
 
     Returns
     -------
     Tensor
-        Effective matrix with shape ``(D, D)``.
+        Matrix with shape ``(d, d)``.
 
     Raises
     ------
     ValueError
-        If ``control`` is not a 1-D global vector.
+        If ``control`` is not a vector.
     """
     if control.ndim != 1:
         msg = (
@@ -465,26 +452,26 @@ def per_node_effective_bilinear_matrices(
     control: Tensor,
     coupling: Tensor,
 ) -> Tensor:
-    """Return per-node ``base + sum_c u[n, c] N_c`` self blocks.
+    """Return ``base + sum_c u[n, c] N_c`` for every node ``n``.
 
     Parameters
     ----------
     base : Tensor
-        Shared base operator ``K`` or generator ``L`` with shape ``(D, D)``.
+        Matrix ``K`` or ``L`` with shape ``(d, d)``.
     control : Tensor
-        Per-node control with shape ``(num_nodes, control_dim)``.
+        Control with shape ``(num_nodes, control_dim)``.
     coupling : Tensor
-        Bilinear couplings with shape ``(control_dim, D, D)``.
+        Bilinear matrices with shape ``(control_dim, d, d)``.
 
     Returns
     -------
     Tensor
-        Node-specific self blocks with shape ``(num_nodes, D, D)``.
+        Matrices with shape ``(num_nodes, d, d)``.
 
     Raises
     ------
     ValueError
-        If ``control`` is not a 2-D per-node layout.
+        If ``control`` does not have two dimensions.
     """
     if control.ndim != 2:
         msg = (
@@ -493,3 +480,40 @@ def per_node_effective_bilinear_matrices(
         )
         raise ValueError(msg)
     return base + torch.einsum("nc,cde->nde", control, coupling)
+
+
+def all_or_nothing(method: Callable[..., None]) -> Callable[..., None]:
+    """Undo the writes of a method that raises an error halfway.
+
+    Parameters
+    ----------
+    method : callable
+        Method of a module that overwrites its parameters.
+
+    Returns
+    -------
+    callable
+        Method that leaves all parameters as they were if it raises.
+    """
+
+    @functools.wraps(method)
+    def wrapped(self: nn.Module, *args: object, **kwargs: object) -> None:
+        """Call the method, and restore the parameters after an error.
+
+        Parameters
+        ----------
+        self : nn.Module
+            The module.
+        *args, **kwargs
+            Arguments of the method.
+        """
+        before = [(p, p.detach().clone()) for p in self.parameters()]
+        try:
+            method(self, *args, **kwargs)
+        except Exception:
+            with torch.no_grad():
+                for parameter, value in before:
+                    parameter.copy_(value)
+            raise
+
+    return wrapped

@@ -1,24 +1,7 @@
-"""Optional Ray helpers for parallel ensemble **member** fits.
+"""Train the members of an ensemble in parallel with Ray.
 
-Embarrassingly parallel member training for
-:class:`~koopman_graph.uq.EnsembleGraphKoopmanModel`. Each Ray task builds a
-member from a factory, runs single-process ``fit``, and returns
-``(state_dict, FitHistory)``. Default ensemble fitting remains sequential.
-
-Ray is imported lazily so :mod:`koopman_graph.distributed` stays importable
-without the ``[ray]`` extra until this submodule is used.
-
-Notes
------
-Prefer module-level ``member_factory`` callables (cloudpickle-friendly).
-This path does **not** change UQ coverage guarantees — members remain
-independent fits. It does **not** shard one model across GPUs.
-
-For multi-GPU *model* training prefer
-:func:`~koopman_graph.distributed.run_ddp_fit_loop` or
-:func:`~koopman_graph.distributed.fit_with_fabric` (recommended defaults).
-Optional Ray Train model-DDP orchestration is
-:func:`~koopman_graph.distributed.run_ray_train_fit_loop` — a separate API.
+Every member is trained by its own Ray task in a single process. To train one model on
+several GPUs, use :func:`~koopman_graph.distributed.run_ddp_fit_loop`.
 """
 
 from __future__ import annotations
@@ -35,28 +18,27 @@ __all__ = ["fit_ensemble_with_ray"]
 
 _RAY_INSTALL_HINT = 'pip install "koopman-graph[ray]"'
 
-# Avoid importing ``koopman_graph.model`` here — ``GraphKoopmanModel.fit``
-# lazy-imports this package and a top-level model import would cycle.
+# GraphKoopmanModel.fit imports this package, so a module-level import of
+# koopman_graph.model would be circular.
 MemberFactory = Callable[[], Any]
 
 
 def _prefer_driver_interpreter_for_uv_run() -> None:
-    """Disable Ray's ``uv run`` worker rewrite when unset.
+    """Keep Ray workers on the Python interpreter of the driver.
 
-    Under ``uv run --no-sync`` after ``uv sync``, Ray's default UV runtime-env
-    hook rewrites workers as ``uv run ... python`` and can miss the synced
-    project environment (``ModuleNotFoundError: ray``). Prefer the driver
-    interpreter via :func:`_ray_init_kwargs` instead.
+    Under ``uv run``, Ray restarts workers with ``uv run ... python``, which can miss
+    the installed environment (``ModuleNotFoundError: ray``). This turns that behavior
+    off unless the user has set it.
 
     Notes
     -----
-    Must run before ``import ray`` so Ray reads the flag at import time.
+    Must run before ``import ray``, which reads the setting.
     """
     os.environ.setdefault("RAY_ENABLE_UV_RUN_RUNTIME_ENV", "0")
 
 
 def _import_ray() -> Any:
-    """Import the ``ray`` package with an actionable install hint.
+    """Import ``ray`` or explain how to install it.
 
     Returns
     -------
@@ -84,23 +66,19 @@ def _ray_init_kwargs(
     ray_address: str | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
-    """Build ``ray.init`` kwargs that keep workers on the driver interpreter.
-
-    Pinning ``runtime_env['py_executable']`` to :data:`sys.executable` keeps
-    local workers aligned with the driver when Ray's ``uv run`` rewrite is
-    disabled (see :func:`_prefer_driver_interpreter_for_uv_run`).
+    """Return arguments for ``ray.init`` that keep workers on this interpreter.
 
     Parameters
     ----------
     ray_address : str or None, optional
-        Optional Ray cluster address forwarded as ``address=...``.
+        Address of a Ray cluster.
     **extra
-        Additional ``ray.init`` keyword arguments (for example ``num_cpus``).
+        More arguments for ``ray.init``, for example ``num_cpus``.
 
     Returns
     -------
     dict of str to object
-        Keyword arguments suitable for ``ray.init(**kwargs)``.
+        Arguments for ``ray.init(**kwargs)``.
     """
     _prefer_driver_interpreter_for_uv_run()
     kwargs: dict[str, Any] = {
@@ -119,26 +97,25 @@ def _fit_member_task(
     seed: int | None,
     fit_kwargs: dict[str, Any],
 ) -> tuple[dict[str, Any], FitHistory]:
-    """Fit one ensemble member inside a Ray worker.
+    """Train one ensemble member in a Ray worker.
 
     Parameters
     ----------
     member_factory : callable
-        Zero-argument factory returning a fresh trainable Koopman model
-        (typically :class:`~koopman_graph.model.GraphKoopmanModel`).
+        Function without arguments that returns a new model.
     data_ref : object
-        Training input (often a Ray ObjectRef resolved by the runtime).
+        Training data, or a Ray reference to them.
     seed : int or None
-        Optional ``torch.manual_seed`` value before construction / fit.
+        Random seed set before the model is created.
     fit_kwargs : dict
-        Keyword arguments forwarded to ``member.fit``.
+        Arguments for ``fit``.
 
     Returns
     -------
     state_dict : dict
-        CPU ``state_dict`` of the fitted member.
+        Weights of the trained member, on the CPU.
     history : FitHistory
-        Per-member training history.
+        Training history of the member.
     """
     import torch
 
@@ -163,52 +140,46 @@ def fit_ensemble_with_ray(
     ray_address: str | None = None,
     **fit_kwargs: Any,
 ) -> tuple[list[dict[str, Any]], list[FitHistory]]:
-    """Fit independent ensemble members as Ray tasks.
+    """Train ensemble members in parallel, one Ray task per member.
+
+    :meth:`~koopman_graph.uq.EnsembleGraphKoopmanModel.fit` with
+    ``parallel_backend="ray"`` calls this function and loads the weights. Needs ``pip
+    install "koopman-graph[ray]"``.
 
     Parameters
     ----------
     member_factory : callable
-        Zero-argument callable returning a fresh trainable Koopman model
-        (typically :class:`~koopman_graph.model.GraphKoopmanModel`). Prefer
-        a **module-level** function so Ray's cloudpickle can serialize it.
-    data_sequence
-        Training input forwarded to each member's ``fit`` (put once via
-        ``ray.put``). Accepts the same homogeneous or multiplex
-        snapshot sequences / multi-trajectory inputs as single-process
-        ``fit``.
+        Function without arguments that returns a new
+        :class:`~koopman_graph.model.GraphKoopmanModel`. Define it at module level so
+        that Ray can send it to its workers.
+    data_sequence : GraphSnapshotSequence, MultiTrajectory, or sequence of Data
+        Training data, as for :meth:`~koopman_graph.model.GraphKoopmanModel.fit`.
     num_members : int
-        Ensemble size (must be >= 1).
+        Number of members, at least 1.
     seeds : sequence of int or None, optional
-        One seed per member. When omitted, uses ``0 .. num_members-1``.
+        One seed per member. ``None`` (default) uses ``0, 1, ..., num_members - 1``.
     ray_address : str or None, optional
-        Passed to ``ray.init(address=...)`` only when Ray is not already
-        initialized. Default ``None`` starts / joins a local runtime.
+        Address of a Ray cluster. ``None`` (default) uses the local machine. Ignored
+        when Ray is already running.
     **fit_kwargs
-        Forwarded unchanged to each member's ``fit`` (must not include
-        ``parallel_backend`` / ``member_factory``).
+        Arguments for the ``fit`` method of each member. ``parallel_backend`` and
+        ``member_factory`` are refused.
 
     Returns
     -------
     state_dicts : list of dict
-        Per-member ``state_dict`` values in member order (CPU tensors).
+        Weights of each member, on the CPU, in member order.
     histories : list of FitHistory
-        Per-member training histories in member order.
+        Training history of each member.
 
     Raises
     ------
     ImportError
         If Ray is not installed.
     ValueError
-        If ``num_members < 1`` or ``seeds`` length mismatches.
-
-    Notes
-    -----
-    Does not claim new predictive-coverage guarantees relative to sequential
-    ensemble fits. This API parallelizes *members* only. For multi-GPU *model*
-    training prefer
-    :func:`~koopman_graph.distributed.run_ddp_fit_loop` /
-    :func:`~koopman_graph.distributed.fit_with_fabric`, or optional
-    :func:`~koopman_graph.distributed.run_ray_train_fit_loop`.
+        If ``num_members`` is below 1 or the number of seeds is wrong.
+    TypeError
+        If ``fit_kwargs`` contains ``parallel_backend`` or ``member_factory``.
     """
     if num_members < 1:
         msg = f"num_members must be >= 1; got {num_members}"

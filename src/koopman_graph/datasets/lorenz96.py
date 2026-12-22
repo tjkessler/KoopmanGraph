@@ -39,10 +39,11 @@ def _validate_positive_int(name: str, value: int, *, minimum: int = 1) -> None:
 
 
 class Lorenz96GraphBenchmark:
-    """Lorenz-96 chaotic system mapped onto a ring graph.
+    """Simulated Lorenz-96 system, a chaotic model on a ring of nodes.
 
-    Each node stores one Lorenz-96 state variable. Nearest-neighbor coupling in
-    the ODE matches the cyclic ring topology used for message passing.
+    Each node stores one variable. The equation couples node ``i`` to ``i+1``,
+    ``i-1``, and ``i-2``, but the ring links only the nearest nodes, so a model
+    needs two hops to see every term.
 
     Notes
     -----

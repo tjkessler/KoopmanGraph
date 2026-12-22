@@ -9,6 +9,7 @@ from torch_geometric.data import Data
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     check_initial_graph,
+    check_training_data,
     copy_topology,
     fit_row_operator,
     flatten_snapshots,
@@ -23,16 +24,14 @@ from koopman_graph.spectrum_types import KoopmanSpectrum, compute_spectrum
 
 
 class DMDBaseline(ClassicalBaseline):
-    """Dynamic Mode Decomposition baseline on flattened node states.
+    """Dynamic mode decomposition: one linear map for the whole flattened network.
 
-    ``DMDBaseline`` ignores graph message passing: each graph snapshot is
-    reshaped into one vector and a linear map is fit by least squares. The
-    learned operator follows the package convention ``x_next = x @ K.T``.
-
-    Satisfies :class:`~koopman_graph.protocols.ForecastModel` and the narrower
-    :class:`~koopman_graph.protocols.UncontrolledForecastModel` peer set.
-    ``predict`` accepts a PyG ``Data`` snapshot only (not raw feature tensors)
-    and does not take controls or future topologies.
+    Each snapshot becomes one vector of length ``num_nodes * in_channels``, and ``x_next
+    = x @ K.T`` is fitted by least squares. Edges are ignored. Use it for clean, linear
+    data on a fixed set of nodes. With measurement noise, prefer
+    :class:`~koopman_graph.baselines.OptDMDBaseline` or
+    :class:`~koopman_graph.baselines.TLSDMDBaseline`; for few snapshots or other graphs,
+    use :class:`~koopman_graph.baselines.GraphDMDBaseline`.
 
     Parameters
     ----------
@@ -43,6 +42,19 @@ class DMDBaseline(ClassicalBaseline):
         Optional truncated-SVD rank for the data matrix. ``None`` uses the full
         least-squares solution. ``"auto"`` selects the Gavish–Donoho
         unknown-``σ`` median hard threshold. Default is ``None``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph.baselines import DMDBaseline
+    >>> from koopman_graph.datasets import SyntheticDynamicGraphBenchmark
+    >>> sequence = SyntheticDynamicGraphBenchmark.generate(
+    ...     num_nodes=4, num_timesteps=40, in_channels=1, seed=0
+    ... )
+    >>> model = DMDBaseline(time_step=0.1).fit(sequence)
+    >>> forecast = model.predict(sequence[0], steps=5)
+    >>> torch.allclose(forecast[-1].x, sequence[5].x, atol=1e-4)
+    True
     """
 
     def _is_fitted(self) -> bool:
@@ -59,7 +71,7 @@ class DMDBaseline(ClassicalBaseline):
         self,
         sequence: GraphSnapshotSequence | Sequence[Data],
     ) -> DMDBaseline:
-        """Fit the DMD operator from consecutive graph snapshots.
+        """Fit the operator to consecutive snapshots.
 
         Parameters
         ----------
@@ -69,11 +81,7 @@ class DMDBaseline(ClassicalBaseline):
         Returns
         -------
         DMDBaseline
-            The fitted baseline (``self``) for sklearn-style chaining. Unlike
-            :meth:`~koopman_graph.model.GraphKoopmanModel.fit`, which returns
-            :class:`~koopman_graph.training.FitHistory`, classical baselines
-            return ``self``; see the ``ForecastModel`` call-site matrix in
-            :doc:`architecture`.
+            The fitted baseline itself, so calls can be chained.
 
         Raises
         ------
@@ -82,6 +90,7 @@ class DMDBaseline(ClassicalBaseline):
             topology, or rank is invalid.
         """
         resolved = resolve_sequence(sequence)
+        check_training_data(resolved)
         require_static_topology(resolved)
         if resolved.num_timesteps < 2:
             msg = "DMDBaseline.fit requires at least two snapshots"
@@ -97,12 +106,9 @@ class DMDBaseline(ClassicalBaseline):
         return self
 
     def predict(self, initial_graph: Data, steps: int) -> list[Data]:
-        """Autoregressively predict future graph snapshots (Data-only).
+        """Forecast ``steps`` snapshots from an initial snapshot.
 
-        Uncontrolled peer call site shared with :class:`EDMDBaseline` and
-        :class:`~koopman_graph.model.GraphKoopmanModel` when the latter is
-        invoked as ``predict(data, steps)``. Does not accept raw feature
-        tensors or a ``controls`` argument.
+        The forecast repeats ``x_next = x @ K.T``.
 
         Parameters
         ----------
@@ -116,6 +122,11 @@ class DMDBaseline(ClassicalBaseline):
         list of Data
             Predicted graph snapshots with the same node/feature shape as the
             fitted training data.
+
+        Raises
+        ------
+        ValueError
+            If ``steps`` is below 1.
         """
         operator = self._require_operator()
         num_nodes, in_channels = self._require_graph_metadata()

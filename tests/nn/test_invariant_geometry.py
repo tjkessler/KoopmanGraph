@@ -20,8 +20,6 @@ from koopman_graph.serialization import build_model_config
 
 _SRC_ROOT = REPO_ROOT / "src" / "koopman_graph"
 _MODULE_PATH = _SRC_ROOT / "nn" / "equivariant.py"
-_VAMP2_PATH = _SRC_ROOT / "baselines" / "vamp2.py"
-_SIMPLICIAL_PATH = _SRC_ROOT / "nn" / "simplicial.py"
 
 # Justified float32 tolerance after QR-based SO(3) / rigid SE(3) transforms:
 # distance/angle features are algebraically invariant; residual error is
@@ -263,18 +261,3 @@ def test_module_doc_honesty_keywords() -> None:
     assert "≠" in _MODULE_PATH.read_text(encoding="utf-8") or (
         "not" in text and "equivariant" in text
     )
-
-
-def test_phase60_honesty_cross_modules() -> None:
-    """Phase 60 suite honesty: simplicial / VAMP-2 / invariant modules."""
-    simplicial = _SIMPLICIAL_PATH.read_text(encoding="utf-8").lower()
-    assert "sheaf" in simplicial and "cell" in simplicial
-
-    vamp2 = _VAMP2_PATH.read_text(encoding="utf-8").lower()
-    assert "graphvampnets" in vamp2
-    assert "0.11" in vamp2
-
-    equivariant = _MODULE_PATH.read_text(encoding="utf-8").lower()
-    assert "invariant" in equivariant
-    assert "equivariant" in equivariant
-    assert "koopman" in equivariant or ":math:`k`" in equivariant

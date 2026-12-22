@@ -1,62 +1,45 @@
-"""Neutral value types and spectrum assembly helpers.
+"""Eigenvalues, growth rates, and frequencies of an operator.
 
-Power-user module: importable as ``koopman_graph.spectrum_types``, documented
-in architecture docs, and **not** re-exported in package ``__all__``.
-:class:`KoopmanSpectrum` and :func:`compute_spectrum` are re-exported from
-:mod:`koopman_graph.analysis` and (for the type / discrete helper) the package
-root public surface. Operators, the model façade, and continuous-horizon
-helpers import spectrum assembly from here so they never depend on
-:mod:`koopman_graph.analysis`.
+:func:`~koopman_graph.analysis.compute_spectrum` returns them as a
+:class:`~koopman_graph.spectrum_types.KoopmanSpectrum`. For a trained model, call its
+``spectrum`` method instead.
 """
 
 from __future__ import annotations
 
 import math
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 from torch import Tensor
 
-#: Argument tolerance (radians) for the Nyquist-adjacent aliasing flag.
-#: Negative-real eigenvalues have :math:`\arg=\pi` and therefore flag.
+from koopman_graph import _linalg
+
+#: Angles this close to π (in radians) count as close to the sampling limit.
 ALIASING_ARG_ATOL = 1e-3
 
-#: Dimensionless 2-norm warning threshold for :math:`\kappa(V)` after
-#: column 2-normalization (same definition as
-#: :attr:`SpectralDiagnostics.eigenvector_condition`).
-#: :meth:`KoopmanSpectrum.mode_amplitudes` emits a ``UserWarning`` when
-#: :math:`\kappa(V)` exceeds this value, then still solves :math:`Va=z`.
-#: Float64 numerical singularity is near :math:`1/u\sim 10^{16}`; this
-#: threshold warns well before that.
+#: Condition number of the eigenvectors above which
+#: :meth:`KoopmanSpectrum.mode_amplitudes` warns; see
+#: :attr:`SpectralDiagnostics.eigenvector_condition`.
 CONDITION_WARN = 1e6
 
 _DEFECTIVE_V_MESSAGE = (
     "Eigenvector matrix is singular (defective or numerically "
     "non-diagonalizable). Do not invert V; use a Schur invariant "
     "subspace or a well-conditioned subset of modes. "
-    "mode_amplitudes does not compute a Schur form."
+    "mode_amplitudes does not compute a Schur form. Graph operators with only "
+    "one-way edges and no cycles are always defective; "
+    "koopman_adjacency='dual_random_walk' usually avoids that."
 )
 
 
 class DefectiveSpectrumError(torch.linalg.LinAlgError):
-    """Raised when an eigenbasis cannot be inverted because V is singular.
+    """The eigenvectors do not form a basis, so amplitudes cannot be computed.
 
-    Used by :meth:`KoopmanSpectrum.mode_amplitudes` and
-    :func:`~koopman_graph.operators.continuous_van_loan.matrix_log`.
-    The stored eigenbasis is defective or numerically singular, so
-    inverting :math:`V` is not well-posed. Use a Schur invariant
-    subspace, a well-conditioned subset of modes, or
-    ``matrix_log(..., defective="schur")``. This exception is **not**
-    an automatic Schur fallback and does **not** mean defectivity marks
+    The operator is defective, or so close to it that the matrix of eigenvectors
+    :math:`V` cannot be inverted. Use an invariant subspace, a subset of modes with
     every critical regime.
-
-    Notes
-    -----
-    Wilkinson (1965) treats defective eigenproblems: a matrix need not
-    admit a full eigenbasis. Finite-horizon transients of a non-normal
-    but diagonalizable map are a separate issue; see
-    :class:`SpectralDiagnostics`.
 
     References
     ----------
@@ -67,68 +50,37 @@ class DefectiveSpectrumError(torch.linalg.LinAlgError):
 
 @dataclass(frozen=True)
 class SpectralDiagnostics:
-    """Eigenvector conditioning, non-normality, and sampling diagnostics.
+    """Signs that eigenvalues or eigenvectors should be read with care.
 
-    These quantities flag when a stored eigenbasis is a poor amplitude
-    coordinate and when non-normality can produce transient growth above
-    :math:`\\rho(K)^t`. Discrete spectra also report the Nyquist frequency
-    :math:`1/(2\\Delta t)` in **cycles per unit time**, a per-mode aliasing
-    flag when :math:`\\pi-|\\arg\\lambda|\\le` ``ALIASING_ARG_ATOL``,
-    and :math:`\\operatorname{sign}(\\operatorname{Re}\\lambda)` so that
-    :math:`\\log|\\lambda|` is not read as a signed growth rate. They are
-    **not** a finite-horizon bound on :math:`\\|K^k\\|`, not a replacement
-    for
-    :meth:`~koopman_graph.operators.KoopmanOperator.stability_certificate`,
-    not a resolvent-norm / pseudospectrum certificate, and not a
-    sampling-theorem identification result. Resolvent grids remain opt-in
-    via :func:`~koopman_graph.analysis.resolvent_norm_grid`.
-
-    :math:`\\kappa(V)` uses the matrix 2-norm of **column-normalized** right
-    eigenvectors so a normal matrix scores near 1 rather than reflecting
-    arbitrary ``eig`` column scaling. Per-mode
-    :math:`\\kappa_i = 1/|w_i^H v_i|` uses unit-norm left and right
-    eigenvectors. Departure is
-    :math:`\\|KK^H - K^H K\\|_F`; the relative variant divides by
-    :math:`\\|K\\|_F^2` (dimensionless; 0 when :math:`K=0`).
+    Two things can mislead. If the eigenvectors are nearly parallel, small changes in
+    the data move the eigenvalues a lot, and a system with decaying modes can grow
+    before it decays. If a mode turns by about half a cycle per step, its true frequency
+    may be higher than the one reported. To see how far eigenvalues can move, use
+    :func:`~koopman_graph.analysis.resolvent_norm_grid`.
 
     Attributes
     ----------
     eigenvector_condition : float
-        :math:`\\kappa(V) = \\|V\\|_2 \\|V^{-1}\\|_2` after column
-        2-normalization. ``+inf`` when :math:`V` is numerically singular.
-        Dimensionless.
+        Condition number :math:`\\kappa(V)` of the eigenvectors, scaled to unit length.
+        About 1 for a normal matrix, and ``inf`` if they are linearly dependent.
     eigenvalue_sensitivities : Tensor
-        Per-mode Wilkinson :math:`\\kappa_i` with shape ``(latent_dim,)``,
-        aligned with stored eigenpairs. Non-negative; ``+inf`` when the
-        corresponding pair cannot be normalized. Dimensionless.
+        Condition number :math:`1/|w_i^H v_i|` of each eigenvalue, with shape
+        ``(latent_dim,)``. It bounds how far the eigenvalue moves per unit change of the
+        matrix.
     departure_from_normality : float
-        Frobenius departure :math:`\\|KK^H - K^H K\\|_F` (same units as
-        :math:`|K|^2`). Always finite for a finite matrix.
+        Distance :math:`\\|KK^H - K^H K\\|_F` from a matrix with orthogonal
+        eigenvectors.
     departure_from_normality_relative : float
-        ``departure_from_normality / ||K||_F^2`` when :math:`\\|K\\|_F > 0`,
-        else ``0``. Dimensionless.
+        The same divided by :math:`\\|K\\|_F^2`.
     nyquist_frequency : float or None
-        Discrete Nyquist frequency :math:`1/(2\\Delta t)` in cycles per
-        unit time (the same time unit as ``time_step``). ``None`` on
-        generator spectra (the placeholder ``time_step=1.0`` on
-        :class:`KoopmanSpectrum` is not a sampling interval).
+        Largest frequency that the sampling can resolve, :math:`1/(2\\Delta t)`, in
+        cycles per unit time. ``None`` for a generator.
     aliasing_warning : Tensor
-        Boolean mask with shape ``(latent_dim,)``. ``True`` when
-        :math:`\\pi-|\\arg\\lambda|\\le` ``ALIASING_ARG_ATOL``
-        (radians). All ``False`` on generator spectra. Negative-real
-        eigenvalues have :math:`\\arg=\\pi` and therefore flag.
+        Modes whose angle is within ``0.001`` radians of :math:`\\pi`, with shape
+        ``(latent_dim,)``. Negative real eigenvalues are among them. All ``False`` for a
+        generator.
     sign_of_eigenvalue : Tensor
-        :math:`\\operatorname{sign}(\\operatorname{Re}\\lambda)\\in
-        \\{-1,0,1\\}` with shape ``(latent_dim,)``. Dimensionless.
-        Filled for both discrete and generator spectra.
-
-    Notes
-    -----
-    Finite-horizon transients of non-normal operators can exceed the
-    spectral-radius envelope even when every :math:`|\\lambda|\\le 1`.
-    Discrete frequencies remain principal values in cycles per unit
-    time; phase unwrapping does not recover aliases. :math:`\\log|\\lambda|`
-    discards sign.
+        Sign of the real part of each eigenvalue, with shape ``(latent_dim,)``.
 
     References
     ----------
@@ -139,16 +91,12 @@ class SpectralDiagnostics:
     Princeton University Press. https://doi.org/10.1515/9780691213101
     (``TrefethenEmbree2005``)
 
-    Nyquist frequency :math:`1/(2\\Delta t)` is standard sampling theory
-    (cycles per unit time).
-
     Zeng, Z., Yue, Z., Mauroy, A., Gonçalves, J., and Yuan, Y. (2022).
     A sampling theorem for exact identification of continuous-time
     nonlinear dynamical systems. *2022 IEEE 61st Conference on Decision
     and Control (CDC)*, 6686–6692.
     https://doi.org/10.1109/CDC51059.2022.9992482
-    (``Zeng2022Sampling``; related Koopman sampling literature — this
-    helper does not implement that identification theorem.)
+    (``Zeng2022Sampling``)
     """
 
     eigenvector_condition: float
@@ -160,14 +108,12 @@ class SpectralDiagnostics:
     sign_of_eigenvalue: Tensor
 
     def __post_init__(self) -> None:
-        """Validate shapes and non-negativity of diagnostic fields.
+        """Check the shapes and signs of the fields.
 
         Raises
         ------
         ValueError
-            If sensitivities, aliasing flags, or signs are not aligned
-            1-D tensors, contain NaN, or if any scalar field is NaN or
-            negative (``+inf`` is allowed for condition numbers).
+            If the tensors do not match in length, or a value is negative or NaN.
         """
         sens = self.eigenvalue_sensitivities
         if sens.ndim != 1 or int(sens.numel()) == 0:
@@ -227,66 +173,47 @@ class SpectralDiagnostics:
 
 @dataclass(frozen=True)
 class KoopmanSpectrum:
-    """Eigendecomposition and time scales of a Koopman operator or generator.
+    """Eigenvalues and eigenvectors of an operator, with their time scales.
 
-    Eigenpairs are sorted by descending eigenvalue magnitude. Frequencies are
-    reported in cycles per unit time; multiply by ``2 * pi`` for angular
-    frequency.
+    The slowest-decaying mode comes first. Frequencies are in cycles per unit time;
+    multiply by ``2 * pi`` for the angular frequency.
 
-    Semantics depend on how the spectrum was produced:
+    For a discrete operator with eigenvalues ``λ``, the growth rate is ``log(|λ|) /
+    time_step`` and the frequency ``angle(λ) / (2π time_step)``. For a continuous
+    generator with eigenvalues ``μ``, they are ``Re(μ)`` and ``Im(μ) / 2π``, and
+    ``is_generator`` is ``True``.
+    :func:`~koopman_graph.spectrum_types.discretize_generator_spectrum` converts the
+    second kind to the first.
 
-    - :func:`~koopman_graph.spectrum_types.compute_spectrum` (discrete ``K``;
-      also re-exported as :func:`~koopman_graph.analysis.compute_spectrum`):
-      ``growth_rates = log(|lambda|) / time_step`` and
-      ``frequencies = angle(lambda) / (2 * pi * time_step)``, with
-      ``time_step`` equal to the discrete sampling interval.
-    - :func:`~koopman_graph.spectrum_types.compute_generator_spectrum`
-      (continuous ``L``; also re-exported from
-      :mod:`koopman_graph.analysis`): ``growth_rates = Re(mu)`` and
-      ``frequencies = Im(mu) / (2 * pi)``, with ``time_step`` set to ``1.0``
-      as a placeholder (native continuous-time units).
-
-    Optional ``residuals`` carry a posteriori data-driven residuals from
-    :func:`~koopman_graph.analysis.spectral_residuals`. Optional
-    ``diagnostics`` carry :class:`SpectralDiagnostics` (eigenvector
-    condition, per-mode Wilkinson sensitivities, Frobenius departure
-    from normality, discrete Nyquist frequency in cycles per unit time,
-    aliasing flags, and :math:`\\operatorname{sign}(\\operatorname{Re}
-    \\lambda)`). Populate either field with ``dataclasses.replace`` —
-    this dataclass is frozen. Residuals and diagnostics are analysis
-    state only and are **not** part of model checkpoints. Diagnostics
-    are **not** a finite-horizon bound on :math:`\\|K^k\\|`. Discrete
-    frequencies remain principal values; they do not recover aliases.
-    :meth:`mode_amplitudes` warns when :math:`\\kappa(V)` exceeds
-    ``CONDITION_WARN`` and raises :class:`DefectiveSpectrumError` when
-    :math:`V` is singular.
+    A sampled signal cannot show frequencies above ``1 / (2 time_step)``. Faster
+    oscillations appear at a lower frequency.
 
     Attributes
     ----------
     eigenvalues : Tensor
-        Complex eigenvalues with shape ``(latent_dim,)``.
+        Complex eigenvalues ``(latent_dim,)``.
     eigenvectors : Tensor
-        Complex right eigenvectors stored as columns, with shape
-        ``(latent_dim, latent_dim)``.
+        Eigenvectors as columns, ``(latent_dim, latent_dim)``. For a network operator,
+        ``latent_dim`` stands for ``N·d``, and the entries are ordered node by node.
+        With ``koopman_sparsity="distributed"`` there is one column per computed mode,
+        so the shape is ``(N·d, num_modes)``.
     magnitudes : Tensor
-        Eigenvalue magnitudes with shape ``(latent_dim,)``.
+        Absolute values of the eigenvalues.
     growth_rates : Tensor
-        Continuous-time growth rates (see semantics above).
+        Growth rates per unit time. Negative means decay.
     frequencies : Tensor
-        Signed frequencies in cycles per unit time (see semantics above).
+        Frequencies in cycles per unit time, with a sign.
     time_step : float
-        Discrete sampling interval for discrete spectra; ``1.0`` for
-        generator spectra.
+        Time per step. ``1.0`` for a generator.
     residuals : Tensor or None
-        Optional non-negative real residuals with shape ``(latent_dim,)``.
-        Default is ``None`` (unset).
+        Error of each mode on data, from
+        :func:`~koopman_graph.analysis.spectral_residuals`. ``inf`` marks a mode that
+        the data cannot judge. ``None`` until computed.
     diagnostics : SpectralDiagnostics or None
-        Optional conditioning / non-normality diagnostics. Default is
-        ``None`` (unset; Kronecker assembly paths may omit them).
-        :func:`compute_spectrum` and :func:`compute_generator_spectrum`
-        populate this field. Generator spectra set
-        ``nyquist_frequency`` to ``None`` and ``aliasing_warning`` to
-        all ``False``.
+        Warnings about the eigenvectors and the sampling. ``None`` if they were not
+        computed.
+    is_generator : bool
+        Whether the eigenvalues belong to a continuous generator.
     """
 
     eigenvalues: Tensor
@@ -297,16 +224,16 @@ class KoopmanSpectrum:
     time_step: float
     residuals: Tensor | None = None
     diagnostics: SpectralDiagnostics | None = None
+    is_generator: bool = False
 
     def __post_init__(self) -> None:
-        """Validate optional residual and diagnostic tensors.
+        """Check the optional fields.
 
         Raises
         ------
         ValueError
-            If ``residuals`` is present but not a 1-D tensor of length
-            ``latent_dim``, or contains negative / non-finite values; or if
-            diagnostic tensors are not length ``latent_dim``.
+            If their length does not match the number of modes, or a residual is
+            negative or NaN.
         """
         latent_dim = int(self.eigenvalues.numel())
         if self.residuals is not None:
@@ -316,8 +243,8 @@ class KoopmanSpectrum:
                     f"got {tuple(self.residuals.shape)} for latent_dim={latent_dim}"
                 )
                 raise ValueError(msg)
-            if not bool(torch.isfinite(self.residuals).all().item()):
-                msg = "residuals must be finite"
+            if bool(torch.isnan(self.residuals).any().item()):
+                msg = "residuals must be finite, or +inf for a mode not assessed"
                 raise ValueError(msg)
             if bool((self.residuals < 0).any().item()):
                 msg = "residuals must be non-negative"
@@ -338,41 +265,33 @@ class KoopmanSpectrum:
                 raise ValueError(msg)
 
     def mode_amplitudes(self, latent_states: Tensor) -> Tensor:
-        """Project latent states onto the Koopman eigenvector basis.
+        """Write latent states as combinations of the modes.
 
-        For a latent row vector ``z``, the returned amplitudes ``a`` satisfy
-        ``z.T = eigenvectors @ a`` (equivalently :math:`Va=z^{\\top}`).
-        Any leading dimensions are preserved. When :math:`\\kappa(V)`
-        exceeds ``CONDITION_WARN`` the solve still proceeds after a
-        warning. Singular :math:`V` raises
-        :class:`DefectiveSpectrumError` rather than a bare
-        ``RuntimeError``.
+        For a state ``z`` the result ``a`` satisfies ``z = eigenvectors @ a``.
 
         Parameters
         ----------
         latent_states : Tensor
-            Latent states with shape ``(..., latent_dim)``.
+            States with shape ``(..., latent_dim)``.
 
         Returns
         -------
         Tensor
-            Complex mode amplitudes with the same shape as ``latent_states``.
+            Complex amplitude of each mode, with the same shape.
 
         Raises
         ------
         ValueError
-            If the trailing latent dimension does not match the spectrum.
+            If the last dimension does not match the eigenvectors, or the spectrum holds
+            only some of the modes.
         DefectiveSpectrumError
-            If the eigenvector matrix is singular or defective. The
-            message hints at a Schur invariant subspace; this method
-            does not compute one.
+            If the eigenvectors are linearly dependent to working precision.
 
-        Warnings
+        Warns
         --------
         UserWarning
-            Emitted when :math:`\\kappa(V)` exceeds ``CONDITION_WARN``.
-            The solve still proceeds. Not a finite-horizon bound on
-            :math:`\\|K^k\\|`.
+            If the eigenvectors are nearly dependent (:math:`\\kappa(V)` above
+            ``CONDITION_WARN``), so that amplitudes are inaccurate.
         """
         latent_dim = self.eigenvectors.shape[0]
         if latent_states.ndim == 0 or latent_states.shape[-1] != latent_dim:
@@ -381,13 +300,19 @@ class KoopmanSpectrum:
                 f"got shape {tuple(latent_states.shape)}"
             )
             raise ValueError(msg)
+        if self.eigenvectors.shape[1] != latent_dim:
+            msg = (
+                f"mode amplitudes need all {latent_dim} modes, but this spectrum holds "
+                f"{self.eigenvectors.shape[1]}; use koopman_sparsity='dense'"
+            )
+            raise ValueError(msg)
 
         vectors = self.eigenvectors.to(device=latent_states.device)
         if self.diagnostics is not None:
             kappa = self.diagnostics.eigenvector_condition
         else:
             kappa = _column_normalized_condition(vectors)
-        if not math.isfinite(kappa):
+        if not kappa < 1.0 / torch.finfo(vectors.dtype).eps:
             raise DefectiveSpectrumError(_DEFECTIVE_V_MESSAGE)
         if kappa > CONDITION_WARN:
             warnings.warn(
@@ -402,25 +327,27 @@ class KoopmanSpectrum:
         states = latent_states.to(dtype=vectors.dtype)
         flat_states = states.reshape(-1, latent_dim)
         try:
-            amplitudes = torch.linalg.solve(vectors, flat_states.T).T
+            amplitudes = torch.linalg.solve(
+                _linalg.on_solver_device(vectors),
+                _linalg.on_solver_device(flat_states).T,
+            ).T.to(flat_states.device)
         except torch.linalg.LinAlgError as exc:
             raise DefectiveSpectrumError(_DEFECTIVE_V_MESSAGE) from exc
         return amplitudes.reshape(latent_states.shape)
 
 
 def _departure_from_normality(matrix: Tensor) -> tuple[float, float]:
-    """Return Frobenius departure and the relative (scale-free) variant.
+    """Return how far a matrix is from having orthogonal eigenvectors.
 
     Parameters
     ----------
     matrix : Tensor
-        Square operator or generator.
+        Square matrix.
 
     Returns
     -------
     tuple of float
-        Absolute :math:`\\|MM^H-M^H M\\|_F` and that quantity over
-        :math:`\\|M\\|_F^2` (0 when the Frobenius norm is 0).
+        :math:`\\|MM^H-M^H M\\|_F`, and the same divided by :math:`\\|M\\|_F^2`.
     """
     commutator = matrix @ matrix.mH - matrix.mH @ matrix
     departure = float(torch.linalg.matrix_norm(commutator, ord="fro").real.item())
@@ -431,17 +358,17 @@ def _departure_from_normality(matrix: Tensor) -> tuple[float, float]:
 
 
 def _real_dtype_for(vectors: Tensor) -> torch.dtype:
-    """Return a real dtype matching ``vectors`` precision.
+    """Return the real data type of the same precision.
 
     Parameters
     ----------
     vectors : Tensor
-        Eigenvector matrix (real or complex).
+        Real or complex tensor.
 
     Returns
     -------
     torch.dtype
-        ``float64`` for double / complex128 storage, else ``float32``.
+        ``float64`` or ``float32``.
     """
     if vectors.dtype in {torch.complex128, torch.float64}:
         return torch.float64
@@ -449,18 +376,17 @@ def _real_dtype_for(vectors: Tensor) -> torch.dtype:
 
 
 def _column_unit_eigenvectors(eigenvectors: Tensor) -> Tensor | None:
-    """Return column 2-normalized eigenvectors, or None if invalid.
+    """Scale eigenvectors to unit length.
 
     Parameters
     ----------
     eigenvectors : Tensor
-        Right eigenvectors as columns, shape ``(n, n)``.
+        Eigenvectors as columns, with shape ``(n, n)``.
 
     Returns
     -------
     Tensor or None
-        Column-normalized copy, or ``None`` when a column norm is
-        non-finite or non-positive.
+        The scaled eigenvectors, or ``None`` if a column is zero or not finite.
     """
     col_norms = torch.linalg.vector_norm(eigenvectors, dim=0)
     if not bool(torch.isfinite(col_norms).all().item()) or bool(
@@ -471,24 +397,23 @@ def _column_unit_eigenvectors(eigenvectors: Tensor) -> Tensor | None:
 
 
 def _column_normalized_condition(eigenvectors: Tensor) -> float:
-    """Return :math:`\\kappa(V)` after column 2-normalization, or ``+inf``.
+    """Return the condition number of unit-length eigenvectors.
 
     Parameters
     ----------
     eigenvectors : Tensor
-        Right eigenvectors as columns, shape ``(n, n)``.
+        Eigenvectors as columns, with shape ``(n, n)``.
 
     Returns
     -------
     float
-        Dimensionless 2-norm condition number, or ``+inf`` when :math:`V`
-        is numerically singular.
+        The condition number, or ``inf`` if they are linearly dependent.
     """
     vectors_unit = _column_unit_eigenvectors(eigenvectors)
     if vectors_unit is None:
         return math.inf
     try:
-        condition = torch.linalg.cond(vectors_unit)
+        condition = torch.linalg.cond(_linalg.on_solver_device(vectors_unit))
     except (RuntimeError, torch.linalg.LinAlgError):
         return math.inf
     condition_value = float(condition.real.item())
@@ -498,23 +423,20 @@ def _column_normalized_condition(eigenvectors: Tensor) -> float:
 
 
 def aliasing_warning_mask(eigenvalues: Tensor) -> Tensor:
-    """Return True where :math:`|\\arg\\lambda|` is within atol of :math:`\\pi`.
+    """Mark eigenvalues whose frequency is close to the sampling limit.
 
-    The comparison is
-    :math:`\\pi-|\\arg\\lambda|\\le` ``ALIASING_ARG_ATOL``
-    (radians). Negative-real values have :math:`\\arg=\\pi` and flag.
-    This mask does not recover aliases and does not change
-    :math:`\\log|\\lambda|` growth rates.
+    These have an angle within ``ALIASING_ARG_ATOL`` of :math:`\\pi`. Negative real
+    eigenvalues are among them.
 
     Parameters
     ----------
     eigenvalues : Tensor
-        Real or complex eigenvalues (any shape).
+        Eigenvalues of any shape.
 
     Returns
     -------
     Tensor
-        Boolean mask with the same shape as ``eigenvalues``.
+        Boolean mask with the same shape.
     """
     values = (
         eigenvalues
@@ -529,34 +451,28 @@ def _nyquist_aliasing_fields(
     *,
     time_step: float | None,
 ) -> tuple[float | None, Tensor, Tensor]:
-    """Nyquist frequency, aliasing mask, and sign of Re(lambda).
-
-    Reports :math:`1/(2\\Delta t)` in cycles per unit time,
-    :math:`\\operatorname{sign}(\\operatorname{Re}\\lambda)`, and the
-    Nyquist-adjacent aliasing mask.
+    """Return the sampling limit, the affected modes, and the sign of each mode.
 
     Parameters
     ----------
     eigenvalues : Tensor
-        Eigenvalues aligned with stored eigenpairs, shape ``(n,)``.
+        Eigenvalues with shape ``(n,)``.
     time_step : float or None
-        Discrete sampling interval, or ``None`` for a generator spectrum.
+        Time per step, or ``None`` for a generator.
 
     Returns
     -------
     nyquist_frequency : float or None
-        :math:`1/(2\\Delta t)` in cycles per unit time, or ``None``.
+        Largest frequency that the sampling can resolve, or ``None``.
     aliasing_warning : Tensor
-        Boolean mask, shape ``(n,)``. All ``False`` when ``time_step``
-        is ``None``.
+        Modes close to it. All ``False`` for a generator.
     sign_of_eigenvalue : Tensor
-        :math:`\\operatorname{sign}(\\operatorname{Re}\\lambda)` on the
-        eigenvalue device.
+        Sign of the real part of each eigenvalue.
 
     Raises
     ------
     ValueError
-        If ``time_step`` is set but is not a finite value > 0.
+        If ``time_step`` is not positive and finite.
     """
     real_part = eigenvalues.real if eigenvalues.is_complex() else eigenvalues
     signs = torch.sign(real_part)
@@ -579,47 +495,28 @@ def compute_spectral_diagnostics(
     eigenvalues: Tensor,
     time_step: float | None = None,
 ) -> SpectralDiagnostics:
-    """Compute conditioning, non-normality, and sampling diagnostics.
-
-    ``matrix`` is the discrete operator or generator whose eigenpairs are
-    stored in ``eigenvectors`` (columns, already in spectrum order).
-    Pass the matching ``eigenvalues`` (same order). For discrete maps,
-    ``time_step`` is the sampling interval :math:`\\Delta t` and
-    ``nyquist_frequency`` is :math:`1/(2\\Delta t)` in cycles per unit
-    time. For generator spectra, pass ``time_step=None`` so Nyquist is
-    unset and aliasing flags stay ``False``. Does not assemble a
-    resolvent grid and does not implement a sampling-theorem
-    identification test.
+    """Judge how reliable the eigenvalues and eigenvectors of a matrix are.
 
     Parameters
     ----------
     matrix : Tensor
-        Square operator or generator with shape ``(n, n)``.
+        The operator or generator, with shape ``(n, n)``.
     eigenvectors : Tensor
-        Right eigenvectors as columns, shape ``(n, n)``.
+        Its eigenvectors as columns, with shape ``(n, n)``.
     eigenvalues : Tensor
-        Eigenvalues aligned with ``eigenvectors`` columns, shape
-        ``(n,)``.
+        Its eigenvalues in the same order, with shape ``(n,)``.
     time_step : float or None, optional
-        Discrete sampling interval. ``None`` (default) marks a generator
-        spectrum: ``nyquist_frequency`` is ``None`` and
-        ``aliasing_warning`` is all ``False``. ``sign_of_eigenvalue`` is
-        still filled.
+        Time per step of an operator. ``None`` (default) for a generator.
 
     Returns
     -------
     SpectralDiagnostics
-        Condition numbers, Frobenius departure, Nyquist frequency,
-        aliasing flags, and eigenvalue signs. ``+inf`` condition fields
-        when :math:`V` is numerically singular; departure and sampling
-        fields remain finite.
+        The diagnostics.
 
     Raises
     ------
     ValueError
-        If ``matrix`` or ``eigenvectors`` is not a nonempty square pair of
-        matching size, if ``eigenvalues`` is not length ``n``, or if
-        ``time_step`` is set but is not a finite value > 0.
+        If shapes do not match, or ``time_step`` is not positive and finite.
     """
     if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
         msg = f"matrix must be square, got shape {tuple(matrix.shape)}"
@@ -669,8 +566,9 @@ def compute_spectral_diagnostics(
     if vectors_unit is None:
         return inf_diag
     try:
-        condition = torch.linalg.cond(vectors_unit)
-        inverse = torch.linalg.inv(vectors_unit)
+        solvable = _linalg.on_solver_device(vectors_unit)
+        condition = torch.linalg.cond(solvable)
+        inverse = torch.linalg.inv(solvable).to(vectors_unit.device)
     except (RuntimeError, torch.linalg.LinAlgError):
         return inf_diag
     condition_value = float(condition.real.item())
@@ -689,38 +587,41 @@ def compute_spectral_diagnostics(
 
 
 def compute_spectrum(operator: Tensor, time_step: float) -> KoopmanSpectrum:
-    """Compute the sorted spectrum and continuous-time mode characteristics.
-
-    Neutral-leaf discrete spectrum assembly used by operators (for example
-    :meth:`~koopman_graph.operators.graph.GraphKoopmanOperator.spectrum`) and
-    re-exported from :mod:`koopman_graph.analysis` for the public API.
+    """Compute the eigenvalues, growth rates, and frequencies of an operator.
 
     Parameters
     ----------
     operator : Tensor
-        Square discrete-time Koopman matrix with shape
-        ``(latent_dim, latent_dim)``.
+        Matrix of one time step, with shape ``(latent_dim, latent_dim)``.
     time_step : float
-        Positive physical duration represented by one operator step.
+        Time per step.
 
     Returns
     -------
     KoopmanSpectrum
-        Eigenpairs sorted by descending magnitude, plus growth rates and
-        frequencies converted using ``time_step``. Frequencies are
-        principal values in **cycles per unit time**. ``diagnostics`` is
-        always populated, including Nyquist frequency
-        :math:`1/(2\\Delta t)`, aliasing flags, and
-        :math:`\\operatorname{sign}(\\operatorname{Re}\\lambda)`. Emits
-        one ``UserWarning`` when any mode is Nyquist-adjacent.
+        The spectrum, slowest-decaying mode first. A warning is raised if a frequency is
+        close to the sampling limit ``1 / (2 time_step)``.
 
     Raises
     ------
     ValueError
-        If ``operator`` is not a non-empty square matrix or ``time_step`` is
-        not positive.
+        If the matrix is not square or empty, or ``time_step`` is not positive.
     TypeError
-        If ``operator`` is not floating-point or complex.
+        If the entries are integers.
+
+    Examples
+    --------
+    A rotation by 0.1 radians per step that shrinks by 1% per step:
+
+    >>> import math
+    >>> import torch
+    >>> from koopman_graph import compute_spectrum
+    >>> c, s = 0.99 * math.cos(0.1), 0.99 * math.sin(0.1)
+    >>> spectrum = compute_spectrum(torch.tensor([[c, -s], [s, c]]), time_step=0.5)
+    >>> [round(float(m), 3) for m in spectrum.magnitudes]
+    [0.99, 0.99]
+    >>> [round(float(g), 3) for g in spectrum.growth_rates]
+    [-0.02, -0.02]
     """
     if operator.ndim != 2 or operator.shape[0] != operator.shape[1]:
         msg = f"operator must be a square matrix, got shape {tuple(operator.shape)}"
@@ -734,7 +635,7 @@ def compute_spectrum(operator: Tensor, time_step: float) -> KoopmanSpectrum:
         msg = f"operator must be floating-point or complex, got {operator.dtype}"
         raise TypeError(msg)
 
-    eigenvalues, eigenvectors = torch.linalg.eig(operator)
+    eigenvalues, eigenvectors = _linalg.eig(operator)
     magnitudes = eigenvalues.abs()
     order = torch.argsort(magnitudes, descending=True)
     eigenvalues = eigenvalues[order]
@@ -749,16 +650,7 @@ def compute_spectrum(operator: Tensor, time_step: float) -> KoopmanSpectrum:
         eigenvalues=eigenvalues,
         time_step=float(time_step),
     )
-    if bool(diagnostics.aliasing_warning.any().item()):
-        warnings.warn(
-            "One or more discrete-time eigenvalues have argument within "
-            f"{ALIASING_ARG_ATOL} rad of pi (Nyquist phase). Reported "
-            "frequencies are principal values in cycles per unit time; "
-            "phase unwrapping does not recover aliases. log(|lambda|) "
-            "discards sign(Re lambda).",
-            UserWarning,
-            stacklevel=2,
-        )
+    _warn_if_aliased(diagnostics)
     return KoopmanSpectrum(
         eigenvalues=eigenvalues,
         eigenvectors=eigenvectors,
@@ -771,35 +663,26 @@ def compute_spectrum(operator: Tensor, time_step: float) -> KoopmanSpectrum:
 
 
 def compute_generator_spectrum(generator: Tensor) -> KoopmanSpectrum:
-    """Compute the sorted spectrum of a continuous-time Koopman generator.
+    """Compute the eigenvalues, growth rates, and frequencies of a generator.
 
-    Growth rates are the real parts of the eigenvalues; frequencies are the
-    imaginary parts scaled to cycles per unit time.
-
-    Neutral-leaf generator spectrum assembly used by continuous networked
-    operators and re-exported from :mod:`koopman_graph.analysis`.
+    A generator ``L`` describes continuous time: ``dz/dt = L z``.
 
     Parameters
     ----------
     generator : Tensor
-        Square generator matrix with shape ``(latent_dim, latent_dim)``.
+        Matrix with shape ``(latent_dim, latent_dim)``.
 
     Returns
     -------
     KoopmanSpectrum
-        Eigenpairs sorted by descending magnitude with native continuous-time
-        growth rates and frequencies in **cycles per unit time**.
-        ``diagnostics`` is always populated.
-        ``nyquist_frequency`` is ``None`` and ``aliasing_warning`` is
-        all ``False`` (the placeholder ``time_step=1.0`` is not a
-        sampling interval). ``sign_of_eigenvalue`` is still filled.
+        The spectrum, slowest-decaying mode first, with ``is_generator=True``.
 
     Raises
     ------
     ValueError
-        If ``generator`` is not a non-empty square matrix.
+        If the matrix is not square or empty.
     TypeError
-        If ``generator`` is not floating-point or complex.
+        If the entries are integers.
     """
     if generator.ndim != 2 or generator.shape[0] != generator.shape[1]:
         msg = f"generator must be a square matrix, got shape {tuple(generator.shape)}"
@@ -810,12 +693,11 @@ def compute_generator_spectrum(generator: Tensor) -> KoopmanSpectrum:
         msg = f"generator must be floating-point or complex, got {generator.dtype}"
         raise TypeError(msg)
 
-    eigenvalues, eigenvectors = torch.linalg.eig(generator)
-    magnitudes = eigenvalues.abs()
-    order = torch.argsort(magnitudes, descending=True)
+    eigenvalues, eigenvectors = _linalg.eig(generator)
+    order = generator_mode_order(eigenvalues)
     eigenvalues = eigenvalues[order]
     eigenvectors = eigenvectors[:, order]
-    magnitudes = magnitudes[order]
+    magnitudes = eigenvalues.abs()
 
     growth_rates = eigenvalues.real
     frequencies = eigenvalues.imag / (2 * torch.pi)
@@ -832,29 +714,70 @@ def compute_generator_spectrum(generator: Tensor) -> KoopmanSpectrum:
             eigenvalues=eigenvalues,
             time_step=None,
         ),
+        is_generator=True,
     )
 
 
-def discrete_spectrum_at_delta_t(
-    generator: Tensor,
-    delta_t: float,
-) -> KoopmanSpectrum:
-    """Compute the spectrum of ``exp(L · Δt)`` for a generator ``L``.
+def generator_mode_order(eigenvalues: Tensor) -> Tensor:
+    """Return the order that puts the slowest-decaying mode first.
 
-    Neutral-leaf continuous-to-discrete spectrum helper used by the model
-    façade and re-exported from :mod:`koopman_graph.analysis`.
+    For a generator this is the order of decreasing real part.
 
     Parameters
     ----------
-    generator : Tensor
-        Continuous-time generator matrix.
+    eigenvalues : Tensor
+        Eigenvalues of a generator, with shape ``(n,)``.
+
+    Returns
+    -------
+    Tensor
+        Indices with shape ``(n,)``. Equal values keep their order.
+    """
+    real_part = eigenvalues.real if eigenvalues.is_complex() else eigenvalues
+    return torch.argsort(real_part, descending=True, stable=True)
+
+
+def _warn_if_aliased(diagnostics: SpectralDiagnostics) -> None:
+    """Warn if a frequency is close to the sampling limit.
+
+    Parameters
+    ----------
+    diagnostics : SpectralDiagnostics
+        Diagnostics of a discrete operator.
+    """
+    if bool(diagnostics.aliasing_warning.any().item()):
+        warnings.warn(
+            "One or more discrete-time eigenvalues have argument within "
+            f"{ALIASING_ARG_ATOL} rad of pi (Nyquist phase). Reported "
+            "frequencies are principal values in cycles per unit time; "
+            "phase unwrapping does not recover aliases. log(|lambda|) "
+            "discards sign(Re lambda).",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def discretize_generator_spectrum(
+    spectrum: KoopmanSpectrum,
+    delta_t: float,
+) -> KoopmanSpectrum:
+    """Convert the spectrum of a generator to that of the map over one interval.
+
+    Each eigenvalue ``μ`` becomes ``exp(μ Δt)``, and the eigenvectors stay the same.
+    Growth rates are kept exactly. Frequencies above ``1 / (2 Δt)`` appear at a lower
+    value, as in any sampled signal.
+
+    Parameters
+    ----------
+    spectrum : KoopmanSpectrum
+        Spectrum of a generator.
     delta_t : float
-        Integration interval.
+        Interval ``Δt``.
 
     Returns
     -------
     KoopmanSpectrum
-        Discrete-time spectrum at horizon ``delta_t``.
+        Spectrum of the map, slowest-decaying mode first.
 
     Raises
     ------
@@ -864,5 +787,72 @@ def discrete_spectrum_at_delta_t(
     if delta_t <= 0:
         msg = f"delta_t must be positive, got {delta_t}"
         raise ValueError(msg)
-    transition = torch.linalg.matrix_exp(generator * delta_t)
-    return compute_spectrum(transition, delta_t)
+    step = float(delta_t)
+    order = generator_mode_order(spectrum.eigenvalues)
+    generator_eigenvalues = spectrum.eigenvalues[order]
+    eigenvalues = torch.exp(generator_eigenvalues * step)
+    # Take the angle from Im(mu) dt. That of lambda is lost if lambda underflows.
+    phase = generator_eigenvalues.imag * step
+    diagnostics = spectrum.diagnostics
+    if diagnostics is not None:
+        nyquist, aliasing, signs = _nyquist_aliasing_fields(eigenvalues, time_step=step)
+        diagnostics = SpectralDiagnostics(
+            eigenvector_condition=diagnostics.eigenvector_condition,
+            eigenvalue_sensitivities=diagnostics.eigenvalue_sensitivities[order],
+            departure_from_normality=diagnostics.departure_from_normality,
+            departure_from_normality_relative=(
+                diagnostics.departure_from_normality_relative
+            ),
+            nyquist_frequency=nyquist,
+            aliasing_warning=aliasing,
+            sign_of_eigenvalue=signs,
+        )
+    return KoopmanSpectrum(
+        eigenvalues=eigenvalues,
+        eigenvectors=spectrum.eigenvectors[:, order],
+        magnitudes=eigenvalues.abs(),
+        growth_rates=generator_eigenvalues.real,
+        frequencies=torch.atan2(phase.sin(), phase.cos()) / (2 * torch.pi * step),
+        time_step=step,
+        residuals=(None if spectrum.residuals is None else spectrum.residuals[order]),
+        diagnostics=diagnostics,
+    )
+
+
+def discrete_spectrum_at_delta_t(
+    generator: Tensor,
+    delta_t: float,
+) -> KoopmanSpectrum:
+    """Compute the spectrum of the map ``exp(L Δt)`` of a generator ``L``.
+
+    Parameters
+    ----------
+    generator : Tensor
+        Matrix ``L``.
+    delta_t : float
+        Interval ``Δt``.
+
+    Returns
+    -------
+    KoopmanSpectrum
+        Spectrum of the map, slowest-decaying mode first.
+
+    Raises
+    ------
+    ValueError
+        If ``delta_t`` is not positive.
+    """
+    if delta_t <= 0:
+        msg = f"delta_t must be positive, got {delta_t}"
+        raise ValueError(msg)
+    spectrum = discretize_generator_spectrum(
+        compute_generator_spectrum(generator), delta_t
+    )
+    diagnostics = compute_spectral_diagnostics(
+        _linalg.matrix_exp(generator * delta_t),
+        spectrum.eigenvectors,
+        eigenvalues=spectrum.eigenvalues,
+        time_step=float(delta_t),
+    )
+    _warn_if_aliased(diagnostics)
+    return replace(spectrum, diagnostics=diagnostics)

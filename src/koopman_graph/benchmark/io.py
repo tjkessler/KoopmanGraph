@@ -1,9 +1,6 @@
-"""Load and dump :class:`ExperimentManifest` documents.
+"""Read and write experiment manifests.
 
-JSON is always available. YAML requires PyYAML
-(``pip install 'koopman-graph[cli]'``). Dataset SHA-256 checks use
-:func:`~koopman_graph.datasets.download.verify_sha256_bytes` and do
-**not** hash this manifest document.
+JSON is always available. YAML needs PyYAML (``pip install "koopman-graph[cli]"``).
 """
 
 from __future__ import annotations
@@ -86,7 +83,7 @@ def _read_mapping(path: Path) -> dict[str, Any]:
 
 
 def load_manifest(path: str | Path) -> ExperimentManifest:
-    """Load and validate a manifest file.
+    """Read a manifest from a file and check it.
 
     Parameters
     ----------
@@ -109,7 +106,7 @@ def load_manifest(path: str | Path) -> ExperimentManifest:
 
 
 def dump_manifest(manifest: ExperimentManifest, path: str | Path) -> None:
-    """Write a manifest as JSON or YAML.
+    """Write a manifest to a JSON or YAML file.
 
     Parameters
     ----------
@@ -159,7 +156,7 @@ def verify_dataset_hash(
     dataset: DatasetRef,
     payload: bytes | str | Path,
 ) -> None:
-    """Reject a SHA-256 mismatch against ``dataset.sha256``.
+    """Raise an error if a file does not match the hash in the manifest.
 
     This checks dataset payload bytes, not the manifest document.
 
@@ -174,6 +171,8 @@ def verify_dataset_hash(
     ------
     ManifestError
         If the digest does not match.
+    FileNotFoundError
+        If ``payload`` is a path and no file exists there.
     """
     label = dataset.name
     try:

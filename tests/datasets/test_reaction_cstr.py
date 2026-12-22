@@ -123,3 +123,10 @@ def test_cstr_validation() -> None:
         reactor.simulate(c, times, **_NOMINAL, substeps=0)
     with pytest.raises(RuntimeError, match="did not converge"):
         reactor.steady_state(**_NOMINAL, max_iter=1)
+
+
+@pytest.mark.parametrize("name", ["temperature_k", "dilution_rate"])
+def test_missing_operating_conditions_are_named_in_the_error(name: str) -> None:
+    conditions = {"temperature_k": 380.0, "dilution_rate": 10.0, name: None}
+    with pytest.raises(ValueError, match=f"{name} must be a real number"):
+        van_de_vusse_cstr().steady_state(**conditions)

@@ -1,10 +1,4 @@
-"""Online-adaptation façade bridge helpers for GraphKoopmanModel.
-
-Shallow peer of :mod:`koopman_graph.model.estimator`. These helpers only wire the
-sklearn-like adaptation methods to :mod:`koopman_graph.adaptation`; they do
-**not** relocate :class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter` or
-:class:`~koopman_graph.adaptation.KoopmanObserver`.
-"""
+"""Online updates of the operator by recursive least squares."""
 
 from __future__ import annotations
 
@@ -29,31 +23,38 @@ def enable_online_adaptation(
     is_continuous: bool,
     forgetting_factor: float = 0.99,
     regularization: float = 1e3,
+    time_step: float | None = None,
 ) -> RecursiveKoopmanAdapter:
-    """Freeze encoder/decoder and construct an RLS adapter for dense operators.
+    """Freeze the encoder and decoder and build a recursive least-squares adapter.
 
     Parameters
     ----------
-    encoder, decoder
-        Modules whose parameters are frozen for online updates.
-    koopman
-        Dense-parameterized operator seed for the adapter.
+    encoder, decoder : nn.Module
+        Modules to freeze.
+    koopman : KoopmanOperatorContract
+        Operator with ``"dense"`` parameterization. Its matrix is the first estimate.
     is_continuous : bool
-        Selects continuous vs discrete adaptation mode.
+        Whether the operator is a continuous-time generator.
     forgetting_factor : float, optional
-        RLS forgetting factor in ``(0, 1]``. Default is ``0.99``.
+        Weight of the past, in ``(0, 1]``, applied once per snapshot. Default is
+        ``0.99``.
     regularization : float, optional
-        Initial covariance scale for the RLS regressor. Default is ``1e3``.
+        Initial scale of the covariance matrix. Default is ``1e3``.
+    time_step : float or None, optional
+        Interval over which a continuous operator is converted to a step map before the
+        first update. ``None`` means ``1.0``. Updates use their own interval.
 
     Returns
     -------
     RecursiveKoopmanAdapter
-        Adapter instance ready to store on the model façade.
+        The adapter.
 
     Raises
     ------
     ValueError
-        If the Koopman operator is not densely parameterized.
+        If the parameterization is not ``"dense"``.
+    TypeError
+        If the operator is not a per-node operator.
     """
     if koopman.parameterization != "dense":
         msg = (
@@ -62,18 +63,17 @@ def enable_online_adaptation(
         )
         raise ValueError(msg)
 
-    for parameter in encoder.parameters():
-        parameter.requires_grad_(False)
-    for parameter in decoder.parameters():
-        parameter.requires_grad_(False)
-
     mode: DynamicsMode = "continuous" if is_continuous else "discrete"
-    return RecursiveKoopmanAdapter.from_operator(
+    # Build the adapter first: if the operator is unsupported, nothing gets frozen.
+    adapter = RecursiveKoopmanAdapter.from_operator(
         koopman,
         mode=mode,
         forgetting_factor=forgetting_factor,
         regularization=regularization,
+        delta_t=1.0 if time_step is None else float(time_step),
     )
+    freeze_modules((encoder, decoder))
+    return adapter
 
 
 def run_adapt_step(
@@ -88,31 +88,31 @@ def run_adapt_step(
     control: Tensor | None = None,
     delta_t: float | Tensor | None = None,
 ) -> AdaptationStepResult:
-    """Apply one online RLS update from a pair of graph snapshots.
+    """Update the operator from one observed transition.
 
     Parameters
     ----------
-    adapter
-        Active :class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter`.
-    encode
-        Frozen encode callable ``Data -> latent``.
-    koopman
-        Operator written by ``adapter.apply_to``.
+    adapter : RecursiveKoopmanAdapter
+        Adapter that holds the current estimate.
+    encode : callable
+        Maps a snapshot to latent coordinates.
+    koopman : KoopmanOperatorContract
+        Operator that receives the new estimate.
     is_continuous : bool
-        Whether continuous ``delta_t`` soft-default applies.
+        Whether the operator is a continuous-time generator.
     time_step : float
-        Soft-default continuous interval when ``delta_t`` is omitted.
+        Interval used for a continuous operator when ``delta_t`` is omitted.
     snapshot_t, snapshot_tp1 : Data
-        Source and target graph snapshots.
+        Snapshots before and after the step.
     control : Tensor or None, optional
-        Control input applied during the transition.
+        Control input during the step.
     delta_t : float, Tensor, or None, optional
-        Integration interval for continuous models.
+        Time between the snapshots, for continuous models.
 
     Returns
     -------
     AdaptationStepResult
-        Diagnostics for the adaptation step.
+        Diagnostics of the update.
     """
     resolved_delta = delta_t
     if is_continuous and resolved_delta is None:
@@ -137,15 +137,14 @@ def disable_online_adaptation(
     decoder: nn.Module,
     unfreeze: bool = True,
 ) -> None:
-    """Optionally restore encoder/decoder trainability after adaptation.
+    """Make the encoder and decoder trainable again.
 
     Parameters
     ----------
-    encoder, decoder
-        Modules previously frozen by :func:`enable_online_adaptation`.
+    encoder, decoder : nn.Module
+        Modules frozen by :func:`enable_online_adaptation`.
     unfreeze : bool, optional
-        When ``True``, restore ``requires_grad`` on encoder and decoder
-        parameters. Default is ``True``.
+        ``False`` leaves them frozen. Default is ``True``.
     """
     if not unfreeze:
         return
@@ -156,12 +155,12 @@ def disable_online_adaptation(
 
 
 def freeze_modules(modules: Iterable[nn.Module]) -> None:
-    """Freeze parameters on each module (shared by RL env construction).
+    """Set ``requires_grad=False`` on all parameters of the given modules.
 
     Parameters
     ----------
     modules : Iterable[nn.Module]
-        Modules whose parameters should be set ``requires_grad=False``.
+        Modules to freeze.
     """
     for module in modules:
         for parameter in module.parameters():

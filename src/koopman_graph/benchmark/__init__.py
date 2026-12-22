@@ -1,4 +1,4 @@
-"""Protocol-locked experiment manifests and identity-bound summaries.
+"""Experiment manifests, and summaries bound to them by hash.
 
 Capability layout
 -----------------
@@ -15,14 +15,10 @@ Capability layout
     :func:`~koopman_graph.benchmark.verify_summary` write and check
     canonical ``summary.json`` (schema ``benchmark_summary_v1``).
 
-Honesty
--------
-This package is importable and **off** root ``__all__``. ``run_manifest``
-does not train models, download telemetry, or reproduce LibCity /
-BasicTS leaderboards. Teaching GNN methods require non-empty
-``deviations``. The optional ``[benchmark]`` extra is empty; YAML still
-needs PyYAML. The CLI ``benchmark run`` / ``verify`` commands are
-identity-bound (dataset SHA-256 plus a canonical summary digest).
+``run_manifest`` checks the data against the SHA-256 in the manifest and writes a
+summary with its own digest; ``verify_summary`` detects a later change to either.
+Neither trains a model or computes a forecast error. YAML files need PyYAML (``pip
+install "koopman-graph[cli]"``).
 
 Import rules
 ------------

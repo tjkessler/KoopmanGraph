@@ -1,72 +1,27 @@
-"""Topology and Laplacian helpers for graph inputs (power-user).
+"""Normalized adjacency matrices and Laplacians, and access to graph inputs.
 
-Shared degree / adjacency / Laplacian mathematics and graph-input resolution.
-Import from :mod:`koopman_graph.graph_utils` (package re-exports) unless you
-need the peer module explicitly.
+Three normalizations are used:
 
-Includes symmetric normalization (``D^{-1/2} A D^{-1/2}``), directed
-random-walk normalization (``D_{\\mathrm{out}}^{-1} A`` /
-``D_{\\mathrm{in}}^{-1} A^{\\top}``), Zhou hypergraph incidence
-normalization, directed-hypergraph forward random-walk incidence
-(Ducournau & Bretto 2014; see
-:func:`dense_hyperedge_forward_random_walk_adjacency`), and per-relation
-R-GCN-style in-degree normalization for multiplex / heterogeneous graphs.
+- Symmetric, ``D^{-1/2} A D^{-1/2}``, for undirected graphs.
+- Random walk, ``D_out^{-1} A`` along the edges or ``D_in^{-1} A^T`` against them, for
+  directed graphs.
+- Their counterparts for hyperedges.
 
-Directed hypergraph forward random walk (Ducournau & Bretto)
-------------------------------------------------------------
-A directed hypergraph uses **tail** and **head** bipartite incidences
-``B_{\\mathrm{out}}, B_{\\mathrm{in}} \\in \\{0,1\\}^{N \\times M}`` (PyG
-convention: row 0 = node, row 1 = hyperedge). With hyperedge weights
-``W_e = \\mathrm{diag}(w)``, vertex out-degrees
-``D_{v,\\mathrm{out}} = \\mathrm{diag}(B_{\\mathrm{out}} w)``, and head
-sizes ``D_{e,\\mathrm{in}} = \\mathrm{diag}(B_{\\mathrm{in}}^{\\top} 1)``,
-the one-step transition operator is
+Each comes as a dense matrix and as a function that multiplies node features by it. In
+all of them the weights of repeated edges add up, and nodes without neighbors give
+zeros.
 
-.. math::
-
-    P
-    = D_{v,\\mathrm{out}}^{-1}
-      B_{\\mathrm{out}}
-      W_e
-      D_{e,\\mathrm{in}}^{-1}
-      B_{\\mathrm{in}}^{\\top}.
-
-Isolated vertices and sinks (zero out-degree) receive a zero row via the
-same non-finite → ``0`` inverse convention as Zhou ``\\hat{H}``. Empty
-tail or head sets for a hyperedge contribute a zero column / zero head
-size and do not inject mass. Citation key: ``Ducournau2014DirectedHypergraphs``
-(primary source verified via Crossref DOI ``10.1016/j.cviu.2013.10.012``).
-
-Directed hypergraph dual random walk (Q3)
------------------------------------------
-The reverse contribution is the same operator with **tail and head swapped**
-(no reverse-hyperedge list is materialized):
-
-.. math::
-
-    P_{\\mathrm{bwd}}
-    = D_{v,\\mathrm{in}}^{-1}
-      B_{\\mathrm{in}}
-      W_e
-      D_{e,\\mathrm{out}}^{-1}
-      B_{\\mathrm{out}}^{\\top}.
-
-The dual incidence matrix used by
-:func:`dense_hyperedge_dual_random_walk_adjacency` is the sum
-
-.. math::
-
-    P_{\\mathrm{dual}} = P_{\\mathrm{fwd}} + P_{\\mathrm{bwd}}.
-
-:func:`dense_hyperedge_dual_random_walk_factors` returns
-``(P_fwd, P_bwd)`` for operator wiring that mirrors graph
-``adjacency="dual_random_walk"`` (separate forward / backward factors).
-On a 2-uniform incidence (ordinary digraph), ``P_fwd`` and ``P_bwd``
-reduce to ``D_{\\mathrm{out}}^{-1} A`` and ``D_{\\mathrm{in}}^{-1} A^{\\top}``.
+References
+----------
+Ducournau, A. and Bretto, A. (2014). Random walks in directed hypergraphs and
+application to semi-supervised image segmentation. *Computer Vision and Image
+Understanding* 120:91–102. https://doi.org/10.1016/j.cviu.2013.10.012
+(``Ducournau2014DirectedHypergraphs``).
 """
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Sequence
 from typing import Literal
 
@@ -80,87 +35,58 @@ RELATION_NORMALIZATION_MODES: frozenset[str] = frozenset(
     {"rgcn_in_degree", "random_walk"}
 )
 
-# Match DiffConv / DCRNN-style row normalization (nn.gnn legacy floor).
+# Smallest degree used as divisor, as in DCRNN.
 _RANDOM_WALK_DEGREE_FLOOR = 1e-6
 
-# Ephemeral Zhou Ĥ reuse for static incidence (pointer-keyed; not in checkpoints).
-_HyperedgeHatCacheKey = tuple[int, int, int | None, torch.dtype, torch.device]
-_hat_cache_key: _HyperedgeHatCacheKey | None = None
-_hat_cache: Tensor | None = None
+# Last hyperedge matrix, with copies of the incidence and weights it was built from.
+_HatCacheEntry = tuple[tuple[object, ...], Tensor, Tensor | None, Tensor]
+_hat_cache: _HatCacheEntry | None = None
 
 
 def clear_hyperedge_cache() -> None:
-    """Drop the cached dense Zhou hypergraph adjacency ``Ĥ``.
+    """Forget the stored hyperedge matrix to free memory.
 
-    Call after in-place edits to ``hyperedge_index`` / ``hyperedge_weight``
-    storage that do not change tensor ``data_ptr`` values. Ordinary incidence
-    swaps (new tensors) invalidate automatically on the next assembly.
-
-    Notes
-    -----
-    The cache is module-scoped and ephemeral; it is never written to
-    ``state_dict``. Caching does **not** remove the dense
-    :math:`O(N^2)` representation of ``Ĥ``.
+    Results never depend on this. The matrix is rebuilt when the incidence or the
+    weights change, and it is not saved with models.
     """
-    global _hat_cache_key, _hat_cache
-    _hat_cache_key = None
+    global _hat_cache
     _hat_cache = None
 
 
-def _hyperedge_hat_cache_key(
-    hyperedge_index: Tensor,
-    hyperedge_weight: Tensor | None,
-    num_nodes: int,
-    *,
-    dtype: torch.dtype,
-    device: torch.device,
-) -> _HyperedgeHatCacheKey:
-    """Build a cheap incidence fingerprint for dense ``Ĥ`` reuse.
-
-    Uses tensor storage pointers. Callers that mutate incidence / weight
-    storage in place without changing pointers must call
-    :func:`clear_hyperedge_cache`.
+def _same_values(left: Tensor | None, right: Tensor | None) -> bool:
+    """Return whether two tensors, or two missing tensors, are identical.
 
     Parameters
     ----------
-    hyperedge_index : Tensor
-        Bipartite incidence ``(2, nnz)``.
-    hyperedge_weight : Tensor or None
-        Optional hyperedge weights.
-    num_nodes : int
-        Node count ``N``.
-    dtype : torch.dtype
-        Floating dtype of ``Ĥ``.
-    device : torch.device
-        Device of ``Ĥ``.
+    left, right : Tensor or None
+        Tensors to compare.
 
     Returns
     -------
-    tuple
-        Cache key ``(N, index_ptr, weight_ptr, dtype, device)``.
+    bool
+        ``True`` when both are ``None`` or agree in dtype, device, and values.
     """
-    weight_ptr = None if hyperedge_weight is None else hyperedge_weight.data_ptr()
+    if left is None or right is None:
+        return left is right
     return (
-        num_nodes,
-        hyperedge_index.data_ptr(),
-        weight_ptr,
-        dtype,
-        device,
+        left.dtype == right.dtype
+        and left.device == right.device
+        and torch.equal(left, right)
     )
 
 
 def snapshot_edge_weight(snapshot: Data) -> Tensor | None:
-    """Return optional scalar edge weights attached to a snapshot.
+    """Return the edge weights of a graph, if it has any.
 
     Parameters
     ----------
     snapshot : Data
-        Graph snapshot that may carry ``edge_weight``.
+        Graph that may have ``edge_weight``.
 
     Returns
     -------
     Tensor or None
-        Edge weights with shape ``(num_edges,)``, or ``None`` when absent.
+        Weights with shape ``(num_edges,)``, or ``None``.
     """
     edge_weight = getattr(snapshot, "edge_weight", None)
     if edge_weight is None:
@@ -169,18 +95,18 @@ def snapshot_edge_weight(snapshot: Data) -> Tensor | None:
 
 
 def snapshot_hyperedge_index(snapshot: Data) -> Tensor | None:
-    """Return optional hyperedge incidence index attached to a snapshot.
+    """Return the hyperedges of a graph, if it has any.
 
     Parameters
     ----------
     snapshot : Data
-        Graph snapshot that may carry ``hyperedge_index``.
+        Graph that may have ``hyperedge_index``.
 
     Returns
     -------
     Tensor or None
-        Bipartite incidence with shape ``(2, nnz)`` (row 0 = node indices,
-        row 1 = hyperedge indices), or ``None`` when absent.
+        Pairs of node (row 0) and hyperedge (row 1) with shape ``(2, nnz)``, or
+        ``None``.
     """
     hyperedge_index = getattr(snapshot, "hyperedge_index", None)
     if hyperedge_index is None:
@@ -189,17 +115,17 @@ def snapshot_hyperedge_index(snapshot: Data) -> Tensor | None:
 
 
 def snapshot_tail_index(snapshot: Data) -> Tensor | None:
-    """Return optional directed-hypergraph tail incidence on a snapshot.
+    """Return the tails of the directed hyperedges of a graph, if it has any.
 
     Parameters
     ----------
     snapshot : Data
-        Graph snapshot that may carry ``tail_index``.
+        Graph that may have ``tail_index``.
 
     Returns
     -------
     Tensor or None
-        Tail bipartite incidence ``(2, nnz)``, or ``None`` when absent.
+        Pairs of tail node and hyperedge with shape ``(2, nnz)``, or ``None``.
     """
     tail_index = getattr(snapshot, "tail_index", None)
     if tail_index is None:
@@ -208,17 +134,17 @@ def snapshot_tail_index(snapshot: Data) -> Tensor | None:
 
 
 def snapshot_head_index(snapshot: Data) -> Tensor | None:
-    """Return optional directed-hypergraph head incidence on a snapshot.
+    """Return the heads of the directed hyperedges of a graph, if it has any.
 
     Parameters
     ----------
     snapshot : Data
-        Graph snapshot that may carry ``head_index``.
+        Graph that may have ``head_index``.
 
     Returns
     -------
     Tensor or None
-        Head bipartite incidence ``(2, nnz)``, or ``None`` when absent.
+        Pairs of head node and hyperedge with shape ``(2, nnz)``, or ``None``.
     """
     head_index = getattr(snapshot, "head_index", None)
     if head_index is None:
@@ -227,17 +153,17 @@ def snapshot_head_index(snapshot: Data) -> Tensor | None:
 
 
 def snapshot_hyperedge_weight(snapshot: Data) -> Tensor | None:
-    """Return optional hyperedge weights attached to a snapshot.
+    """Return the hyperedge weights of a graph, if it has any.
 
     Parameters
     ----------
     snapshot : Data
-        Graph snapshot that may carry ``hyperedge_weight``.
+        Graph that may have ``hyperedge_weight``.
 
     Returns
     -------
     Tensor or None
-        Weights with shape ``(num_hyperedges,)``, or ``None`` when absent.
+        Weights with shape ``(num_hyperedges,)``, or ``None``.
     """
     hyperedge_weight = getattr(snapshot, "hyperedge_weight", None)
     if hyperedge_weight is None:
@@ -253,52 +179,45 @@ def dense_hyperedge_normalized_adjacency(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> Tensor:
-    """Assemble dense Zhou incidence-normalized hypergraph adjacency ``Ĥ``.
+    """Assemble the symmetric normalized matrix of a hypergraph.
 
-    For incidence matrix ``B ∈ {0,1}^{N×M}`` (nodes × hyperedges), hyperedge
-    weights ``W_e = diag(w)``, node degrees ``D_v = diag(B w)``, and hyperedge
-    degrees ``D_e = diag(Bᵀ 1)`` (hyperedge sizes),
+    With the incidence matrix ``B``, which has one row per node and one column per
+    hyperedge, the diagonal matrix ``W`` of hyperedge weights, node degrees
+    ``D_v = diag(B w)``, and hyperedge sizes ``D_e = diag(B^T 1)``, it is
 
     .. math::
 
-        \\hat{H}
-        = D_v^{-1/2} B W_e D_e^{-1} B^{\\top} D_v^{-1/2}.
+        \\hat{H} = D_v^{-1/2} B W D_e^{-1} B^{\\top} D_v^{-1/2}.
 
-    Isolated nodes (never appearing in ``hyperedge_index``) receive a zero
-    row/column via the same ``d ↦ d^{-1/2}`` with non-finite → ``0`` convention
-    used for ``Â``. Singleton hyperedges are retained (degree 1).
-
-    Repeated calls with the same incidence storage pointers, ``num_nodes``,
-    dtype, and device reuse an ephemeral dense ``Ĥ`` (see
-    :func:`clear_hyperedge_cache`). Caching does not change the dense
-    :math:`O(N^2)` representation.
+    Nodes without hyperedges give a zero row and column. The last matrix is kept and
+    reused while the arguments stay the same.
 
     Parameters
     ----------
     hyperedge_index : Tensor
-        Bipartite incidence with shape ``(2, nnz)``: row 0 = node indices,
-        row 1 = hyperedge indices (PyG ``HypergraphConv`` convention).
+        Pairs of node (row 0) and hyperedge (row 1) with shape ``(2, nnz)``. Repeated
+        pairs count once.
     num_nodes : int
-        Number of graph nodes ``N``.
+        Number of nodes ``N``.
     hyperedge_weight : Tensor or None, optional
-        Non-negative hyperedge weights with shape ``(num_hyperedges,)``.
-        Defaults to ones.
+        Non-negative weights with shape ``(num_hyperedges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation. Defaults to ``hyperedge_index.device``.
+        Device of the result. Default is that of ``hyperedge_index``.
 
     Returns
     -------
     Tensor
-        Dense adjacency with shape ``(num_nodes, num_nodes)``.
+        Matrix with shape ``(num_nodes, num_nodes)``.
 
     Raises
     ------
     ValueError
-        If ``hyperedge_index`` has invalid shape or ``num_nodes`` is invalid.
+        If ``hyperedge_index`` or ``hyperedge_weight`` has the wrong shape, or
+        ``num_nodes`` is negative.
     """
-    global _hat_cache_key, _hat_cache
+    global _hat_cache
 
     if num_nodes < 0:
         msg = f"num_nodes must be >= 0, got {num_nodes}"
@@ -311,25 +230,21 @@ def dense_hyperedge_normalized_adjacency(
         raise ValueError(msg)
 
     resolved_device = device if device is not None else hyperedge_index.device
-    key = _hyperedge_hat_cache_key(
-        hyperedge_index,
-        hyperedge_weight,
-        num_nodes,
-        dtype=dtype,
-        device=resolved_device,
-    )
-    if _hat_cache is not None and _hat_cache_key == key:
-        return _hat_cache
+    settings = (num_nodes, dtype, torch.device(resolved_device))
+    # A matrix built from learnable weights belongs to one autograd graph, so it is not
+    # kept.
+    reusable = hyperedge_weight is None or not hyperedge_weight.requires_grad
+    if (
+        reusable
+        and _hat_cache is not None
+        and _hat_cache[0] == settings
+        and _same_values(_hat_cache[1], hyperedge_index)
+        and _same_values(_hat_cache[2], hyperedge_weight)
+    ):
+        return _hat_cache[3].clone()
 
     if hyperedge_index.numel() == 0 or num_nodes == 0:
-        result = torch.zeros(
-            (num_nodes, num_nodes),
-            dtype=dtype,
-            device=resolved_device,
-        )
-        _hat_cache = result
-        _hat_cache_key = key
-        return result
+        return torch.zeros((num_nodes, num_nodes), dtype=dtype, device=resolved_device)
 
     node_idx = hyperedge_index[0].to(device=resolved_device)
     hedge_idx = hyperedge_index[1].to(device=resolved_device)
@@ -342,8 +257,7 @@ def dense_hyperedge_normalized_adjacency(
     )
     ones = torch.ones(node_idx.size(0), dtype=dtype, device=resolved_device)
     incidence.index_put_((node_idx, hedge_idx), ones, accumulate=True)
-    # Cap multi-entries at 1 for a Boolean incidence (duplicate (node, hedge)
-    # pairs should not inflate degree).
+    # Repeated (node, hyperedge) pairs count once.
     incidence = incidence.clamp(max=1)
 
     if hyperedge_weight is None:
@@ -378,12 +292,17 @@ def dense_hyperedge_normalized_adjacency(
     scaled = incidence * weights.unsqueeze(0) * deg_e_inv.unsqueeze(0)
     mid = scaled @ incidence.transpose(0, 1)
     result = deg_v_inv_sqrt.unsqueeze(1) * mid * deg_v_inv_sqrt.unsqueeze(0)
-    _hat_cache = result
-    _hat_cache_key = key
+    if reusable:
+        _hat_cache = (
+            settings,
+            hyperedge_index.clone(),
+            None if hyperedge_weight is None else hyperedge_weight.clone(),
+            result.clone(),
+        )
     return result
 
 
-# Design / blueprint alias for the Zhou incidence-normalized operator.
+# Second name for the same function.
 hyperedge_normalized_incidence_weights = dense_hyperedge_normalized_adjacency
 
 
@@ -395,26 +314,25 @@ def _boolean_bipartite_incidence(
     dtype: torch.dtype,
     device: torch.device,
 ) -> Tensor:
-    """Build a Boolean node×hyperedge incidence from a bipartite index.
+    """Build a dense incidence matrix from pairs of node and hyperedge.
 
     Parameters
     ----------
     bipartite_index : Tensor
-        Incidence ``(2, nnz)`` (row 0 = nodes, row 1 = hyperedges).
+        Pairs of node (row 0) and hyperedge (row 1) with shape ``(2, nnz)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     num_hyperedges : int
-        Hyperedge count ``M``.
+        Number of hyperedges ``M``.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
     device : torch.device
-        Device for the dense matrix.
+        Device of the result.
 
     Returns
     -------
     Tensor
-        Incidence with shape ``(num_nodes, num_hyperedges)``, entries in
-        ``{0, 1}``.
+        Matrix of zeros and ones with shape ``(num_nodes, num_hyperedges)``.
     """
     incidence = torch.zeros(
         (num_nodes, num_hyperedges),
@@ -431,14 +349,20 @@ def _boolean_bipartite_incidence(
 
 
 def _validate_bipartite_incidence(index: Tensor, *, name: str) -> None:
-    """Reject non-``(2, nnz)`` bipartite incidence tensors.
+    """Raise an error if an incidence tensor does not have two rows.
 
     Parameters
     ----------
-    index
-        See signature.
-    name
-        See signature."""
+    index : Tensor
+        Pairs of node and hyperedge.
+    name : str
+        Name of the argument in the error message.
+
+    Raises
+    ------
+    ValueError
+        If ``index`` does not have shape ``(2, nnz)``.
+    """
     if index.ndim != 2 or index.shape[0] != 2:
         msg = f"{name} must have shape (2, nnz), got {tuple(index.shape)}"
         raise ValueError(msg)
@@ -448,18 +372,20 @@ def _directed_hyperedge_count(
     tail_index: Tensor,
     head_index: Tensor,
 ) -> int:
-    """Infer ``M`` from the maximum hyperedge id in tail / head indices.
+    """Return the number of hyperedges, from the largest id.
 
     Parameters
     ----------
-    tail_index
-        See signature.
-    head_index
-        See signature.
+    tail_index : Tensor
+        Pairs of tail node and hyperedge.
+    head_index : Tensor
+        Pairs of head node and hyperedge.
 
     Returns
     -------
-        See signature."""
+    int
+        Largest hyperedge id plus one.
+    """
     max_id = -1
     if tail_index.numel() > 0:
         max_id = max(max_id, int(tail_index[1].max().item()))
@@ -477,48 +403,47 @@ def dense_hyperedge_forward_random_walk_adjacency(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> Tensor:
-    """Assemble dense Ducournau–Bretto forward random-walk operator ``P``.
+    """Assemble the random walk matrix of a directed hypergraph.
 
-    For tail / head incidences ``B_out``, ``B_in`` and weights ``W_e``,
+    A step goes from a node to a hyperedge that has it as a tail, then to one of the
+    heads of that hyperedge. With tail and head incidence matrices ``B_out`` and
+    ``B_in`` and weights ``W``, the matrix is
 
     .. math::
 
-        P
-        = D_{v,\\mathrm{out}}^{-1}
-          B_{\\mathrm{out}}
-          W_e
-          D_{e,\\mathrm{in}}^{-1}
-          B_{\\mathrm{in}}^{\\top},
+        P = D_{v,\\mathrm{out}}^{-1} B_{\\mathrm{out}} W
+            D_{e,\\mathrm{in}}^{-1} B_{\\mathrm{in}}^{\\top},
 
-    with ``D_{v,\\mathrm{out}} = \\mathrm{diag}(B_{\\mathrm{out}} w)`` and
-    ``D_{e,\\mathrm{in}} = \\mathrm{diag}(B_{\\mathrm{in}}^{\\top} 1)``.
-    See the module docstring for citation and degenerate-case conventions.
+    where ``D_{v,out}`` holds the weighted number of hyperedges that leave each node and
+    ``D_{e,in}`` the number of heads of each hyperedge. Nodes that are never a tail give
+    a zero row. For hyperedges with one tail and one head this is ``D_out^{-1} A``
+    (Ducournau and Bretto, 2014; ``Ducournau2014DirectedHypergraphs``).
 
     Parameters
     ----------
     tail_index : Tensor
-        Tail bipartite incidence ``(2, nnz_tail)``.
+        Pairs of tail node and hyperedge with shape ``(2, nnz_tail)``.
     head_index : Tensor
-        Head bipartite incidence ``(2, nnz_head)``.
+        Pairs of head node and hyperedge with shape ``(2, nnz_head)``.
     num_nodes : int
-        Number of graph nodes ``N``.
+        Number of nodes ``N``.
     hyperedge_weight : Tensor or None, optional
-        Non-negative hyperedge weights with shape ``(num_hyperedges,)``.
-        Defaults to ones.
+        Non-negative weights with shape ``(num_hyperedges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation. Defaults to ``tail_index.device``.
+        Device of the result. Default is that of ``tail_index``.
 
     Returns
     -------
     Tensor
-        Dense transition matrix with shape ``(num_nodes, num_nodes)``.
+        Matrix with shape ``(num_nodes, num_nodes)``.
 
     Raises
     ------
     ValueError
-        If incidence shapes or ``num_nodes`` are invalid.
+        If an incidence tensor or ``hyperedge_weight`` has the wrong shape, or
+        ``num_nodes`` is negative.
     """
     if num_nodes < 0:
         msg = f"num_nodes must be >= 0, got {num_nodes}"
@@ -565,7 +490,7 @@ def dense_hyperedge_forward_random_walk_adjacency(
             )
             raise ValueError(msg)
 
-    # D_v_out = diag(B_out w); D_e_in = diag(B_in^T 1) (unweighted head size).
+    # D_v_out = diag(B_out w), D_e_in = diag(B_in^T 1). Head sizes are not weighted.
     node_out_degree = b_out @ weights
     head_size = b_in.sum(dim=0)
 
@@ -596,30 +521,34 @@ def hyperedge_forward_random_walk_matvec(
     hyperedge_weight: Tensor | None = None,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply Ducournau–Bretto forward random-walk ``P`` to node features.
+    """Multiply node features by the random walk matrix of a directed hypergraph.
+
+    See
+    :func:`~koopman_graph.graph_utils.dense_hyperedge_forward_random_walk_adjacency`.
 
     Parameters
     ----------
     tail_index : Tensor
-        Tail bipartite incidence ``(2, nnz_tail)``.
+        Pairs of tail node and hyperedge with shape ``(2, nnz_tail)``.
     head_index : Tensor
-        Head bipartite incidence ``(2, nnz_head)``.
+        Pairs of head node and hyperedge with shape ``(2, nnz_head)``.
     x : Tensor
-        Node features with shape ``(num_nodes, feature_dim)``.
+        Node features with shape ``(num_nodes, num_features)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights with shape ``(num_hyperedges,)``.
+        Weights with shape ``(num_hyperedges,)``. Default is one.
     num_nodes : int or None, optional
-        Number of nodes. Inferred from ``x`` when omitted.
+        Number of nodes. Default is the number of rows of ``x``.
 
     Returns
     -------
     Tensor
-        Transformed features with the same shape as ``x``.
+        Averages over the heads that each node reaches, with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If ``x`` is not 2D.
+        If ``x`` does not have two dimensions, or an incidence tensor or
+        ``hyperedge_weight`` has the wrong shape.
     """
     if x.dim() != 2:
         msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
@@ -645,30 +574,29 @@ def dense_hyperedge_backward_random_walk_adjacency(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> Tensor:
-    """Assemble reverse Ducournau–Bretto walk by swapping tail and head.
+    """Assemble the random walk matrix against the direction of the hyperedges.
 
-    Equivalent to calling
-    :func:`dense_hyperedge_forward_random_walk_adjacency` with
-    ``(head_index, tail_index)``. Does **not** materialize reverse
-    hyperedges (Q3).
+    This is
+    :func:`~koopman_graph.graph_utils.dense_hyperedge_forward_random_walk_adjacency`
+    with tails and heads exchanged.
 
     Parameters
     ----------
     tail_index, head_index : Tensor
-        Forward directed incidence (see forward helper).
+        Pairs of tail or head node and hyperedge.
     num_nodes : int
-        Number of graph nodes ``N``.
+        Number of nodes ``N``.
     hyperedge_weight : Tensor or None, optional
-        Non-negative hyperedge weights with shape ``(num_hyperedges,)``.
+        Non-negative weights with shape ``(num_hyperedges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation.
+        Device of the result.
 
     Returns
     -------
     Tensor
-        Dense ``P_bwd`` with shape ``(num_nodes, num_nodes)``.
+        Matrix with shape ``(num_nodes, num_nodes)``.
     """
     return dense_hyperedge_forward_random_walk_adjacency(
         head_index,
@@ -689,29 +617,31 @@ def dense_hyperedge_dual_random_walk_factors(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> tuple[Tensor, Tensor]:
-    """Return ``(P_fwd, P_bwd)`` without materializing reverse hyperedges.
-
-    Intended for operator wiring that mirrors graph
-    ``adjacency="dual_random_walk"`` (separate forward / backward factors).
-    See the module docstring for the dual sum convention.
+    """Assemble the random walk matrices along and against the hyperedges.
 
     Parameters
     ----------
     tail_index, head_index : Tensor
-        Forward directed incidence.
+        Pairs of tail or head node and hyperedge.
     num_nodes : int
-        Number of graph nodes ``N``.
+        Number of nodes ``N``.
     hyperedge_weight : Tensor or None, optional
-        Non-negative hyperedge weights with shape ``(num_hyperedges,)``.
+        Non-negative weights with shape ``(num_hyperedges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrices.
+        Type of the results.
     device : torch.device or None, optional
-        Device for the computation.
+        Device of the results. Default is that of the incidence tensors.
 
     Returns
     -------
     tuple[Tensor, Tensor]
-        ``(P_fwd, P_bwd)``, each with shape ``(num_nodes, num_nodes)``.
+        Forward and backward matrix, each with shape ``(num_nodes, num_nodes)``.
+
+    Raises
+    ------
+    ValueError
+        If an incidence tensor or ``hyperedge_weight`` has the wrong shape, or
+        ``num_nodes`` is negative.
     """
     forward = dense_hyperedge_forward_random_walk_adjacency(
         tail_index,
@@ -741,25 +671,31 @@ def dense_hyperedge_dual_random_walk_adjacency(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> Tensor:
-    """Assemble ``P_dual = P_fwd + P_bwd`` for dual incidence mode.
+    """Assemble the sum of the random walk matrices along and against the hyperedges.
 
     Parameters
     ----------
     tail_index, head_index : Tensor
-        Forward directed incidence.
+        Pairs of tail or head node and hyperedge.
     num_nodes : int
-        Number of graph nodes ``N``.
+        Number of nodes ``N``.
     hyperedge_weight : Tensor or None, optional
-        Non-negative hyperedge weights with shape ``(num_hyperedges,)``.
+        Non-negative weights with shape ``(num_hyperedges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation.
+        Device of the result.
 
     Returns
     -------
     Tensor
-        Dense ``P_dual`` with shape ``(num_nodes, num_nodes)``.
+        Matrix with shape ``(num_nodes, num_nodes)``.
+
+    Raises
+    ------
+    ValueError
+        If an incidence tensor or ``hyperedge_weight`` has the wrong shape, or
+        ``num_nodes`` is negative.
     """
     forward, backward = dense_hyperedge_dual_random_walk_factors(
         tail_index,
@@ -780,28 +716,28 @@ def hyperedge_dual_random_walk_matvec(
     hyperedge_weight: Tensor | None = None,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply ``P_dual = P_fwd + P_bwd`` to node features.
+    """Multiply node features by the sum of the forward and backward random walk.
 
     Parameters
     ----------
     tail_index, head_index : Tensor
-        Forward directed incidence.
+        Pairs of tail or head node and hyperedge.
     x : Tensor
-        Node features with shape ``(num_nodes, feature_dim)``.
+        Node features with shape ``(num_nodes, num_features)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights with shape ``(num_hyperedges,)``.
+        Weights with shape ``(num_hyperedges,)``. Default is one.
     num_nodes : int or None, optional
-        Number of nodes. Inferred from ``x`` when omitted.
+        Number of nodes. Default is the number of rows of ``x``.
 
     Returns
     -------
     Tensor
-        Transformed features with the same shape as ``x``.
+        Features with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If ``x`` is not 2D.
+        If ``x`` does not have two dimensions.
     """
     if x.dim() != 2:
         msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
@@ -825,34 +761,32 @@ def hyperedge_normalized_adjacency_matvec(
     hyperedge_weight: Tensor | None = None,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply Zhou ``Ĥ`` to node features.
+    """Multiply node features by the symmetric normalized matrix of a hypergraph.
 
-    Assembles dense ``Ĥ`` via
-    :func:`dense_hyperedge_normalized_adjacency` (shared ephemeral cache) and
-    returns ``Ĥ @ x``. Suitable for modest ``N`` (same dense-operator ceiling
-    as
-    :meth:`~koopman_graph.operators.HypergraphKoopmanOperator.effective_matrix`).
+    Assembles the ``N × N`` matrix of
+    :func:`~koopman_graph.graph_utils.dense_hyperedge_normalized_adjacency`, so memory
+    grows with the square of the number of nodes.
 
     Parameters
     ----------
     hyperedge_index : Tensor
-        Bipartite incidence with shape ``(2, nnz)``.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     x : Tensor
-        Node features with shape ``(num_nodes, feature_dim)``.
+        Node features with shape ``(num_nodes, num_features)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights with shape ``(num_hyperedges,)``.
+        Weights with shape ``(num_hyperedges,)``. Default is one.
     num_nodes : int or None, optional
-        Number of nodes. Inferred from ``x`` when omitted.
+        Number of nodes. Default is the number of rows of ``x``.
 
     Returns
     -------
     Tensor
-        Transformed features with the same shape as ``x``.
+        The product, with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If ``x`` is not 2D.
+        If ``x`` does not have two dimensions.
     """
     if x.dim() != 2:
         msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
@@ -876,28 +810,23 @@ def node_degrees(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> Tensor:
-    """Return weighted out-degrees ``d_i = sum_j A_{ij}`` for each node.
+    """Return the weighted number of edges that leave each node.
 
-    For ``symmetric`` / Laplacian helpers this assumes an undirected,
-    symmetrically represented adjacency (each undirected edge appears in both
-    directions, or weights already encode that symmetry). Directed graphs
-    should use the random-walk helpers
-    (:func:`dense_random_walk_normalized_adjacency` /
-    :func:`random_walk_normalized_adjacency_matvec`) instead. Duplicate edges
-    accumulate.
+    For an undirected graph with each edge in both directions, this is the degree. The
+    weights of repeated edges add up.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes.
+        Number of nodes.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the returned degrees.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation. Defaults to ``edge_index.device``.
+        Device of the result. Default is that of ``edge_index``.
 
     Returns
     -------
@@ -923,29 +852,25 @@ def degree_support_mask(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> Tensor:
-    """Return diagonal entries of ``P = diag(1_{d_i > 0})``.
-
-    ``P`` is the projector onto non-isolated nodes used by the
-    pseudoinverse-normalized Laplacian
-    ``L_sym = P - Â = (D^+)^{1/2} (D - A) (D^+)^{1/2}``.
+    """Return ``1`` for nodes with outgoing edges and ``0`` for all others.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes.
+        Number of nodes.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the returned mask (``0`` / ``1`` entries).
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation. Defaults to ``edge_index.device``.
+        Device of the result. Default is that of ``edge_index``.
 
     Returns
     -------
     Tensor
-        Support mask with shape ``(num_nodes,)``.
+        Mask with shape ``(num_nodes,)``.
     """
     deg = node_degrees(
         edge_index,
@@ -965,37 +890,29 @@ def symmetric_normalized_adjacency_edge_weights(
     dtype: torch.dtype,
     device: torch.device | None = None,
 ) -> Tensor:
-    """Return per-edge weights for ``Â = D_0^{-1/2} A D_0^{-1/2}``.
+    """Return the edge weights of ``Â = D^{-1/2} A D^{-1/2}``.
 
-    ``D_0^{-1/2}`` is the entrywise map ``d ↦ d^{-1/2}`` with non-finite values
-    (degree 0) replaced by ``0``, i.e. ``(D^+)^{1/2}`` on the diagonal degree
-    matrix. This is the shared adjacency core of the symmetric normalized
-    Laplacian ``L_sym = P - Â`` (equal to ``I - Â`` when every node has positive
-    degree). Sparse physics lifting and dense benchmark diffusion both build on
-    these weights; they differ only in sparse matvec vs dense assembly
-    (duplicate edges accumulate in both paths).
-
-    Intended for **undirected, symmetrically represented** adjacency (the
-    ``adjacency="symmetric"`` networked-operator mode). For directed graphs use
-    the random-walk helpers instead.
+    The graph must be undirected, with each edge in both directions. For directed graphs
+    use
+    :func:`~koopman_graph.graph_utils.random_walk_normalized_adjacency_edge_weights`.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes.
+        Number of nodes.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the returned weights.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation. Defaults to ``edge_index.device``.
+        Device of the result. Default is that of ``edge_index``.
 
     Returns
     -------
     Tensor
-        Normalized edge weights with shape ``(num_edges,)``.
+        Normalized weights with shape ``(num_edges,)``.
     """
     row, col = edge_index
     resolved_device = device if device is not None else edge_index.device
@@ -1026,25 +943,27 @@ def dense_symmetric_normalized_adjacency(
     edge_weight: Tensor | None = None,
     dtype: torch.dtype,
 ) -> Tensor:
-    """Assemble dense ``Â = D_0^{-1/2} A D_0^{-1/2}``.
+    """Assemble ``Â = D^{-1/2} A D^{-1/2}`` as a dense matrix.
+
+    Meant for undirected graphs with each edge in both directions. The eigenvalues then
+    lie in ``[-1, 1]``.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes.
+        Number of nodes.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
 
     Returns
     -------
     Tensor
-        Dense adjacency with shape ``(num_nodes, num_nodes)``. Duplicate edges
-        **accumulate** (sum), matching
-        :func:`symmetric_normalized_adjacency_matvec` / ``index_add_``.
+        Matrix with shape ``(num_nodes, num_nodes)``. The weights of repeated edges add
+        up.
     """
     row, col = edge_index
     norm = symmetric_normalized_adjacency_edge_weights(
@@ -1065,28 +984,26 @@ def dense_symmetric_normalized_laplacian(
     edge_weight: Tensor | None = None,
     dtype: torch.dtype,
 ) -> Tensor:
-    """Assemble dense ``L_sym = P - Â = (D^+)^{1/2} (D - A) (D^+)^{1/2}``.
+    """Assemble the normalized Laplacian ``I - Â`` as a dense matrix.
 
-    On graphs with no isolated nodes, ``P = I`` and this reduces to ``I - Â``.
-    Isolated nodes have a zero diagonal entry (not ``1``). Intended for
-    undirected, symmetrically represented adjacency; directed graphs should use
-    random-walk normalization rather than ``L_sym``.
+    Isolated nodes have ``0`` on the diagonal instead of ``1``. The graph must be
+    undirected, with each edge in both directions.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes.
+        Number of nodes.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
 
     Returns
     -------
     Tensor
-        Dense Laplacian with shape ``(num_nodes, num_nodes)``.
+        Matrix with shape ``(num_nodes, num_nodes)``.
     """
     adj = dense_symmetric_normalized_adjacency(
         edge_index,
@@ -1111,28 +1028,28 @@ def symmetric_normalized_adjacency_matvec(
     edge_weight: Tensor | None = None,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply ``Â = D_0^{-1/2} A D_0^{-1/2}`` to node features without a dense matrix.
+    """Multiply node features by ``Â = D^{-1/2} A D^{-1/2}`` without assembling it.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     x : Tensor
-        Node features with shape ``(num_nodes, feature_dim)``.
+        Node features with shape ``(num_nodes, num_features)``.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     num_nodes : int or None, optional
-        Number of nodes. Inferred from ``x`` when omitted.
+        Number of nodes. Default is the number of rows of ``x``.
 
     Returns
     -------
     Tensor
-        Smoothed node features with the same shape as ``x``.
+        ``Â x``, with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If ``x`` is not 2D.
+        If ``x`` does not have two dimensions.
     """
     if x.dim() != 2:
         msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
@@ -1152,6 +1069,90 @@ def symmetric_normalized_adjacency_matvec(
     return out
 
 
+def graph_laplacian_matvec(
+    edge_index: Tensor,
+    x: Tensor,
+    *,
+    edge_weight: Tensor | None = None,
+    num_nodes: int | None = None,
+) -> Tensor:
+    """Sum the differences between each node and the nodes its edges point to.
+
+    Row ``i`` of the result is ``sum_j w_ij (x_i - x_j)``, that is ``L x`` with the
+    combinatorial Laplacian ``L = D_out - A``. There is no normalization by degree.
+
+    Parameters
+    ----------
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``.
+    x : Tensor
+        Node features with shape ``(num_nodes, num_features)``.
+    edge_weight : Tensor or None, optional
+        Weights with shape ``(num_edges,)``. Default is one.
+    num_nodes : int or None, optional
+        Number of nodes. Default is the number of rows of ``x``.
+
+    Returns
+    -------
+    Tensor
+        ``L x``, with the shape of ``x``.
+
+    Raises
+    ------
+    ValueError
+        If ``x`` does not have two dimensions, or its rows do not match ``num_nodes``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph.graph_utils import graph_laplacian_matvec
+    >>> path = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    >>> graph_laplacian_matvec(path, torch.tensor([[0.0], [1.0], [5.0]])).flatten()
+    tensor([-1., -3.,  4.])
+    """
+    if x.dim() != 2:
+        msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
+        raise ValueError(msg)
+    if num_nodes is not None and num_nodes != x.size(0):
+        msg = f"x has {x.size(0)} rows, but num_nodes is {num_nodes}"
+        raise ValueError(msg)
+    source, target = edge_index
+    difference = x[source] - x[target]
+    if edge_weight is not None:
+        weight = edge_weight.reshape(-1, 1).to(dtype=x.dtype, device=x.device)
+        difference = difference * weight
+    return torch.zeros_like(x).index_add_(0, source, difference)
+
+
+def dense_graph_laplacian(
+    edge_index: Tensor,
+    num_nodes: int,
+    *,
+    edge_weight: Tensor | None = None,
+    dtype: torch.dtype,
+) -> Tensor:
+    """Assemble the combinatorial Laplacian ``L = D_out - A``.
+
+    Parameters
+    ----------
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``.
+    num_nodes : int
+        Number of nodes.
+    edge_weight : Tensor or None, optional
+        Weights with shape ``(num_edges,)``. Default is one.
+    dtype : torch.dtype
+        Type of the result.
+
+    Returns
+    -------
+    Tensor
+        Matrix with shape ``(num_nodes, num_nodes)``.
+    """
+    identity = torch.eye(num_nodes, dtype=dtype, device=edge_index.device)
+    return graph_laplacian_matvec(edge_index, identity, edge_weight=edge_weight)
+
+
 def random_walk_normalized_adjacency_edge_weights(
     edge_index: Tensor,
     *,
@@ -1161,38 +1162,32 @@ def random_walk_normalized_adjacency_edge_weights(
     device: torch.device | None = None,
     direction: RandomWalkDirection = "forward",
 ) -> Tensor:
-    """Return per-edge weights for row-normalized random-walk adjacency.
+    """Return the edge weights of a random walk on a directed graph.
 
-    ``direction="forward"`` implements ``Â_f = D_{out}^{-1} A`` (DCRNN forward
-    support). ``direction="backward"`` implements
-    ``Â_b = D_{in}^{-1} A^{\\top}``.
-
-    Zero out-/in-degree nodes yield a **zero row** (not an identity fill). A
-    small positive degree floor (``1e-6``) matches the historical DiffConv
-    normalization and avoids divide-by-zero; when the adjacency row is already
-    zero, the normalized row remains zero.
+    ``"forward"`` gives ``D_out^{-1} A``, in which each node averages the nodes its
+    edges point to. ``"backward"`` gives ``D_in^{-1} A^T``, in which it averages the
+    nodes that point to it. Nodes without such neighbors get zeros. Degrees below
+    ``1e-6`` count as ``1e-6``.
 
     Parameters
     ----------
     edge_index : Tensor
-        Edge index with shape ``(2, num_edges)`` (row 0 = source, row 1 =
-        target).
+        Edge index with shape ``(2, num_edges)``, sources in row 0 and targets in row 1.
     num_nodes : int
-        Number of graph nodes.
+        Number of nodes.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the returned weights.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation. Defaults to ``edge_index.device``.
+        Device of the result. Default is that of ``edge_index``.
     direction : {"forward", "backward"}, optional
-        Random-walk orientation. Default is ``"forward"``.
+        Direction of the walk. Default is ``"forward"``.
 
     Returns
     -------
     Tensor
-        Per-edge normalized weights with shape ``(num_edges,)``, aligned with
-        ``edge_index`` columns for the corresponding sparse matvec.
+        Normalized weights with shape ``(num_edges,)``, in the order of ``edge_index``.
 
     Raises
     ------
@@ -1212,13 +1207,14 @@ def random_walk_normalized_adjacency_edge_weights(
         weights = edge_weight.to(dtype=dtype, device=resolved_device)
 
     if direction == "forward":
-        # (Â_f x)_i = sum_j A_{ij} / d_out_i · x_j  → scale by source degree.
+        # (Â_f x)_i = sum_j A_{ij} / d_out_i · x_j, so divide by the degree of the
+        # source.
         deg = torch.zeros(num_nodes, dtype=dtype, device=resolved_device)
         deg.index_add_(0, row, weights)
         scale = deg[row].clamp_min(_RANDOM_WALK_DEGREE_FLOOR)
         return weights / scale
 
-    # Backward: (Â_b x)_i = sum_j A_{ji} / d_in_i · x_j  → scale by target degree.
+    # (Â_b x)_i = sum_j A_{ji} / d_in_i · x_j, so divide by the degree of the target.
     deg = torch.zeros(num_nodes, dtype=dtype, device=resolved_device)
     deg.index_add_(0, col, weights)
     scale = deg[col].clamp_min(_RANDOM_WALK_DEGREE_FLOOR)
@@ -1233,33 +1229,34 @@ def dense_random_walk_normalized_adjacency(
     dtype: torch.dtype,
     direction: RandomWalkDirection = "forward",
 ) -> Tensor:
-    """Assemble dense row-normalized random-walk adjacency.
+    """Assemble the random walk matrix of a directed graph.
 
-    ``direction="forward"`` returns ``D_{out}^{-1} A``.
-    ``direction="backward"`` returns ``D_{in}^{-1} A^{\\top}``.
-
-    Sink and isolated nodes produce zero rows (not identity). See
-    :func:`random_walk_normalized_adjacency_edge_weights` for the degree-floor
-    convention.
+    See :func:`~koopman_graph.graph_utils.random_walk_normalized_adjacency_edge_weights`
+    for the two directions.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Number of graph nodes.
+        Number of nodes.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
     direction : {"forward", "backward"}, optional
-        Random-walk orientation. Default is ``"forward"``.
+        Direction of the walk. Default is ``"forward"``.
 
     Returns
     -------
     Tensor
-        Dense matrix with shape ``(num_nodes, num_nodes)``. Duplicate edges
-        accumulate (sum).
+        Matrix with shape ``(num_nodes, num_nodes)``. The weights of repeated edges add
+        up.
+
+    Raises
+    ------
+    ValueError
+        If ``direction`` is neither ``"forward"`` nor ``"backward"``.
     """
     row, col = edge_index
     device = edge_index.device
@@ -1288,30 +1285,33 @@ def random_walk_normalized_adjacency_matvec(
     num_nodes: int | None = None,
     direction: RandomWalkDirection = "forward",
 ) -> Tensor:
-    """Apply row-normalized random-walk adjacency without a dense matrix.
+    """Multiply node features by a random walk matrix without assembling it.
+
+    See :func:`~koopman_graph.graph_utils.random_walk_normalized_adjacency_edge_weights`
+    for the two directions.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     x : Tensor
-        Node features with shape ``(num_nodes, feature_dim)``.
+        Node features with shape ``(num_nodes, num_features)``.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     num_nodes : int or None, optional
-        Number of nodes. Inferred from ``x`` when omitted.
+        Number of nodes. Default is the number of rows of ``x``.
     direction : {"forward", "backward"}, optional
-        Random-walk orientation. Default is ``"forward"``.
+        Direction of the walk. Default is ``"forward"``.
 
     Returns
     -------
     Tensor
-        Smoothed node features with the same shape as ``x``.
+        Averages over neighbors, with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If ``x`` is not 2D or ``direction`` is invalid.
+        If ``x`` does not have two dimensions or ``direction`` is unknown.
     """
     if x.dim() != 2:
         msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
@@ -1329,10 +1329,10 @@ def random_walk_normalized_adjacency_matvec(
     )
     out = torch.zeros_like(x)
     if direction == "forward":
-        # Messages along A: accumulate at source from target features.
+        # Along A: each source collects from its targets.
         out.index_add_(0, row, x[col] * norm_weights.unsqueeze(-1))
     elif direction == "backward":
-        # Messages along A^T: accumulate at target from source features.
+        # Along A^T: each target collects from its sources.
         out.index_add_(0, col, x[row] * norm_weights.unsqueeze(-1))
     else:
         msg = f'direction must be "forward" or "backward", got {direction!r}'
@@ -1345,42 +1345,36 @@ def synthesize_reverse_edge_types(
     *,
     reverse_prefix: str = "rev_",
 ) -> tuple[tuple[str, str, str], ...]:
-    """Expand a hetero edge-type schema with reverse relations.
+    """Add a reverse relation for every relation of a schema.
 
-    For each forward triple ``(src, rel, dst)`` whose relation name does
-    **not** already start with ``reverse_prefix``, append
-    ``(dst, reverse_prefix + rel, src)`` when that reverse is not already
-    present. Original triples keep their input order; newly synthesized
-    reverses follow in the same relative order as their forwards.
+    For ``(src, rel, dst)`` it appends ``(dst, "rev_" + rel, src)`` unless that relation
+    is already listed. Relations whose name starts with the prefix get no reverse. The
+    original relations keep their order and the new ones follow.
 
     Parameters
     ----------
     edge_types : sequence of sequence of str
-        Ordered ``(src, rel, dst)`` triples (multiplex or typed).
+        Relations as ``(src, rel, dst)``.
     reverse_prefix : str, optional
-        Prefix applied to the relation string of synthesized reverses.
-        Default is ``"rev_"``. Relations that already start with this
-        prefix are not reverse-synthesized (no reverse-of-reverse).
+        Prefix of the names of reverse relations. Default is ``"rev_"``.
 
     Returns
     -------
     tuple of tuple of str
-        Expanded schema: originals then any newly synthesized reverses.
+        The original relations, then the new ones.
 
     Raises
     ------
     ValueError
-        If an entry is not a length-3 string triple, if ``reverse_prefix``
-        is empty, if input triples are not unique, or if
-        ``reverse_prefix + rel`` is already used by a triple that is not
-        the geometric reverse of ``(src, rel, dst)``.
+        If an entry is not three non-empty strings, a relation is listed twice,
+        ``reverse_prefix`` is empty, or the name of a reverse is taken by another
+        relation.
 
     Notes
     -----
-    Collision policy: skip when the reverse triple already exists
-    (idempotent); raise when the reverse *relation name* is occupied by a
-    different ``(src, rel, dst)``. This helper does not mutate snapshots or
-    build operator banks — factory wiring is separate.
+    This changes only the schema.
+    :func:`~koopman_graph.graph_utils.materialize_reverse_relation_edges` adds the edges
+    to a graph.
     """
     if not reverse_prefix:
         msg = "reverse_prefix must be a non-empty string"
@@ -1405,7 +1399,7 @@ def synthesize_reverse_edge_types(
         raise ValueError(msg)
 
     present = set(originals)
-    # Map relation name -> triples that use it (for collision checks).
+    # Relations by name, to find name collisions.
     by_rel: dict[str, list[tuple[str, str, str]]] = {}
     for triple in originals:
         by_rel.setdefault(triple[1], []).append(triple)
@@ -1439,35 +1433,32 @@ def materialize_reverse_relation_edges(
     *,
     reverse_prefix: str = "rev_",
 ) -> HeteroData:
-    """Fill reverse relation ``edge_index`` banks from forward edges.
+    """Add the edges of reverse relations to a graph.
 
-    For each forward triple ``(src, rel, dst)`` in ``edge_types`` whose
-    geometric reverse ``(dst, reverse_prefix + rel, src)`` is also listed,
-    copy ``edge_index.flip(0)`` onto the reverse store when that store is
-    missing or empty. Existing non-empty reverse banks are left unchanged.
+    For each listed ``(src, rel, dst)`` whose reverse is also listed, the edges are
+    copied with source and target exchanged. Reverse relations that already have edges
+    stay as they are. A reverse edge has the weight of the edge it comes from.
 
     Parameters
     ----------
     snapshot : HeteroData
-        Multiplex or typed snapshot with forward relation banks populated.
+        Graph that contains the forward relations.
     edge_types : sequence of sequence of str
-        Full schema (typically the expanded output of
-        :func:`synthesize_reverse_edge_types`).
+        All relations, usually the result of
+        :func:`~koopman_graph.graph_utils.synthesize_reverse_edge_types`.
     reverse_prefix : str, optional
-        Prefix identifying synthesized reverse relation names. Default
-        ``"rev_"``.
+        Prefix of the names of reverse relations. Default is ``"rev_"``.
 
     Returns
     -------
     HeteroData
-        Cloned snapshot with reverse banks materialized.
+        Copy of the graph with the reverse edges.
 
     Raises
     ------
     ValueError
-        If ``reverse_prefix`` is empty, an entry is not a length-3 string
-        triple, or a forward bank required to materialize a reverse is
-        missing from ``snapshot``.
+        If an entry is not three non-empty strings, ``reverse_prefix`` is empty, or
+        ``snapshot`` lacks a forward relation whose reverse is listed.
     """
     if not reverse_prefix:
         msg = "reverse_prefix must be a non-empty string"
@@ -1510,31 +1501,34 @@ def materialize_reverse_relation_edges(
             continue
         forward_index = out[forward_key].edge_index
         out[reverse].edge_index = forward_index.flip(0).contiguous()
+        forward_weight = getattr(out[forward_key], "edge_weight", None)
+        if forward_weight is not None:
+            out[reverse].edge_weight = forward_weight.clone()
     return out
 
 
 def _relation_normalization_to_rw_direction(
     normalization: RelationNormalization,
 ) -> RandomWalkDirection:
-    """Map hetero relation normalization to a random-walk direction.
+    """Return the random walk direction of a relation normalization.
 
     Parameters
     ----------
     normalization : {"rgcn_in_degree", "random_walk"}
-        Relation normalization mode.
+        How the edges are normalized.
 
     Returns
     -------
     {"forward", "backward"}
-        Matching :data:`RandomWalkDirection`.
+        Direction for the random walk functions.
 
     Raises
     ------
     ValueError
-        If ``normalization`` is not a supported mode.
+        If ``normalization`` is unknown.
     """
     if normalization == "rgcn_in_degree":
-        # R-GCN in-degree at the destination: D_in^{-1} A^T in library layout.
+        # Each target averages its sources: D_in^{-1} A^T.
         return "backward"
     if normalization == "random_walk":
         return "forward"
@@ -1554,51 +1548,38 @@ def relation_degree_normalize(
     device: torch.device | None = None,
     normalization: RelationNormalization = "rgcn_in_degree",
 ) -> Tensor:
-    """Return per-edge weights for one relation under hetero normalization.
+    """Return the normalized edge weights of one relation.
 
-    ``normalization="rgcn_in_degree"`` (default) implements R-GCN-style
-    destination in-degree scaling: for edge ``j -> i`` the weight is
-    ``w / c_{i,r}`` where ``c_{i,r}`` is the weighted in-degree of node ``i``
-    under this relation (Schlichtkrull et al., R-GCN; normalization only —
-    not a full paper reproduction). ``num_nodes`` is the **destination**
-    node-type cardinality (shared ``N`` for multiplex).
-
-    ``normalization="random_walk"`` uses forward out-degree scaling
-    ``D_{out}^{-1} A`` (same convention as homogeneous
-    ``adjacency="random_walk"``). Reverse relations are **not** synthesized
-    here; use :func:`synthesize_reverse_edge_types` (or explicit reverse
-    edge types) when a dual bank is required.
-
-    Isolated destinations produce zero contribution (zero row), not an
-    identity fill. Empty relation banks (``num_edges == 0``) return an empty
-    weight tensor. The degree floor matches
-    :func:`random_walk_normalized_adjacency_edge_weights` (``1e-6``).
+    ``"rgcn_in_degree"`` divides by the number of edges that enter the target, so each
+    node averages the nodes that point to it, as in R-GCN (Schlichtkrull et al.).
+    ``"random_walk"`` divides by the number of edges that leave the source, so each node
+    averages the nodes its edges point to. Degrees use the edge weights, and values
+    below ``1e-6`` count as ``1e-6``.
 
     Parameters
     ----------
     edge_index : Tensor
-        Relation edge index with shape ``(2, num_edges)`` (row 0 = source,
-        row 1 = destination).
+        Edge index with shape ``(2, num_edges)``, sources in row 0 and targets in row 1.
     num_nodes : int
-        Destination-type node count used for degree vectors.
+        Number of nodes of the target type, or of the source type for ``"random_walk"``.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the returned weights.
+        Type of the result.
     device : torch.device or None, optional
-        Device for the computation. Defaults to ``edge_index.device``.
+        Device of the result. Default is that of ``edge_index``.
     normalization : {"rgcn_in_degree", "random_walk"}, optional
-        Relation normalization mode. Default is ``"rgcn_in_degree"``.
+        How the edges are normalized. Default is ``"rgcn_in_degree"``.
 
     Returns
     -------
     Tensor
-        Per-edge normalized weights with shape ``(num_edges,)``.
+        Normalized weights with shape ``(num_edges,)``.
 
     Raises
     ------
     ValueError
-        If ``normalization`` is unsupported.
+        If ``normalization`` is unknown.
     """
     direction = _relation_normalization_to_rw_direction(normalization)
     return random_walk_normalized_adjacency_edge_weights(
@@ -1619,34 +1600,33 @@ def dense_relation_normalized_adjacency(
     dtype: torch.dtype,
     normalization: RelationNormalization = "rgcn_in_degree",
 ) -> Tensor:
-    """Assemble dense per-relation normalized adjacency.
+    """Assemble the normalized adjacency matrix of one relation.
 
-    See :func:`relation_degree_normalize` for mode semantics. For
-    ``"rgcn_in_degree"``, ``(Â x)_i = sum_j A_{ij} / c_{i,r} · x_j`` with
-    messages along ``j -> i``.
+    See :func:`~koopman_graph.graph_utils.relation_degree_normalize` for the two
+    normalizations.
 
     Parameters
     ----------
     edge_index : Tensor
-        Relation edge index with shape ``(2, num_edges)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Destination-type node count.
+        Number of nodes. Source and target must share one numbering.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     dtype : torch.dtype
-        Floating dtype for the dense matrix.
+        Type of the result.
     normalization : {"rgcn_in_degree", "random_walk"}, optional
-        Relation normalization mode. Default is ``"rgcn_in_degree"``.
+        How the edges are normalized. Default is ``"rgcn_in_degree"``.
 
     Returns
     -------
     Tensor
-        Dense matrix with shape ``(num_nodes, num_nodes)``.
+        Matrix with shape ``(num_nodes, num_nodes)``.
 
     Raises
     ------
     ValueError
-        If ``normalization`` is unsupported.
+        If ``normalization`` is unknown.
     """
     direction = _relation_normalization_to_rw_direction(normalization)
     return dense_random_walk_normalized_adjacency(
@@ -1666,39 +1646,38 @@ def relation_normalized_adjacency_matvec(
     num_nodes: int | None = None,
     normalization: RelationNormalization = "rgcn_in_degree",
 ) -> Tensor:
-    """Apply per-relation normalized adjacency without a dense matrix.
+    """Multiply node features by the adjacency of one relation without assembling it.
+
+    See :func:`~koopman_graph.graph_utils.relation_degree_normalize` for the two
+    normalizations.
 
     Parameters
     ----------
     edge_index : Tensor
-        Relation edge index with shape ``(2, num_edges)``.
+        Edge index with shape ``(2, num_edges)``.
     x : Tensor
-        Node features with shape ``(num_nodes, feature_dim)``. For typed
-        cross-relations, ``x`` is the **source**-type feature matrix and
-        ``num_nodes`` must be the destination cardinality when it differs
-        (multiplex: shared ``N``).
+        Features of the source nodes with shape ``(num_sources, num_features)``.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     num_nodes : int or None, optional
-        Destination-type node count. Inferred from ``x`` when omitted
-        (multiplex / same-type relations).
+        Number of target nodes. Default is the number of rows of ``x``. It may differ
+        from that only with ``"rgcn_in_degree"``.
     normalization : {"rgcn_in_degree", "random_walk"}, optional
-        Relation normalization mode. Default is ``"rgcn_in_degree"``.
+        How the edges are normalized. Default is ``"rgcn_in_degree"``.
 
     Returns
     -------
     Tensor
-        Aggregated features with shape ``(num_nodes, feature_dim)``.
+        Averages with shape ``(num_nodes, num_features)``.
 
     Raises
     ------
     ValueError
-        If ``x`` is not 2D or ``normalization`` is unsupported.
+        If ``x`` does not have two dimensions or ``normalization`` is unknown.
     """
     direction = _relation_normalization_to_rw_direction(normalization)
     if normalization == "rgcn_in_degree":
-        # Destination aggregation; allow num_nodes to differ from x.size(0)
-        # only when callers pass it explicitly (typed path).
+        # The target type may have another number of nodes than the source type.
         node_count = num_nodes if num_nodes is not None else x.size(0)
         if x.dim() != 2:
             msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
@@ -1733,33 +1712,31 @@ def symmetric_normalized_laplacian_matvec(
     edge_weight: Tensor | None = None,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Apply ``L_sym = P - Â`` to node features without a dense matrix.
+    """Multiply node features by the normalized Laplacian ``I - Â``.
 
-    Isolated nodes (``d_i = 0``) map to zeros. On graphs with no isolates this
-    matches ``(I - Â) x``. Intended for undirected, symmetrically represented
-    adjacency; directed graphs should use random-walk normalization rather than
-    ``L_sym``.
+    Isolated nodes give zeros. The graph must be undirected, with each edge in both
+    directions.
 
     Parameters
     ----------
     edge_index : Tensor
         Edge index with shape ``(2, num_edges)``.
     x : Tensor
-        Node features with shape ``(num_nodes, feature_dim)``.
+        Node features with shape ``(num_nodes, num_features)``.
     edge_weight : Tensor or None, optional
-        Non-negative edge weights with shape ``(num_edges,)``. Defaults to ones.
+        Non-negative weights with shape ``(num_edges,)``. Default is one.
     num_nodes : int or None, optional
-        Number of nodes. Inferred from ``x`` when omitted.
+        Number of nodes. Default is the number of rows of ``x``.
 
     Returns
     -------
     Tensor
-        Laplacian features with the same shape as ``x``.
+        ``x - Â x``, with the shape of ``x``.
 
     Raises
     ------
     ValueError
-        If ``x`` is not 2D.
+        If ``x`` does not have two dimensions.
     """
     if x.dim() != 2:
         msg = f"x must be 2D (num_nodes, features), got shape {tuple(x.shape)}"
@@ -1786,14 +1763,14 @@ def resolve_edge_index(
     x_or_data: Tensor | Data,
     edge_index: Tensor | None,
 ) -> Tensor:
-    """Extract or validate ``edge_index`` from input arguments.
+    """Return the edge index of a graph, or the one given.
 
     Parameters
     ----------
     x_or_data : Tensor or Data
-        Graph input; when a ``Data`` object, its ``edge_index`` is returned.
+        Graph, or node features.
     edge_index : Tensor or None
-        Explicit edge index for tensor input.
+        Edge index, required when ``x_or_data`` is a tensor.
 
     Returns
     -------
@@ -1803,7 +1780,7 @@ def resolve_edge_index(
     Raises
     ------
     ValueError
-        If ``x_or_data`` is a tensor and ``edge_index`` is ``None``.
+        If ``x_or_data`` is a tensor and ``edge_index`` is missing.
     """
     if isinstance(x_or_data, Data):
         return x_or_data.edge_index
@@ -1817,20 +1794,19 @@ def resolve_edge_weight(
     x_or_data: Tensor | Data,
     edge_weight: Tensor | None,
 ) -> Tensor | None:
-    """Extract or validate optional ``edge_weight`` from input arguments.
+    """Return the edge weights of a graph, or the ones given.
 
     Parameters
     ----------
     x_or_data : Tensor or Data
-        Graph input; when a ``Data`` object, its ``edge_weight`` is returned
-        when present.
+        Graph, or node features.
     edge_weight : Tensor or None
-        Explicit edge weights for tensor input.
+        Edge weights. Used when ``x_or_data`` is a tensor.
 
     Returns
     -------
     Tensor or None
-        Edge weights with shape ``(num_edges,)``, or ``None`` when unweighted.
+        Weights with shape ``(num_edges,)``, or ``None``.
     """
     if isinstance(x_or_data, Data):
         return snapshot_edge_weight(x_or_data)
@@ -1842,26 +1818,26 @@ def resolve_graph_inputs(
     edge_index: Tensor | None,
     edge_weight: Tensor | None = None,
 ) -> tuple[Tensor, Tensor, Tensor | None]:
-    """Extract node features, edge index, and optional weights from input.
+    """Return node features, edge index, and edge weights from any accepted input.
 
     Parameters
     ----------
     x_or_data : Tensor or Data
-        Either a PyG ``Data`` object or node features ``x``.
+        Graph, or node features.
     edge_index : Tensor or None
-        Edge index required when ``x_or_data`` is a tensor.
+        Edge index, required when ``x_or_data`` is a tensor.
     edge_weight : Tensor or None, optional
-        Edge weights for tensor input. Ignored for ``Data`` input.
+        Edge weights. Ignored when ``x_or_data`` is a graph.
 
     Returns
     -------
     tuple of (Tensor, Tensor, Tensor or None)
-        Node features, edge index, and optional edge weights.
+        Node features, edge index, and edge weights or ``None``.
 
     Raises
     ------
     ValueError
-        If ``x_or_data`` is a tensor and ``edge_index`` is ``None``.
+        If ``x_or_data`` is a tensor and ``edge_index`` is missing.
     """
     if isinstance(x_or_data, Data):
         return (
@@ -1877,29 +1853,28 @@ def snapshot_to_device(
     snapshot: Data | HeteroData,
     device: torch.device,
 ) -> Data | HeteroData:
-    """Move a graph snapshot to a target device, preserving topology fields.
+    """Return a graph on a device.
 
-    Homogeneous ``Data`` copies ``x``, ``edge_index``, optional ``edge_weight``,
-    optional ``pos`` (invariant-geometry coordinates), optional triangular
-    ``face_index`` (simplicial / cell-complex 2-cells), optional hyperedge
-    incidence, and optional directed ``tail_index`` / ``head_index`` when
-    present. Multiplex ``HeteroData`` uses PyG ``HeteroData.to(device)`` so
-    node/edge stores stay intact.
+    For :class:`~torch_geometric.data.Data`, node features, edges, edge weights,
+    positions, faces, and hyperedges are kept, and other attributes are dropped. The
+    input is not changed. Tensors that are on the device already are shared with the
+    result, not copied.
 
     Parameters
     ----------
     snapshot : Data or HeteroData
-        Graph snapshot to transfer.
+        Graph to copy.
     device : torch.device
-        Destination device.
+        Target device.
 
     Returns
     -------
     Data or HeteroData
-        Snapshot with tensors moved to ``device``.
+        Graph on ``device``.
     """
     if isinstance(snapshot, HeteroData):
-        return snapshot.to(device)
+        # ``HeteroData.to`` works in place, so copy first.
+        return copy.copy(snapshot).to(device)
 
     fields: dict[str, Tensor] = {
         "x": snapshot.x.to(device),

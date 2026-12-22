@@ -1,6 +1,6 @@
 """Private Galerkin assemblies and ResDMD report (TASK-1833 / TASK-1834 / TASK-1836).
 
-TASK-1833: fixed-dictionary Gram / ``𝒦*𝒦`` helpers in private
+TASK-1833: fixed-dictionary Gram helpers in private
 ``analysis._galerkin``. TASK-1834: public ``ResDMDReport`` / ``resdmd``.
 TASK-1836: dictionary-identity residual oracle vs analytic reference.
 """
@@ -20,13 +20,14 @@ from koopman_graph.analysis._galerkin import (
     GalerkinGramMatrices,
     assemble_edmd_matrix,
     assemble_galerkin_grams,
-    assemble_k_star_k_galerkin,
+    assemble_projected_k_star_k,
     transition_observables,
 )
 from koopman_graph.analysis.resdmd import (
     ResDMDReport,
-    _eigenpair_residual,
+    _snapshot_residuals,
     resdmd,
+    resdmd_from_encodings,
 )
 from koopman_graph.analysis.residuals import spectral_residuals
 
@@ -67,8 +68,8 @@ def test_assemble_galerkin_grams_matches_hand_built() -> None:
     assert torch.allclose(grams.g11, psi1.mH @ psi1, atol=_ATOL)
 
 
-def test_edmd_and_k_star_k_on_identity_dictionary() -> None:
-    """Exact linear row map: EDMD recovers ``A``; ``𝒦*𝒦`` matches ``Aᴴ G00 A``."""
+def test_edmd_and_projected_k_star_k_on_identity_dictionary() -> None:
+    """Exact linear row map: EDMD recovers ``A`` and ``Aᴴ G00 A`` equals ``G11``."""
     a = torch.tensor([[0.6, 0.2], [0.0, 0.5]], dtype=torch.float64)
     psi = _linear_trajectory(a, length=10, seed=2)
     psi0, psi1 = transition_observables(psi)
@@ -77,11 +78,13 @@ def test_edmd_and_k_star_k_on_identity_dictionary() -> None:
 
     grams = assemble_galerkin_grams(psi0, psi1)
     edmd = assemble_edmd_matrix(grams)
-    k_star_k = assemble_k_star_k_galerkin(grams)
+    projected = assemble_projected_k_star_k(grams)
 
     assert torch.allclose(edmd, a, atol=_ATOL)
     expected = edmd.mH @ grams.g00 @ edmd
-    assert torch.allclose(k_star_k, expected, atol=_ATOL)
+    assert torch.allclose(projected, expected, atol=_ATOL)
+    # On an invariant dictionary the projection loses nothing.
+    assert torch.allclose(projected, grams.g11, atol=_ATOL)
 
 
 def test_complex_rotation_edmd_smoke() -> None:
@@ -170,7 +173,7 @@ def test_galerkin_symbols_not_in_public_all() -> None:
         "GalerkinGramMatrices",
         "assemble_galerkin_grams",
         "assemble_edmd_matrix",
-        "assemble_k_star_k_galerkin",
+        "assemble_projected_k_star_k",
         "transition_observables",
     }
     assert private_names.isdisjoint(set(analysis.__all__))
@@ -192,8 +195,9 @@ def test_dictionary_identity_residual_matches_analytic_reference() -> None:
     Fixture (TASK-1836 / DESIGN §2.3)
     ---------------------------------
     * Dictionary: identity ``ψ(x) = x``.
-    * Hand-built pairs ``psi0 = I₂``, ``psi1 = A`` with
-      ``A = diag(0.5, 0.2)`` (row map ``x ↦ x @ A``).
+    * Hand-built pairs ``psi0 = [I₂; I₂]/√2``, ``psi1 = psi0 @ A`` with
+      ``A = diag(0.5, 0.2)`` (row map ``x ↦ x @ A``). Four pairs exceed the
+      dictionary rank, so the in-sample residual is informative.
     * Then ``G00 = I``, ``G01 = A``, ``G11 = Aᵀ A``, so
 
           res(λ, g) = ‖(A − λ I) g‖₂ / ‖g‖₂
@@ -206,19 +210,19 @@ def test_dictionary_identity_residual_matches_analytic_reference() -> None:
     Tolerance ``1e-10`` is justified by float64 exact Grams with ``G00 = I``.
     """
     a = torch.diag(torch.tensor([0.5, 0.2], dtype=torch.float64))
-    psi0 = torch.eye(2, dtype=torch.float64)
-    psi1 = a.clone()
-    grams = assemble_galerkin_grams(psi0, psi1)
     eye = torch.eye(2, dtype=torch.float64)
+    psi0 = torch.cat([eye, eye]) / 2.0**0.5
+    psi1 = psi0 @ a
+    grams = assemble_galerkin_grams(psi0, psi1)
     assert torch.allclose(grams.g00, eye, atol=_ORACLE_ATOL)
     assert torch.allclose(grams.g01, a, atol=_ORACLE_ATOL)
 
-    g = torch.tensor([1.0, 0.0], dtype=torch.complex128)
-    residual_wrong = _eigenpair_residual(grams, torch.tensor(0.0 + 0.0j), g)
-    residual_true = _eigenpair_residual(grams, torch.tensor(0.5 + 0.0j), g)
+    candidates = torch.tensor([0.0, 0.5], dtype=torch.complex128)
+    first_axis = torch.tensor([[1.0, 1.0], [0.0, 0.0]], dtype=torch.complex128)
+    wrong, true = _snapshot_residuals(psi0, psi1, candidates, first_axis)
 
-    assert float(residual_wrong) == pytest.approx(0.5, abs=_ORACLE_ATOL)
-    assert float(residual_true) == pytest.approx(0.0, abs=_ORACLE_ATOL)
+    assert float(wrong) == pytest.approx(0.5, abs=_ORACLE_ATOL)
+    assert float(true) == pytest.approx(0.0, abs=_ORACLE_ATOL)
 
     # Same fixture: EDMD eigenpairs of the identity dictionary are exact.
     report = resdmd(psi0, psi1, tolerance=1e-8)
@@ -247,14 +251,14 @@ def test_resdmd_wrong_eigenpair_has_large_residual() -> None:
     a = torch.tensor([[0.65, 0.15], [-0.1, 0.5]], dtype=torch.float64)
     psi = _linear_trajectory(a, length=12, seed=5)
     psi0, psi1 = transition_observables(psi)
-    grams = assemble_galerkin_grams(psi0, psi1)
     report = resdmd(psi0, psi1)
     assert float(report.residuals.max()) < 1e-5
 
-    bad = _eigenpair_residual(
-        grams,
-        torch.tensor(2.0 + 0.0j),
-        torch.tensor([1.0, 0.0], dtype=torch.complex128),
+    bad = _snapshot_residuals(
+        psi0,
+        psi1,
+        torch.tensor([2.0], dtype=torch.complex128),
+        torch.tensor([[1.0], [0.0]], dtype=torch.complex128),
     )
     assert float(bad) > 0.5
 
@@ -273,8 +277,28 @@ def test_resdmd_num_modes_and_tolerance() -> None:
 
     with pytest.raises(ValueError, match="num_modes"):
         resdmd(psi0, psi1, num_modes=0)
+    with pytest.raises(ValueError, match="rank must lie in 1..2"):
+        resdmd(psi0, psi1, rank=3)
     with pytest.raises(ValueError, match="tolerance"):
         resdmd(psi0, psi1, tolerance=-0.1)
+
+
+def test_resdmd_heldout_and_encoding_validation() -> None:
+    """Held-out pairs must be complete and match the dictionary width."""
+    psi0 = torch.randn(6, 2, dtype=torch.float64)
+    psi1 = 0.5 * psi0
+    with pytest.raises(ValueError, match="given together"):
+        resdmd(psi0, psi1, heldout_psi0=psi0)
+    with pytest.raises(ValueError, match="dictionary width 2"):
+        resdmd(psi0, psi1, heldout_psi0=psi0[:, :1], heldout_psi1=psi1[:, :1])
+    with pytest.raises(ValueError, match="finite, nonzero observable"):
+        resdmd(torch.zeros(4, 2), torch.zeros(4, 2))
+    with pytest.raises(ValueError, match="at least one trajectory"):
+        resdmd_from_encodings([])
+    with pytest.raises(ValueError, match=r"\(T, d\) or \(T, N, d\)"):
+        resdmd_from_encodings(torch.zeros(4))
+    with pytest.raises(ValueError, match="at least two snapshots"):
+        resdmd_from_encodings(torch.zeros(1, 2))
 
 
 def test_resdmd_public_export_not_root() -> None:

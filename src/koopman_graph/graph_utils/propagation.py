@@ -1,59 +1,11 @@
-"""Latent propagation and autoregressive rollout helpers (power-user).
+"""Step latent states forward and backward, and roll out forecasts.
 
-Discrete/continuous latent advance, decode, shared rollout loops, and
-decoded-rollout → :class:`~torch_geometric.data.Data` snapshot packing.
-Import from :mod:`koopman_graph.graph_utils` (package re-exports) unless you
-need the peer module explicitly.
-
-``delta_t`` default policy
---------------------------
-Continuous operators require an integration interval. Use
-:func:`resolve_delta_t` (also used inside :func:`propagate_latent` /
-:func:`inverse_propagate_latent`) so every call site agrees:
-
-* **Explicit wins:** when ``delta_t`` is not ``None``, that value is used.
-* **Model-backed paths:** :class:`~koopman_graph.model.GraphKoopmanModel`
-  resolves missing intervals to :attr:`~koopman_graph.model.GraphKoopmanModel.time_step`
-  via :meth:`~koopman_graph.model.GraphKoopmanModel.resolve_delta_t`. Training,
-  losses, eval, and :class:`~koopman_graph.env.GraphKoopmanEnv` follow the same
-  policy (pair intervals still come from
-  :func:`~koopman_graph.data.resolve_pair_delta_t` when timestamps exist).
-* **Standalone operators / bare helpers:** when no model ``time_step`` is
-  available, ``default_delta_t`` defaults to ``1.0`` (same soft default as
-  :meth:`~koopman_graph.operators.ContinuousKoopmanOperator.forward`). Prefer
-  passing an explicit interval for continuous operators used outside a model.
-
-Autoregressive rollout topology policy
---------------------------------------
-:func:`autoregressive_latent_rollout` is the shared encode-once → advance →
-decode loop used by inference (``GraphKoopmanModel._rollout`` / ``predict``)
-and training (``rollout_sequence_loss``). Call sites supply a ``topology_at``
-callable so intentional decode-topology differences stay explicit:
-
-* **Hold-last (inference):** :func:`hold_last_topology_at` — start from the
-  initial graph topology; when ``future_topologies[step]`` is provided, update
-  and retain that topology for later steps.
-* **Predicted graph-state (opt-in):** a ``topology_at(step, latent)``
-  callable that scores :math:`\\hat A_{t+1}=g_\\phi(z_t)` on a candidate
-  set and returns sigmoid edge weights. Unary ``topology_at(step)``
-  callables remain valid.
-* **Per-step / teacher targets (training):** :func:`snapshot_topology_at` —
-  decode step ``i`` uses the topology of snapshot ``i`` (typically the
-  observed target at ``start + i + 1``).
-
-Controls and ``delta_t`` are likewise supplied per step via optional
-callables; missing controls mean uncontrolled advance, and missing
-``delta_t`` falls through to ``default_delta_t`` via :func:`propagate_latent`.
-
-Inactive-entity (presence-mask) rollout policy
-----------------------------------------------
-When a ``presence_at`` schedule is supplied, inactive rows use a **hold last
-active state** policy: the latent row and decoded feature row are frozen at
-their last active values while the entity is absent, then resume advancing on
-re-entry. Operator matvecs still run at the fixed union capacity ``N_max``;
-this policy does **not** shrink the latent width or claim a runtime speedup.
-When ``presence_at`` is omitted, behavior matches the fixed-cardinality 0.10
-path (all entities treated as present).
+:func:`~koopman_graph.graph_utils.propagate_latent` applies any operator for one step.
+:func:`~koopman_graph.graph_utils.autoregressive_latent_rollout` repeats it and decodes
+each step. The rollout asks a function ``topology_at(step)`` for the graph of each step:
+:func:`~koopman_graph.graph_utils.hold_last_topology_at` keeps the last known graph, as
+in a forecast, and :func:`~koopman_graph.graph_utils.snapshot_topology_at` uses the
+graphs of recorded snapshots, as in training.
 """
 
 from __future__ import annotations
@@ -68,7 +20,7 @@ from torch_geometric.data import Data, HeteroData
 from koopman_graph.graph_utils.topology import snapshot_edge_weight
 from koopman_graph.operators.contract import KoopmanOperatorContract
 
-# Single definition reused by losses, adaptation, and propagation helpers.
+# Name used in type hints of losses and adaptation.
 KoopmanPropagator = KoopmanOperatorContract
 
 DecoderFn = Callable[[Tensor, Tensor, Tensor | None], Tensor]
@@ -89,21 +41,22 @@ def call_topology_at(
     step: int,
     latent: Tensor,
 ) -> tuple[Tensor, Tensor | None]:
-    """Dispatch unary or latent-conditioned ``topology_at``.
+    """Call ``topology_at`` with the arguments it accepts.
 
     Parameters
     ----------
     topology_at : callable
         ``topology_at(step)`` or ``topology_at(step, latent)``.
     step : int
-        Zero-based rollout step.
+        Step of the rollout, starting at ``0``.
     latent : Tensor
-        Current node latents (ignored by unary callables).
+        Current latent states. Passed on only if the function takes two positional
+        arguments, even if the second one has a default.
 
     Returns
     -------
     tuple[Tensor, Tensor or None]
-        Decode ``edge_index`` and optional ``edge_weight``.
+        Edge index and edge weights for the step.
     """
     try:
         signature = inspect.signature(topology_at)
@@ -128,21 +81,20 @@ def resolve_delta_t(
     *,
     default_delta_t: float | Tensor = 1.0,
 ) -> float | Tensor:
-    """Resolve a continuous integration interval.
+    """Return the length of a step, or the default if none is given.
 
     Parameters
     ----------
     delta_t : float, Tensor, or None
-        Explicit interval. When ``None``, ``default_delta_t`` is returned.
+        Length of the step.
     default_delta_t : float or Tensor, optional
-        Fallback interval. Model-backed callers should pass ``time_step``;
-        bare helpers default to ``1.0``.
+        Value to use when ``delta_t`` is ``None``. Default is ``1.0``.
+        :class:`~koopman_graph.GraphKoopmanModel` passes its ``time_step``.
 
     Returns
     -------
     float or Tensor
-        Resolved positive integration interval (caller validates positivity
-        where required).
+        ``delta_t`` or the default. The value is not checked.
     """
     if delta_t is None:
         return default_delta_t
@@ -173,47 +125,42 @@ def _topology_kwargs_for(
     | Mapping[str, int]
     | int,
 ]:
-    """Return topology / window kwargs accepted by ``method``.
+    """Return the keyword arguments that ``method`` accepts.
 
-    Built-in operators accept optional ``edge_index`` / ``edge_weight`` and/or
-    ``hyperedge_index`` / ``hyperedge_weight``, directed ``tail_index`` /
-    ``head_index``, relational ``edge_indices`` / ``edge_weights``, and
-    global/local operators accept ``latent_window``. Older custom injected
-    operators may omit those parameters; skip them so Protocol injection
-    keeps working without forcing every stub to update.
+    Operators take different graph arguments. Arguments that a method does not declare
+    are left out, so operators written by users need only the ones they use.
 
     Parameters
     ----------
     method : callable
-        ``advance`` or ``inverse_advance`` bound method.
+        Method ``advance`` or ``inverse_advance`` of an operator.
     edge_index : Tensor or None
-        Pairwise topology to forward when supported.
+        Edge index with shape ``(2, num_edges)``.
     edge_weight : Tensor or None
-        Optional edge weights to forward when supported.
+        Edge weights with shape ``(num_edges,)``.
     hyperedge_index : Tensor or None, optional
-        Hyperedge incidence to forward when supported.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights to forward when supported.
+        Weights with shape ``(num_hyperedges,)``.
     tail_index, head_index : Tensor or None, optional
-        Directed-hypergraph incidence to forward when supported.
+        Pairs of tail or head node and hyperedge.
     latent_window : Tensor or None, optional
-        Latent history window for global/local operators.
+        Latent history for :class:`~koopman_graph.GlobalLocalKoopmanOperator`.
     edge_indices : sequence of Tensor or None, optional
-        Per-relation edge banks for hetero / multiplex operators.
+        One edge index per relation.
     edge_weights : sequence of Tensor or None, optional
-        Optional per-relation edge weights.
+        One tensor of edge weights per relation.
     num_nodes_dict : mapping of str to int or None, optional
-        Per-type node counts for typed hetero operators.
+        Number of nodes of each type.
     parameters : Tensor or None, optional
-        Regime coordinate forwarded when ``method`` declares ``parameters``.
+        Parameter for :class:`~koopman_graph.operators.ParametricKoopmanOperator`.
     phase_index : int or None, optional
-        Switched-by-clock mode forwarded when ``method`` declares
-        ``phase_index``.
+        Mode for :class:`~koopman_graph.operators.SwitchedKoopmanOperator`.
 
     Returns
     -------
     dict
-        Keyword arguments safe to pass to ``method``.
+        Keyword arguments for ``method``.
     """
     params = inspect.signature(method).parameters
     accepts_var_kw = any(
@@ -275,59 +222,50 @@ def propagate_latent(
     parameters: Tensor | None = None,
     phase_index: int | None = None,
 ) -> Tensor:
-    """Advance latent states via the unified Koopman contract.
+    """Advance latent states by one step with any operator.
 
-    Always resolves ``delta_t`` and calls
-    :meth:`~koopman_graph.operators.KoopmanOperatorContract.advance`. Discrete
-    operators ignore the interval; continuous operators (built-in or custom
-    injected) require it. Dispatch does **not** use concrete ``isinstance``
-    checks. Topology kwargs are forwarded for networked operators and ignored
-    by per-node operators.
+    Calls ``koopman.advance`` with the graph arguments it accepts and leaves out the
+    others.
 
     Parameters
     ----------
     koopman : KoopmanOperatorContract
-        Operator used for one forward step.
+        Operator that takes the step.
     z : Tensor
-        Latent states to advance.
+        Latent states with last dimension ``latent_dim``.
     control : Tensor or None, optional
-        Optional control input for controlled operators.
+        Control for this step.
     delta_t : float, Tensor, or None, optional
-        Explicit continuous-time integration interval. Ignored for discrete
-        operators.
+        Length of the step in continuous time. Ignored in discrete time.
     default_delta_t : float or Tensor, optional
-        Fallback interval when ``delta_t is None``. Callers with a model
-        ``time_step`` should pass it here (see module ``delta_t`` default
-        policy).
+        Length to use when ``delta_t`` is ``None``. Default is ``1.0``.
     edge_index : Tensor or None, optional
-        Graph topology for networked graph operators.
+        Edge index with shape ``(2, num_edges)``.
     edge_weight : Tensor or None, optional
-        Optional edge weights for networked graph operators.
+        Edge weights with shape ``(num_edges,)``.
     hyperedge_index : Tensor or None, optional
-        Hyperedge incidence for hypergraph operators.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights for hypergraph operators.
+        Weights with shape ``(num_hyperedges,)``.
     tail_index, head_index : Tensor or None, optional
-        Directed-hypergraph incidence for random-walk modes.
+        Pairs of tail or head node and hyperedge.
     latent_window : Tensor or None, optional
-        Latent history for global/local operators (cold-start when omitted).
+        Latent history for :class:`~koopman_graph.GlobalLocalKoopmanOperator`.
     edge_indices : sequence of Tensor or None, optional
-        Per-relation edge banks for multiplex / hetero operators.
+        One edge index per relation.
     edge_weights : sequence of Tensor or None, optional
-        Optional per-relation edge weights.
+        One tensor of edge weights per relation.
     num_nodes_dict : mapping of str to int or None, optional
-        Per-type node counts for typed hetero operators (forwarded only when
-        the operator's ``advance`` declares the parameter).
+        Number of nodes of each type.
     parameters : Tensor or None, optional
-        Regime coordinate :math:`\\mu` forwarded when ``advance`` declares
-        it (parametric interpolants).
+        Parameter for :class:`~koopman_graph.operators.ParametricKoopmanOperator`.
     phase_index : int or None, optional
-        Switched-by-clock mode forwarded when ``advance`` declares it.
+        Mode for :class:`~koopman_graph.operators.SwitchedKoopmanOperator`.
 
     Returns
     -------
     Tensor
-        Advanced latent states.
+        Next latent states with the shape of ``z``.
     """
     interval = resolve_delta_t(delta_t, default_delta_t=default_delta_t)
     return koopman.advance(
@@ -373,58 +311,53 @@ def inverse_propagate_latent(
     parameters: Tensor | None = None,
     phase_index: int | None = None,
 ) -> Tensor:
-    """Apply one inverse Koopman step via the unified contract.
+    """Recover the latent states before one step with any operator.
 
-    Always resolves ``delta_t`` and calls
-    :meth:`~koopman_graph.operators.KoopmanOperatorContract.inverse_advance`.
-    Discrete operators ignore the interval; continuous operators use it.
-    Dispatch does **not** use concrete ``isinstance`` checks.
+    Calls ``koopman.inverse_advance`` with the graph arguments it accepts and leaves out
+    the others.
 
     Parameters
     ----------
-
     koopman : KoopmanOperatorContract
-        Operator used for one inverse step.
+        Operator that took the step.
     z : Tensor
-        Latent states to recover.
+        Latent states after the step.
     control : Tensor or None, optional
-        Optional control input for controlled operators.
+        Control applied during the step.
     delta_t : float, Tensor, or None, optional
-        Explicit continuous-time integration interval. Ignored for discrete
-        operators.
+        Length of the step in continuous time. Ignored in discrete time.
     default_delta_t : float or Tensor, optional
-        Fallback interval when ``delta_t is None`` in continuous mode.
+        Length to use when ``delta_t`` is ``None``. Default is ``1.0``.
     inverse_matrix : Tensor or None, optional
-        Optional precomputed discrete inverse matrix.
+        Precomputed inverse matrix.
     edge_index : Tensor or None, optional
-        Graph topology for networked operators.
+        Edge index with shape ``(2, num_edges)``.
     edge_weight : Tensor or None, optional
-        Optional edge weights for networked operators.
-    hyperedge_index : Tensor | None
-        See the function signature / summary for ``hyperedge_index``.
-    hyperedge_weight : Tensor | None
-        See the function signature / summary for ``hyperedge_weight``.
+        Edge weights with shape ``(num_edges,)``.
+    hyperedge_index : Tensor or None, optional
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
+    hyperedge_weight : Tensor or None, optional
+        Weights with shape ``(num_hyperedges,)``.
     tail_index, head_index : Tensor or None, optional
-        Directed-hypergraph incidence for random-walk modes.
-    latent_window : Tensor | None
-        See the function signature / summary for ``latent_window``.
+        Pairs of tail or head node and hyperedge.
+    latent_window : Tensor or None, optional
+        Latent history for :class:`~koopman_graph.GlobalLocalKoopmanOperator`.
     edge_indices : sequence of Tensor or None, optional
-        Per-relation edge banks for multiplex / hetero operators.
+        One edge index per relation.
     edge_weights : sequence of Tensor or None, optional
-        Optional per-relation edge weights.
+        One tensor of edge weights per relation.
     num_nodes_dict : mapping of str to int or None, optional
-        Per-type node counts for typed hetero operators.
+        Number of nodes of each type.
     parameters : Tensor or None, optional
-        Regime coordinate forwarded when ``inverse_advance`` declares it.
+        Parameter for :class:`~koopman_graph.operators.ParametricKoopmanOperator`.
     phase_index : int or None, optional
-        Switched-by-clock mode forwarded when ``inverse_advance``
-        declares it.
+        Mode for :class:`~koopman_graph.operators.SwitchedKoopmanOperator`.
 
     Returns
     -------
-
     Tensor
-        Recovered latent states."""
+        Latent states before the step.
+    """
     interval = resolve_delta_t(delta_t, default_delta_t=default_delta_t)
     return koopman.inverse_advance(
         z,
@@ -467,48 +400,46 @@ def advance_and_decode(
     parameters: Tensor | None = None,
     phase_index: int | None = None,
 ) -> tuple[Tensor, Tensor]:
-    """Advance latent state once and decode to physical node features.
+    """Advance latent states by one step and decode them to node features.
 
-    Pairwise topology is passed to both the linear advance (networked graph
-    operators) and the decoder. Static hyperedge incidence is forwarded to
-    hypergraph operators; decoders that need incidence should be bound by the
-    caller (see :func:`~koopman_graph.nn.hypergraph.bind_hypergraph_decoder`).
+    The graph is used by the operator and by the decoder. A hypergraph decoder must
+    already hold its hyperedges.
 
     Parameters
     ----------
-    koopman : KoopmanOperator or ContinuousKoopmanOperator
-        Operator used for one forward step.
+    koopman : KoopmanOperatorContract
+        Operator that takes the step.
     decoder : callable
-        ``decoder(z, edge_index, edge_weight) -> Tensor`` mapping.
+        Function ``decoder(z, edge_index, edge_weight)`` that returns node features.
     z : Tensor
-        Current latent states.
+        Latent states before the step.
     edge_index : Tensor
-        Topology with shape ``(2, num_edges)`` for advance and decode.
+        Edge index with shape ``(2, num_edges)``.
     edge_weight : Tensor or None, optional
-        Optional scalar edge weights with shape ``(num_edges,)``.
+        Edge weights with shape ``(num_edges,)``.
     control : Tensor or None, optional
-        Optional control input for controlled operators.
+        Control for this step.
     delta_t : float, Tensor, or None, optional
-        Explicit continuous-time integration interval.
+        Length of the step in continuous time.
     default_delta_t : float or Tensor, optional
-        Fallback interval when ``delta_t is None`` in continuous mode.
+        Length to use when ``delta_t`` is ``None``. Default is ``1.0``.
     hyperedge_index : Tensor or None, optional
-        Static bipartite incidence for hypergraph operators.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights for hypergraph operators.
+        Weights with shape ``(num_hyperedges,)``.
     tail_index, head_index : Tensor or None, optional
-        Directed-hypergraph incidence for random-walk modes.
+        Pairs of tail or head node and hyperedge.
     latent_window : Tensor or None, optional
-        Latent history for global/local operators.
+        Latent history for :class:`~koopman_graph.GlobalLocalKoopmanOperator`.
     parameters : Tensor or None, optional
-        Regime coordinate forwarded to parametric interpolants.
+        Parameter for :class:`~koopman_graph.operators.ParametricKoopmanOperator`.
     phase_index : int or None, optional
-        Switched-by-clock mode forwarded to switched operators.
+        Mode for :class:`~koopman_graph.operators.SwitchedKoopmanOperator`.
 
     Returns
     -------
     tuple[Tensor, Tensor]
-        Advanced latent states and decoded node features.
+        Next latent states and the decoded node features.
     """
     z_next = propagate_latent(
         koopman,
@@ -535,42 +466,40 @@ def hold_last_topology_at(
     edge_weight: Tensor | None = None,
     future_topologies: Sequence[Data] | None = None,
 ) -> TopologyAtFn:
-    """Build a hold-last topology schedule for autoregressive rollouts.
+    """Return a function that gives the last known graph at each rollout step.
 
-    Step ``i`` uses ``future_topologies[i]`` when present, otherwise the most
-    recently observed topology (starting from ``edge_index`` /
-    ``edge_weight``). This is the inference policy used by
-    :meth:`~koopman_graph.model.GraphKoopmanModel.predict`.
+    Step ``i`` uses ``future_topologies[i]`` if it exists. Later steps keep the last
+    graph used. :meth:`~koopman_graph.GraphKoopmanModel.predict` works this way.
 
     Parameters
     ----------
     edge_index : Tensor
-        Initial graph topology.
+        Edge index at the start, with shape ``(2, num_edges)``.
     edge_weight : Tensor or None, optional
-        Initial optional edge weights.
+        Edge weights at the start.
     future_topologies : sequence of Data or None, optional
-        Optional known future topologies (node features ignored).
+        Graphs of the first steps, if known. Their node features are not used.
 
     Returns
     -------
     callable
-        ``topology_at(step) -> (edge_index, edge_weight)``.
+        Function ``topology_at(step)`` that returns edge index and edge weights.
     """
     current_edge_index = edge_index
     current_edge_weight = edge_weight
 
     def topology_at(step: int) -> tuple[Tensor, Tensor | None]:
-        """Return the hold-last topology for one rollout step.
+        """Return the graph of one rollout step.
 
         Parameters
         ----------
         step : int
-            Zero-based rollout step index.
+            Step of the rollout, starting at ``0``.
 
         Returns
         -------
         tuple[Tensor, Tensor or None]
-            Decode ``edge_index`` and optional ``edge_weight``.
+            Edge index and edge weights.
         """
         nonlocal current_edge_index, current_edge_weight
         if future_topologies is not None and step < len(future_topologies):
@@ -583,34 +512,33 @@ def hold_last_topology_at(
 
 
 def snapshot_topology_at(snapshots: Sequence[Data]) -> TopologyAtFn:
-    """Build a per-step topology schedule from a fixed snapshot list.
+    """Return a function that gives the graph of a recorded snapshot at each step.
 
-    Step ``i`` decodes with ``snapshots[i]`` topology. Training rollouts pass
-    the observed target snapshots so decode edges match teacher targets.
+    Training uses it, so that each step is decoded on the graph of its target.
 
     Parameters
     ----------
     snapshots : sequence of Data
-        One topology-bearing snapshot per rollout step.
+        One graph per rollout step.
 
     Returns
     -------
     callable
-        ``topology_at(step) -> (edge_index, edge_weight)``.
+        Function ``topology_at(step)`` that returns edge index and edge weights.
     """
 
     def topology_at(step: int) -> tuple[Tensor, Tensor | None]:
-        """Return the topology of the snapshot at ``step``.
+        """Return the graph of the snapshot at ``step``.
 
         Parameters
         ----------
         step : int
-            Zero-based index into ``snapshots``.
+            Index into ``snapshots``.
 
         Returns
         -------
         tuple[Tensor, Tensor or None]
-            Decode ``edge_index`` and optional ``edge_weight``.
+            Edge index and edge weights.
         """
         snapshot = snapshots[step]
         return snapshot.edge_index, snapshot_edge_weight(snapshot)
@@ -636,74 +564,65 @@ def autoregressive_latent_rollout(
     tail_index: Tensor | None = None,
     head_index: Tensor | None = None,
 ) -> list[tuple[Tensor, Tensor, Tensor | None]]:
-    """Run an autoregressive latent advance/decode loop.
+    """Roll an operator forward from one latent state and decode every step.
 
-    Shared primitive for inference and training rollouts. Callers encode the
-    initial graph once, then supply per-step topology / control / ``delta_t``
-    policies. See the module docstring for topology policy guidance.
+    Encode the first graph once, then call this with functions that give the graph,
+    control, and step length of each step. Hyperedges stay fixed.
 
-    Hyperedge / directed incidence is static (not scheduled by ``topology_at``)
-    and is forwarded unchanged to each advance for hypergraph operators.
-
-    When ``presence_at`` is set, inactive entities follow the **hold last
-    active state** policy (latent and decoded features). Matvecs still use the
-    full ``N_max`` latent width.
+    Nodes that ``presence_at`` marks as absent keep their latent state and decoded
+    features until they return. Without ``presence_at`` all nodes are present.
 
     Parameters
     ----------
-    koopman : KoopmanOperator or ContinuousKoopmanOperator
-        Operator used for each forward step.
+    koopman : KoopmanOperatorContract
+        Operator that takes the steps.
     decoder : callable
-        ``decoder(z, edge_index, edge_weight) -> Tensor`` mapping.
+        Function ``decoder(z, edge_index, edge_weight)`` that returns node features.
     z : Tensor
-        Encoded latent state at the rollout origin.
+        Latent states at the start, with shape ``(num_nodes, latent_dim)``.
     steps : int
-        Number of advance/decode steps (must be >= 1).
+        Number of steps, at least one.
     topology_at : callable
-        ``topology_at(step) -> (edge_index, edge_weight)`` or
-        ``topology_at(step, latent) -> (edge_index, edge_weight)`` for
-        decode step ``step`` in ``0 .. steps - 1``. Unary callables keep
-        the 0.14 hold-last / teacher-target schedules.
+        Function ``topology_at(step)`` that returns edge index and edge weights, with
+        ``step`` from ``0``. It may take the current latent states as second argument,
+        for a graph that depends on them.
     control_at : callable or None, optional
-        ``control_at(step) -> Tensor | None``. When omitted, every step is
-        uncontrolled.
+        Function that returns the control of a step.
     parameters_at : callable or None, optional
-        ``parameters_at(step) -> Tensor | None``. When omitted, parametric
-        operators use a stored :math:`\\mu` or raise.
+        Function that returns the parameter of a step, for
+        :class:`~koopman_graph.operators.ParametricKoopmanOperator`. Without it the
+        operator uses its stored parameter.
     delta_t_at : callable or None, optional
-        ``delta_t_at(step) -> float | Tensor | None``. When omitted (or when a
-        step returns ``None``), ``default_delta_t`` is used.
+        Function that returns the length of a step. ``default_delta_t`` replaces a
+        missing value.
     presence_at : callable or None, optional
-        ``presence_at(step) -> Tensor | None`` returning a boolean mask of
-        shape ``(num_nodes,)`` (``True`` = present). ``None`` return means all
-        present for that step. When the callable itself is omitted, no hold
-        policy is applied.
+        Function that returns a boolean mask with shape ``(num_nodes,)``, ``True`` for
+        nodes that are present, or ``None`` if all are.
     initial_features : Tensor or None, optional
-        Origin node features used to seed held decoded rows when an entity is
-        inactive before its first active decode. Shape
-        ``(num_nodes, feature_dim)``. When omitted, inactive rows with no
-        prior decode are zeroed until the entity is active once.
+        Node features at the start, with shape ``(num_nodes, num_features)``. They are
+        reported for nodes that are absent from the first step on. Without them such
+        nodes get zeros.
     default_delta_t : float or Tensor, optional
-        Fallback continuous integration interval.
+        Length of a step when ``delta_t_at`` gives none. Default is ``1.0``.
     hyperedge_index : Tensor or None, optional
-        Static bipartite incidence for hypergraph operators.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     hyperedge_weight : Tensor or None, optional
-        Optional hyperedge weights for hypergraph operators.
-    tail_index
-        See signature.
+        Weights with shape ``(num_hyperedges,)``.
+    tail_index : Tensor or None, optional
+        Pairs of tail node and hyperedge with shape ``(2, nnz)``.
+    head_index : Tensor or None, optional
+        Pairs of head node and hyperedge with shape ``(2, nnz)``.
 
-    head_index
-        See signature.
     Returns
     -------
     list of tuple[Tensor, Tensor, Tensor or None]
-        For each step: decoded prediction, decode ``edge_index``, and optional
-        decode ``edge_weight``.
+        Decoded node features, edge index, and edge weights of every step.
 
     Raises
     ------
     ValueError
-        If ``steps < 1``."""
+        If ``steps < 1``, or a mask has the wrong length.
+    """
     if steps < 1:
         msg = f"steps must be >= 1, got {steps}"
         raise ValueError(msg)
@@ -779,21 +698,18 @@ def autoregressive_latent_rollout(
 def pack_rollout_snapshots(
     rollout: Sequence[tuple[Tensor, Tensor, Tensor | None]],
 ) -> list[Data]:
-    """Convert decoded rollout tuples into PyG ``Data`` snapshots.
-
-    Shared by model ``predict`` / ``evaluate`` packing and UQ ensemble member
-    forecasts so peers outside :mod:`koopman_graph.model` need not import
-    ``model.inference``.
+    """Convert a rollout to a list of graphs.
 
     Parameters
     ----------
     rollout : sequence of tuple
-        Each entry is ``(prediction, edge_index, edge_weight_or_None)``.
+        Entries ``(prediction, edge_index, edge_weight)``, as
+        :func:`~koopman_graph.graph_utils.autoregressive_latent_rollout` returns them.
 
     Returns
     -------
     list of Data
-        Snapshot list with ``x`` / ``edge_index`` / optional ``edge_weight``.
+        One graph per step, with the prediction as ``x``.
     """
     output_snapshots: list[Data] = []
     for prediction, step_edge_index, step_edge_weight in rollout:
@@ -816,28 +732,33 @@ def hold_last_relation_topology_at(
     node_types: Sequence[str] | None = None,
     edge_types: Sequence[tuple[str, str, str]] | None = None,
 ) -> RelationTopologyAtFn:
-    """Build a hold-last relation-bank schedule for hetero rollouts.
+    """Return a function that gives the last known relations at each rollout step.
+
+    The version of :func:`~koopman_graph.graph_utils.hold_last_topology_at` for graphs
+    with several relations.
 
     Parameters
     ----------
     edge_indices : sequence of Tensor
-        Initial ordered relation edge banks.
+        One edge index per relation at the start.
     edge_weights : sequence of Tensor or None, optional
-        Initial optional per-relation weights.
+        One tensor of edge weights per relation at the start.
     future_topologies : sequence of HeteroData or None, optional
-        Optional known future topologies (node features ignored).
+        Graphs of the first steps, if known. Their node features are not used.
     num_relations : int
-        Expected ``|R|`` (must match encoder / operator).
+        Number of relations.
     node_types : sequence of str or None, optional
-        Stack order for typed graphs. When given with more than one entry,
-        future topologies are resolved with global (offset) edge numbering.
+        Order of the node types. With more than one type, nodes are numbered across all
+        types in this order.
     edge_types : sequence of tuple of str or None, optional
-        Explicit relation order for typed graphs.
+        Order of the relations with several node types. With one node type they are
+        sorted by name.
 
     Returns
     -------
     callable
-        ``topology_at(step) -> (edge_indices, edge_weights)``.
+        Function ``topology_at(step)`` that returns the edge indices and edge weights of
+        all relations.
     """
     from koopman_graph.nn.heterogeneous import (
         resolve_multiplex_relation_inputs,
@@ -851,17 +772,17 @@ def hold_last_relation_topology_at(
     )
 
     def topology_at(step: int) -> tuple[list[Tensor], list[Tensor | None]]:
-        """Return the hold-last relation banks for one rollout step.
+        """Return the relations of one rollout step.
 
         Parameters
         ----------
         step : int
-            Zero-based rollout step index.
+            Step of the rollout, starting at ``0``.
 
         Returns
         -------
         tuple[list[Tensor], list[Tensor | None]]
-            Ordered relation edge banks and optional weights.
+            Edge index and edge weights of each relation.
         """
         nonlocal current_indices, current_weights
         if future_topologies is not None and step < len(future_topologies):
@@ -895,35 +816,35 @@ def autoregressive_hetero_latent_rollout(
     default_delta_t: float | Tensor = 1.0,
     num_nodes_dict: Mapping[str, int] | None = None,
 ) -> list[tuple[Tensor | dict[str, Tensor], list[Tensor], list[Tensor | None]]]:
-    """Run an autoregressive hetero advance/decode loop.
+    """Roll an operator with several relations forward and decode every step.
 
     Parameters
     ----------
     koopman : KoopmanOperatorContract
-        Relational / multiplex operator.
+        Operator that takes the steps.
     decoder : callable
-        ``decoder(z, edge_indices, edge_weights) -> Tensor``.
+        Function ``decoder(z, edge_indices, edge_weights)`` that returns node features.
     z : Tensor
-        Encoded latent state at the rollout origin.
+        Latent states at the start.
     steps : int
-        Number of advance/decode steps (must be >= 1).
+        Number of steps, at least one.
     topology_at : callable
-        ``topology_at(step) -> (edge_indices, edge_weights)``.
+        Function ``topology_at(step)`` that returns the edge indices and edge weights of
+        all relations.
     control_at : callable or None, optional
-        Optional per-step control schedule.
+        Function that returns the control of a step.
     delta_t_at : callable or None, optional
-        Optional per-step integration intervals.
+        Function that returns the length of a step.
     default_delta_t : float or Tensor, optional
-        Fallback continuous integration interval.
+        Length of a step when ``delta_t_at`` gives none. Default is ``1.0``.
     num_nodes_dict : mapping of str to int or None, optional
-        Per-type node counts for typed operators.
+        Number of nodes of each type.
 
     Returns
     -------
     list of tuple
-        For each step: decoded prediction (a tensor for multiplex, a per-type
-        mapping for typed decoders), relation edge banks, and optional
-        relation weights.
+        Decoded features, edge indices, and edge weights of every step. The features are
+        one tensor for a single node type and otherwise one tensor per type.
 
     Raises
     ------
@@ -966,35 +887,31 @@ def pack_hetero_rollout_snapshots(
     node_types: Sequence[str] | None = None,
     edge_types: Sequence[tuple[str, str, str]] | None = None,
 ) -> list[HeteroData]:
-    """Pack hetero rollout tuples into ``HeteroData`` snapshots.
-
-    Multiplex templates (exactly one node type) accept tensor predictions.
-    Typed templates require per-type mappings keyed by node type; the
-    relation banks recorded on each snapshot are written verbatim.
+    """Convert a rollout with several relations to a list of ``HeteroData``.
 
     Parameters
     ----------
     rollout : sequence of tuple
-        Each entry is ``(prediction, edge_indices, edge_weights)`` where
-        ``prediction`` is a tensor (multiplex) or a per-type mapping (typed).
+        Entries ``(prediction, edge_indices, edge_weights)``. The prediction is one
+        tensor for a single node type and otherwise a mapping from type to tensor.
     template : HeteroData
-        Schema template (node types + ordered edge types).
+        Graph with the node and edge types of the result.
     node_types : sequence of str or None, optional
-        Explicit node-type order. Defaults to ``template.node_types``.
+        Order of the node types. Default is ``template.node_types``.
     edge_types : sequence of tuple of str or None, optional
-        Explicit relation order. Defaults to ``template`` edge types sorted
-        by ``repr``.
+        Order of the relations. Default is the edge types of ``template``, sorted by
+        ``repr``.
 
     Returns
     -------
     list of HeteroData
-        Forecast snapshots preserving the template schema.
+        One graph per step, with the types of ``template``.
 
     Raises
     ------
     ValueError
-        If relation counts mismatch, a typed template receives a tensor
-        prediction, or a typed prediction omits a node type.
+        If the number of relations differs, or the prediction does not match the node
+        types.
     """
     resolved_node_types = (
         tuple(template.node_types) if node_types is None else tuple(node_types)

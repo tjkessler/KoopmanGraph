@@ -1,21 +1,14 @@
-"""Geometry-aware encoders from ``Data.pos`` (Tier A / optional Tier B).
+"""Encoders for nodes with positions in space (``Data.pos``).
 
-Tier A (:class:`InvariantGeometryEncoder`) builds rotation-/translation-invariant
-distance and angle features, concatenates them with ``Data.x``, and lifts with a
-standard GCN. Latent evolution still uses an ordinary linear Koopman operator —
-**invariant features ≠ equivariant** :math:`K`.
-
-Tier B (:class:`E3EquivariantEncoder`) is an optional steerable encode path via
-``e3nn`` (``[equivariance]`` extra). Intermediate layers use E(3)-equivariant
-tensor products; the encoder **projects to invariant scalar latents** of width
-``latent_dim`` for the usual linear :math:`K`. This does **not** make
-:math:`K` itself E(n)/SE(3) equivariant.
+:class:`~koopman_graph.nn.InvariantGeometryEncoder` adds distances and angles to the
+node features. :class:`~koopman_graph.nn.E3EquivariantEncoder` uses layers that rotate
+with the coordinates and needs ``e3nn``.
 
 References
 ----------
-Thomas, N. et al. Tensor field networks: Rotation- and translation-equivariant
-neural networks for 3D point clouds. arXiv:1802.08219 (2018)
-(``Thomas2018TFN``).
+Thomas, N. et al. Tensor field networks: Rotation- and translation-equivariant neural
+networks for 3D point clouds. arXiv:1802.08219 (2018) (``Thomas2018TFN``).
+
 Geiger, M. & Smidt, T. e3nn: Euclidean Neural Networks. arXiv:2207.09453 (2022)
 (``Geiger2022e3nn``).
 """
@@ -37,6 +30,7 @@ from koopman_graph.nn.gnn import (
     ActivationName,
     BaseGNNModule,
     build_gcn_convs,
+    layer_channels,
     validate_positive_dims,
 )
 
@@ -47,12 +41,12 @@ _EDGE_LENGTH_EPS = 1e-6
 
 
 def _import_e3nn_modules() -> tuple[Any, Any]:
-    """Import ``e3nn.o3`` and ``e3nn.nn`` with an actionable install hint.
+    """Import ``e3nn``, or explain how to install it.
 
     Returns
     -------
     tuple
-        ``(e3nn.o3, e3nn.nn)`` modules.
+        The modules ``e3nn.o3`` and ``e3nn.nn``.
 
     Raises
     ------
@@ -77,27 +71,26 @@ def invariant_geometry_features(
     *,
     num_nodes: int | None = None,
 ) -> Tensor:
-    """Build per-node invariant geometry features from coordinates.
+    """Compute distances and angles between each node and its neighbors.
 
-    Channels (``GEOM_CHANNELS == 4``):
+    There are ``GEOM_CHANNELS = 4`` features per node, which do not change when all
+    positions are rotated, reflected, or shifted:
 
-    0. mean Euclidean distance to undirected neighbors
-    1. max Euclidean distance to undirected neighbors
-    2. mean cosine of angles at the node over unordered neighbor pairs
-       (``0`` when degree ``< 2``)
-    3. ``log1p(degree)``
+    0. mean distance to the neighbors;
+    1. largest distance to a neighbor;
+    2. mean cosine of the angles between pairs of neighbors (0 with fewer than two);
+    3. ``log(1 + degree)``.
 
-    Isolated nodes receive zeros in channels 0–2 and ``log1p(0) = 0``.
+    A node without neighbors has four zeros. Edge directions are ignored.
 
     Parameters
     ----------
     pos : Tensor
-        Node coordinates with shape ``(num_nodes, D)`` where ``D`` is 2 or 3.
+        Positions with shape ``(num_nodes, D)``, where ``D`` is 2 or 3.
     edge_index : Tensor
-        Edge index ``(2, num_edges)`` (undirected graphs may list both
-        directions; neighbors are de-duplicated).
+        Edges with shape ``(2, num_edges)``. Repeated and reversed edges count once.
     num_nodes : int or None, optional
-        Node count. Defaults to ``pos.size(0)``.
+        Number of nodes. Defaults to the number of positions.
 
     Returns
     -------
@@ -107,7 +100,7 @@ def invariant_geometry_features(
     Raises
     ------
     ValueError
-        If ``pos`` / ``edge_index`` shapes are invalid or values are non-finite.
+        If a shape is wrong or a value is not finite.
     """
     if pos.ndim != 2 or pos.size(1) not in (2, 3):
         msg = (
@@ -133,7 +126,7 @@ def invariant_geometry_features(
     if edge_index.numel() == 0:
         return features
 
-    # Undirected neighbor sets (Python lists; graphs in smokes are small).
+    # Neighbors of each node, regardless of direction.
     neighbors: list[set[int]] = [set() for _ in range(resolved_nodes)]
     src = edge_index[0].tolist()
     dst = edge_index[1].tolist()
@@ -174,23 +167,23 @@ def invariant_geometry_features(
 
 
 class InvariantGeometryEncoder(BaseGNNModule):
-    """GCN encoder on ``[x | invariant_geometry_features(pos)]``.
+    """Encoder that uses distances and angles between nodes.
 
-    Requires PyG :class:`~torch_geometric.data.Data` with ``x``, ``pos``, and
-    ``edge_index``. Geometry features are invariant to rigid motions of
-    ``pos``; the Koopman operator applied downstream is **not** claimed to be
-    E(n)/SE(3) equivariant.
+    It adds the features of :func:`~koopman_graph.nn.invariant_geometry_features` to the
+    node features and applies graph convolutions. The latent coordinates do not change
+    when all positions are rotated or shifted. Snapshots must have ``pos``. Combine it
+    with :class:`~koopman_graph.nn.GNNDecoder`.
 
     Attributes
     ----------
     in_channels : int
-        Width of ``data.x`` (geometry channels are added internally).
+        Number of features per node, without the added ones.
     hidden_channels : int
-        Hidden GCN width.
+        Width between layers.
     latent_dim : int
-        Output latent dimension per node.
+        Number of latent coordinates per node.
     geom_channels : int
-        Number of appended invariant geometry channels (``GEOM_CHANNELS``).
+        Number of added features (4).
     """
 
     def __init__(
@@ -201,26 +194,31 @@ class InvariantGeometryEncoder(BaseGNNModule):
         *,
         num_layers: int = 2,
         activation: ActivationName = "relu",
+        root_weight: bool = True,
     ) -> None:
-        """Initialize the invariant-geometry GCN encoder.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels : int
-            ``data.x`` feature width (not including geometry channels).
+            Number of features per node, without the added ones.
         hidden_channels : int
-            Hidden GCN channel width.
+            Width between layers.
         latent_dim : int
-            Output latent dimension per node.
+            Number of latent coordinates per node.
         num_layers : int, optional
-            Number of GCN layers. Default ``2``.
+            Number of layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden-layer activation. Default ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
+        root_weight : bool, optional
+            Whether each layer adds a learned linear map of the node's own features.
+            Default is ``True``; ``False`` rebuilds models trained with release 0.16 or
+            earlier.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive.
+            If a size is not positive.
         """
         validate_positive_dims(
             in_channels=in_channels,
@@ -231,6 +229,7 @@ class InvariantGeometryEncoder(BaseGNNModule):
         self.in_channels = in_channels
         self.hidden_channels = hidden_channels
         self.latent_dim = latent_dim
+        self.root_weight = root_weight
         self.geom_channels = GEOM_CHANNELS
         total_in = in_channels + GEOM_CHANNELS
         super().__init__(
@@ -244,6 +243,11 @@ class InvariantGeometryEncoder(BaseGNNModule):
                 latent_dim,
                 num_layers,
             ),
+            root_channels=(
+                layer_channels(total_in, hidden_channels, latent_dim, num_layers)
+                if root_weight
+                else None
+            ),
         )
 
     def forward(
@@ -252,30 +256,30 @@ class InvariantGeometryEncoder(BaseGNNModule):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Encode ``Data`` with invariant geometry features + GCN.
+        """Map a snapshot to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Data
-            Snapshot carrying ``x``, ``pos``, and ``edge_index``.
+            Snapshot with ``x``, ``pos``, and ``edge_index``. Tensors are refused.
         edge_index : Tensor or None, optional
-            Ignored (topology is read from ``Data``).
+            Ignored. The edges of the snapshot are used.
         edge_weight : Tensor or None, optional
-            Optional edge weights for ``GCNConv``.
+            Edge weights. Defaults to those of the snapshot.
 
         Returns
         -------
         Tensor
-            Latent node features ``(num_nodes, latent_dim)``.
+            Latent coordinates ``(num_nodes, latent_dim)``.
 
         Raises
         ------
         ValueError
-            If ``x_or_data`` is not ``Data`` or required fields are missing.
+            If the input is not a ``Data`` object or a field is missing.
         TypeError
-            If ``convs`` contains a non-``GCNConv`` layer.
+            If a layer is not a ``GCNConv``.
         """
-        del edge_index  # Data-only API
+        del edge_index  # The snapshot supplies the edges.
         if not isinstance(x_or_data, Data):
             msg = (
                 "InvariantGeometryEncoder requires a torch_geometric.data.Data "
@@ -318,22 +322,15 @@ class InvariantGeometryEncoder(BaseGNNModule):
                     f"got {type(conv).__name__}"
                 )
                 raise TypeError(msg)
-            if resolved_weight is not None:
-                x = conv(x, data.edge_index, edge_weight=resolved_weight)
-            else:
-                x = conv(x, data.edge_index)
+            mixed = conv(x, data.edge_index, edge_weight=resolved_weight)
+            x = mixed + self.root_lins[layer_idx](x) if self.root_weight else mixed
             if layer_idx < len(self.convs) - 1:
                 x = self.activation(x)
         return x
 
 
 class _E3MessagePassingLayer(nn.Module):
-    """One e3nn tensor-product message-passing layer with a linear skip.
-
-    Notes
-    -----
-    Internal or implementation helper.
-    """
+    """Message-passing layer whose vector features rotate with the coordinates."""
 
     def __init__(
         self,
@@ -345,22 +342,20 @@ class _E3MessagePassingLayer(nn.Module):
         irreps_sh: Any,
         edge_mlp_hidden: int,
     ) -> None:
-        """Internal init helper.
+        """Create the layer.
 
         Parameters
         ----------
-        o3
-            Value for ``o3``.
-        fully_connected_net
-            Value for ``fully_connected_net``.
-        irreps_in
-            Value for ``irreps_in``.
-        irreps_out
-            Value for ``irreps_out``.
-        irreps_sh
-            Value for ``irreps_sh``.
-        edge_mlp_hidden
-            Value for ``edge_mlp_hidden``.
+        o3 : module
+            ``e3nn.o3``.
+        fully_connected_net : type
+            ``e3nn.nn.FullyConnectedNet``.
+        irreps_in, irreps_out : Irreps
+            Types of the input and output features.
+        irreps_sh : Irreps
+            Types of the spherical harmonics of the edge directions.
+        edge_mlp_hidden : int
+            Hidden width of the network that maps edge lengths to weights.
         """
         super().__init__()
         self.tp = o3.FullyConnectedTensorProduct(
@@ -378,21 +373,21 @@ class _E3MessagePassingLayer(nn.Module):
         self._o3 = o3
 
     def forward(self, features: Tensor, pos: Tensor, edge_index: Tensor) -> Tensor:
-        """Aggregate equivariant messages and add the linear self-connection.
+        """Sum the messages of the neighbors and add a linear map of the node itself.
 
         Parameters
         ----------
-        features
-            Value for ``features``.
-        pos
-            Value for ``pos``.
-        edge_index
-            Value for ``edge_index``.
+        features : Tensor
+            Node features of type ``irreps_in``.
+        pos : Tensor
+            Positions with shape ``(N, 3)``.
+        edge_index : Tensor
+            Edges with shape ``(2, E)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Node features of type ``irreps_out``.
         """
         skip = self.sc(features)
         if edge_index.numel() == 0:
@@ -418,27 +413,26 @@ class _E3MessagePassingLayer(nn.Module):
 
 
 class E3EquivariantEncoder(nn.Module):
-    """Optional steerable encoder via ``e3nn`` (``[equivariance]`` extra).
+    """Encoder whose hidden features rotate with the coordinates (needs ``e3nn``).
 
-    Requires PyG :class:`~torch_geometric.data.Data` with ``x``, ``pos``
-    (3-D), and ``edge_index``. Intermediate features use scalar and vector
-    irreps (Thomas et al. TFN-style tensor products via e3nn). The final
-    layer maps to invariant scalars ``(num_nodes, latent_dim)`` for the
-    ordinary linear Koopman operator — **steerable encode ≠ equivariant**
-    :math:`K`.
+    Install the ``equivariance`` extra. Hidden features are scalars and vectors,
+    combined by tensor products as in tensor field networks (``Thomas2018TFN``). By
+    default the last layer returns scalars, so the latent coordinates do not change when
+    all positions are rotated or shifted, and any operator can be used. Snapshots must
+    have 3-D ``pos``.
 
     Attributes
     ----------
     in_channels : int
-        Width of ``data.x`` (treated as scalar irreps).
+        Number of features per node, treated as scalars.
     hidden_channels : int
-        Scalar / vector multiplicity in hidden irreps.
+        Number of scalars and of vectors in the hidden layers.
     latent_dim : int
-        Output invariant scalar width per node.
+        Number of scalar latent coordinates per node.
     num_layers : int
-        Number of steerable message-passing layers.
+        Number of message-passing layers.
     lmax : int
-        Maximum spherical-harmonic degree on relative edge vectors.
+        Highest degree of the spherical harmonics of the edge directions.
     """
 
     def __init__(
@@ -453,37 +447,37 @@ class E3EquivariantEncoder(nn.Module):
         project_invariants: bool = True,
         n_vectors: int = 0,
     ) -> None:
-        """Initialize the optional e3nn steerable encoder.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels : int
-            ``data.x`` feature width (scalar channels).
+            Number of features per node, treated as scalars.
         hidden_channels : int
-            Multiplicity of hidden ``0e`` and ``1o`` irreps.
+            Number of scalars and of vectors in the hidden layers.
         latent_dim : int
-            Output invariant scalar dimension per node.
+            Number of scalar latent coordinates per node.
         num_layers : int, optional
-            Steerable message-passing depth. Default ``2``.
+            Number of message-passing layers. Default is ``2``.
         lmax : int, optional
-            Spherical-harmonic degree for edge attributes. Default ``1``.
+            Highest degree of the spherical harmonics of the edge directions. Default is
+            ``1``.
         edge_mlp_hidden : int, optional
-            Hidden width of the edge-length MLP that produces tensor-product
-            weights. Default ``16``.
+            Hidden width of the network that maps edge lengths to weights. Default is
+            ``16``.
         project_invariants : bool, optional
-            When ``True`` (default), map to invariant scalars of width
-            ``latent_dim``. When ``False``, keep ``n_vectors`` vector irreps
-            concatenated after the scalars for an equivariant ``K``.
+            ``True`` (default) returns ``latent_dim`` scalars. ``False`` appends
+            ``n_vectors`` vectors, for an operator that rotates with the coordinates.
         n_vectors : int, optional
-            Number of vector channels when ``project_invariants`` is
-            ``False``. Default ``0``.
+            Number of vectors to append if ``project_invariants`` is ``False``. Default
+            is ``0``.
 
         Raises
         ------
         ValueError
-            If any dimension argument is not positive or ``lmax < 0``.
+            If a size is not positive, ``lmax < 0``, or ``n_vectors < 0``.
         ImportError
-            If the ``[equivariance]`` / ``e3nn`` extra is not installed.
+            If ``e3nn`` is not installed.
         """
         validate_positive_dims(
             in_channels=in_channels,
@@ -543,30 +537,33 @@ class E3EquivariantEncoder(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Encode ``Data`` with steerable e3nn layers to invariant latents.
+        """Map a snapshot to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Data
-            Snapshot carrying ``x``, ``pos`` (shape ``(N, 3)``), and
-            ``edge_index``.
+            Snapshot with ``x``, ``pos`` of shape ``(N, 3)``, and ``edge_index``.
+            Tensors are refused.
         edge_index : Tensor or None, optional
-            Ignored (topology is read from ``Data``).
+            Ignored. The edges of the snapshot are used.
         edge_weight : Tensor or None, optional
-            Unused (edge geometry comes from ``pos``); accepted for API parity.
+            Ignored.
 
         Returns
         -------
         Tensor
-            Invariant latent node features ``(num_nodes, latent_dim)``.
+            Latent coordinates ``(num_nodes, latent_dim)``. With
+            ``project_invariants=False`` there are ``3 * n_vectors`` more columns.
 
         Raises
         ------
         ValueError
-            If ``x_or_data`` is not ``Data`` or required fields are missing /
-            mistyped.
+            If the input is not a ``Data`` object, or a field is missing or has the
+            wrong type.
+        RuntimeError
+            If the computed latent states do not have ``output_dim`` coordinates.
         """
-        del edge_index, edge_weight  # Data-only API; geometry from pos
+        del edge_index, edge_weight  # The snapshot supplies edges and positions.
         if not isinstance(x_or_data, Data):
             msg = (
                 "E3EquivariantEncoder requires a torch_geometric.data.Data "

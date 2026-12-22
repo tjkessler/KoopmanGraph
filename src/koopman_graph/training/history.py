@@ -1,4 +1,4 @@
-"""Training history and loss-weight / fit input types."""
+"""Loss weights and the record of a training run."""
 
 from __future__ import annotations
 
@@ -24,18 +24,18 @@ PDEResidualFn = Callable[[Tensor, Data], Tensor]
 
 @dataclass(frozen=True)
 class ExtraLosses:
-    """Fit-time callables required by optional physics residual losses.
+    """Known equations for the ``lie`` and ``pde`` loss terms.
 
-    These callables are training configuration, not persistent model state, and
-    are therefore intentionally not serialized in checkpoints.
+    Pass them to ``fit``. They are not saved with the model.
 
     Attributes
     ----------
     lie_dynamics_fn : callable or None
-        Known vector field ``snapshot -> dx/dt`` used by
+        Known right-hand side: maps a snapshot to ``dx/dt``. Used by
         :class:`~koopman_graph.losses.LieConsistencyLoss`.
     pde_residual_fn : callable or None
-        Equation-specific residual ``(decoded, snapshot) -> residual`` used by
+        Maps decoded features and a snapshot to the residual of an equation, which is
+        zero for an exact solution. Used by
         :class:`~koopman_graph.losses.PDEResidualLoss`.
     """
 
@@ -45,32 +45,58 @@ class ExtraLosses:
 
 @dataclass(frozen=True)
 class LossWeights:
-    """Weights for reconstruction and consistency loss terms.
+    """Weights of the terms in the training loss.
+
+    Terms that you do not set have weight zero, except ``reconstruction``.
+    ``LossWeights()`` therefore trains on one-step prediction only, which does not
+    determine the eigenvalues of ``K``: any invertible change of the latent coordinates
+    gives the same predictions with another ``K``. If you want to interpret the
+    spectrum, add ``forward`` or ``rollout``, or start from
+    :func:`~koopman_graph.training.default_loss_weights`.
 
     Attributes
     ----------
     reconstruction : float
-        Weight on the one-step reconstruction (MSE) loss.
+        One-step prediction: ``dec(K enc(x_t))`` against ``x_{t+1}``. Default is
+        ``1.0``.
     forward : float
-        Weight on the forward consistency loss.
+        Forward consistency in latent space: ``K z_t`` against ``z_{t+1}``.
     backward : float
-        Weight on the backward consistency loss.
+        Backward consistency: ``z_t`` against ``K^{-1} z_{t+1}``.
     rollout : float
-        Weight on the autoregressive rollout reconstruction loss.
+        Decoded multi-step forecasts against the data.
     eigenvalue : float
-        Weight on the unit-circle eigenvalue hinge penalty.
+        Penalty on eigenvalues of ``K`` outside the unit circle, or with positive real
+        part in continuous time. Always zero for ``"auxiliary_spectral"``. It trains the
+        matrices of the operator, but not the graph of ``learn_topology``.
     lie : float
-        Weight on known-vector-field Lie consistency.
+        Agreement of the generator with a known ``dx/dt``; needs ``extra_losses``.
     pde : float
-        Weight on decoded-field PDE residual consistency.
+        Residual of a known equation on the forecast; needs ``extra_losses``.
     sparsity : float
-        Weight on Koopman-matrix :math:`L_1` / smoothed :math:`L_p` sparsity.
+        Penalty on the size of the entries of ``K``, which favors a sparse matrix.
     worst_case : float
-        Weight on the batch :math:`L_\\infty`-style reconstruction term (robust
-        training only; not a generalization bound).
+        Largest one-step prediction error over the nodes.
     vamp2 : float
-        Weight on the topology-blind VAMP-2 precursor
-        (``-vamp2_score`` on flattened encoder latents).
+        Negative VAMP-2 score of the latent coordinates, which favors slow ones. All
+        nodes are flattened into one vector, so the graph is not used.
+    autoencoding : float
+        Autoencoding: ``dec(enc(x_t))`` against ``x_t``.
+    normalize_forward : bool
+        Multiply the forward term by the variance of the features over that of the
+        latent coordinates, so that shrinking them does not reduce it. Default is
+        ``False``.
+
+    Examples
+    --------
+    Weight a rollout more heavily than one-step prediction:
+
+    >>> from koopman_graph.training import LossWeights
+    >>> weights = LossWeights(
+    ...     reconstruction=1.0, autoencoding=1.0, forward=0.1, rollout=2.0
+    ... )
+    >>> weights.rollout
+    2.0
     """
 
     reconstruction: float = 1.0
@@ -83,6 +109,23 @@ class LossWeights:
     sparsity: float = 0.0
     worst_case: float = 0.0
     vamp2: float = 0.0
+    autoencoding: float = 0.0
+    normalize_forward: bool = False
+
+    @property
+    def constrains_latent_dynamics(self) -> bool:
+        """Whether an active term ties ``K`` to the data.
+
+        Returns
+        -------
+        bool
+            ``True`` if the forward, backward, rollout, or Lie weight is not zero. If
+            ``False``, the eigenvalues of ``K`` are not determined.
+        """
+        return any(
+            weight != 0.0
+            for weight in (self.forward, self.backward, self.rollout, self.lie)
+        )
 
 
 LossWeightSchedule = Callable[[int], LossWeights]
@@ -100,41 +143,40 @@ ValidationInput = TrainingInput | None
 
 @dataclass(frozen=True)
 class TrainingLossBreakdown:
-    """Immutable snapshot of unweighted and weighted loss terms.
+    """Value of every loss term, and their weighted sum.
 
-    Value/result type (not a mutable accumulator): call sites rebuild via
-    constructors, :meth:`zeros`, or :func:`mean_training_loss_breakdown`.
-    Module-visible for training utilities and tests; not a package ``__all__``
-    export.
+    All terms are unweighted except ``total``.
 
     Attributes
     ----------
     reconstruction : Tensor
-        Mean one-step reconstruction loss.
+        One-step prediction.
     forward : Tensor
-        Mean forward consistency loss.
+        Forward consistency.
     backward : Tensor
-        Mean backward consistency loss.
+        Backward consistency.
     rollout : Tensor
-        Mean rollout reconstruction loss.
+        Multi-step forecasts.
     eigenvalue : Tensor
-        Eigenvalue hinge regularization loss.
+        Eigenvalue penalty.
     lie : Tensor
-        Known-vector-field Lie consistency loss.
+        Agreement with known dynamics.
     pde : Tensor
-        Decoded-field PDE residual loss.
+        Residual of a known equation.
     sparsity : Tensor
-        Koopman-matrix sparsity penalty.
+        Sparsity penalty.
     worst_case : Tensor
-        Worst-case (max over nodes) reconstruction loss.
+        Largest prediction error over the nodes.
     vamp2 : Tensor
-        Topology-blind VAMP-2 precursor loss (``-vamp2_score``).
+        Negative VAMP-2 score.
     topology : Tensor
-        Unweighted structural BCE on predicted next-step edges.
+        Cross-entropy of predicted edges.
     presence : Tensor
-        Unweighted presence BCE (zero when masks are absent).
+        Cross-entropy of predicted node presence. Zero without presence masks.
+    autoencoding : Tensor
+        Autoencoding.
     total : Tensor
-        Weighted sum of all active loss terms.
+        Weighted sum of all terms.
     """
 
     reconstruction: Tensor
@@ -150,20 +192,21 @@ class TrainingLossBreakdown:
     vamp2: Tensor = field(default_factory=lambda: torch.tensor(0.0))
     topology: Tensor = field(default_factory=lambda: torch.tensor(0.0))
     presence: Tensor = field(default_factory=lambda: torch.tensor(0.0))
+    autoencoding: Tensor = field(default_factory=lambda: torch.tensor(0.0))
 
     @classmethod
     def zeros(cls, device: torch.device) -> TrainingLossBreakdown:
-        """Return a zero breakdown on ``device``.
+        """Return a breakdown in which every term is zero.
 
         Parameters
         ----------
         device : torch.device
-            Device for the zero tensors.
+            Device of the tensors.
 
         Returns
         -------
         TrainingLossBreakdown
-            Breakdown with all scalar terms set to zero.
+            The breakdown.
         """
         zero = torch.zeros((), device=device)
         return cls(
@@ -180,18 +223,16 @@ class TrainingLossBreakdown:
             vamp2=zero,
             topology=zero,
             presence=zero,
+            autoencoding=zero,
         )
 
     def to_floats(self) -> dict[str, float]:
-        """Convert tensor terms to detached Python floats.
+        """Return all terms as Python floats.
 
         Returns
         -------
         dict of str to float
-            Mapping with keys ``reconstruction``, ``forward``, ``backward``,
-            ``rollout``, ``eigenvalue``, ``lie``, ``pde``, ``sparsity``,
-            ``worst_case``, ``vamp2``, ``topology``, ``presence``, and
-            ``total``.
+            One entry per term, plus ``total``.
         """
         return {
             "reconstruction": float(self.reconstruction.detach().cpu()),
@@ -206,6 +247,7 @@ class TrainingLossBreakdown:
             "vamp2": float(self.vamp2.detach().cpu()),
             "topology": float(self.topology.detach().cpu()),
             "presence": float(self.presence.detach().cpu()),
+            "autoencoding": float(self.autoencoding.detach().cpu()),
             "total": float(self.total.detach().cpu()),
         }
 
@@ -213,17 +255,17 @@ class TrainingLossBreakdown:
 def mean_training_loss_breakdown(
     breakdowns: Sequence[TrainingLossBreakdown],
 ) -> TrainingLossBreakdown:
-    """Average loss breakdowns across multiple trajectories.
+    """Average the loss terms of several trajectories.
 
     Parameters
     ----------
     breakdowns : sequence of TrainingLossBreakdown
-        Per-trajectory breakdowns to average.
+        One breakdown per trajectory.
 
     Returns
     -------
     TrainingLossBreakdown
-        Element-wise mean across ``breakdowns``.
+        Mean of every term.
 
     Raises
     ------
@@ -247,82 +289,88 @@ def mean_training_loss_breakdown(
         vamp2=sum(b.vamp2 for b in breakdowns) / count,
         topology=sum(b.topology for b in breakdowns) / count,
         presence=sum(b.presence for b in breakdowns) / count,
+        autoencoding=sum(b.autoencoding for b in breakdowns) / count,
         total=sum(b.total for b in breakdowns) / count,
     )
 
 
 @dataclass(frozen=True)
 class FitHistory:
-    """Training history returned by :func:`run_fit_loop` / model ``fit``.
+    """Loss per epoch, as returned by ``fit``.
 
-    Public result types in this package are frozen dataclasses with attribute
-    access. Per-epoch series are immutable tuples (not in-place-mutable lists).
+    All per-term losses are unweighted. ``loss`` is their weighted sum.
 
     Attributes
     ----------
     loss : tuple of float
-        Per-epoch average combined training loss.
+        Training loss.
     epochs : int
-        Number of training epochs completed (may be less than requested when
-        early stopping triggers).
+        Number of completed epochs. Smaller than requested if training stopped early.
     reconstruction_loss : tuple of float
-        Per-epoch unweighted reconstruction loss.
+        One-step prediction.
     forward_loss : tuple of float
-        Per-epoch unweighted forward consistency loss.
+        Forward consistency.
     backward_loss : tuple of float
-        Per-epoch unweighted backward consistency loss.
+        Backward consistency.
     rollout_loss : tuple of float
-        Per-epoch unweighted rollout reconstruction loss.
+        Multi-step forecasts.
     eigenvalue_loss : tuple of float
-        Per-epoch unweighted eigenvalue regularization loss.
+        Eigenvalue penalty.
     lie_loss : tuple of float
-        Per-epoch unweighted Lie consistency loss.
+        Agreement with known dynamics.
     pde_loss : tuple of float
-        Per-epoch unweighted PDE residual loss.
+        Residual of a known equation.
     sparsity_loss : tuple of float
-        Per-epoch unweighted Koopman sparsity penalty.
+        Sparsity penalty.
     worst_case_loss : tuple of float
-        Per-epoch unweighted worst-case reconstruction loss.
+        Largest prediction error over the nodes.
     vamp2_loss : tuple of float
-        Per-epoch unweighted VAMP-2 precursor loss (``-vamp2_score``).
+        Negative VAMP-2 score.
     topology_loss : tuple of float
-        Per-epoch unweighted structural topology BCE.
+        Cross-entropy of predicted edges.
     presence_loss : tuple of float
-        Per-epoch unweighted presence BCE.
+        Cross-entropy of predicted node presence.
+    autoencoding_loss : tuple of float
+        Autoencoding.
     val_loss : tuple of float or None
-        Per-epoch validation loss when a validation sequence is provided.
+        Validation loss, or ``None`` without validation data. The other ``val_`` fields
+        follow the same rule.
     val_reconstruction_loss : tuple of float or None
-        Per-epoch unweighted validation reconstruction loss.
+        One-step prediction on validation data.
     val_forward_loss : tuple of float or None
-        Per-epoch unweighted validation forward consistency loss.
+        Forward consistency on validation data.
     val_backward_loss : tuple of float or None
-        Per-epoch unweighted validation backward consistency loss.
+        Backward consistency on validation data.
     val_rollout_loss : tuple of float or None
-        Per-epoch unweighted validation rollout loss.
+        Multi-step forecasts on validation data.
     val_eigenvalue_loss : tuple of float or None
-        Per-epoch unweighted validation eigenvalue loss.
+        Eigenvalue penalty.
     val_lie_loss : tuple of float or None
-        Per-epoch unweighted validation Lie consistency loss.
+        Agreement with known dynamics on validation data.
     val_pde_loss : tuple of float or None
-        Per-epoch unweighted validation PDE residual loss.
+        Residual of a known equation on validation data.
     val_sparsity_loss : tuple of float or None
-        Per-epoch unweighted validation sparsity loss.
+        Sparsity penalty.
     val_worst_case_loss : tuple of float or None
-        Per-epoch unweighted validation worst-case reconstruction loss.
+        Largest prediction error over the nodes, on validation data.
     val_vamp2_loss : tuple of float or None
-        Per-epoch unweighted validation VAMP-2 precursor loss.
+        Negative VAMP-2 score on validation data.
     val_topology_loss : tuple of float or None
-        Per-epoch unweighted validation structural topology BCE.
+        Cross-entropy of predicted edges on validation data.
     val_presence_loss : tuple of float or None
-        Per-epoch unweighted validation presence BCE.
+        Cross-entropy of predicted node presence on validation data.
+    val_autoencoding_loss : tuple of float or None
+        Autoencoding on validation data.
     stopped_early : bool
-        Whether training stopped before the requested epoch count.
+        Whether early stopping ended the training.
     best_epoch : int or None
-        Zero-based index of the lowest-loss epoch when best-epoch tracking is
-        enabled via ``restore_best_weights`` or ``checkpoint_path`` in
-        :func:`run_fit_loop`.
+        Epoch with the lowest watched loss, counted from zero. Recorded with
+        ``restore_best_weights`` or ``checkpoint_path``, and otherwise ``None``.
     best_loss : float or None
-        Lowest monitored loss observed when best-epoch tracking is enabled.
+        The loss of that epoch. A training loss is measured before the update of the
+        epoch, and the weights that are restored or saved are the ones it was measured
+        with. With windows it is an average over the epoch, and the weights are those at
+        its end.
     """
 
     loss: tuple[float, ...]
@@ -355,3 +403,5 @@ class FitHistory:
     stopped_early: bool = False
     best_epoch: int | None = None
     best_loss: float | None = None
+    autoencoding_loss: tuple[float, ...] = ()
+    val_autoencoding_loss: tuple[float, ...] | None = None

@@ -57,6 +57,7 @@ def test_hold_perm_rejects_empty_sequence_and_missing_features() -> None:
     missing_x = Data(x=None, edge_index=edge_index, num_nodes=4)
     sequence = MagicMock()
     sequence.num_timesteps = 2
+    sequence.allow_dynamic_topology = False
     sequence.__getitem__ = lambda _self, index: first if index == 0 else missing_x
     sequence.__iter__ = lambda _self: iter([first, missing_x])
     with pytest.raises(ValueError, match="requires snapshot.x"):

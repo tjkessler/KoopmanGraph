@@ -12,6 +12,7 @@ from koopman_graph.graph_utils import (
 )
 from koopman_graph.losses import (
     BackwardConsistencyLoss,
+    EigenvalueRegularizationLoss,
     ForwardConsistencyLoss,
     KoopmanSparsityLoss,
     LieConsistencyLoss,
@@ -749,27 +750,40 @@ def test_eigenvalue_loss_distributed_hetero_paths() -> None:
     ).item() == pytest.approx(0.0, abs=1e-8)
 
 
-def test_eigenvalue_loss_distributed_graph_arnoldi_failure_noops(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Distributed graph eig-reg returns zero when Arnoldi surrogate fails."""
-    from koopman_graph.losses import EigenvalueRegularizationLoss
-    from koopman_graph.operators import GraphKoopmanOperator
-    from koopman_graph.operators import matrix_free as mf_mod
+def test_eigenvalue_loss_distributed_graph_is_exact() -> None:
+    """Distributed graph operators are penalized exactly, without Arnoldi.
 
-    def _raise_value_error(**kwargs: object) -> None:  # noqa: ARG001
-        msg = "forced Arnoldi failure"
-        raise ValueError(msg)
-
-    monkeypatch.setattr(mf_mod, "spectrum_k_eff_graph", _raise_value_error)
+    ``K_eff`` has eigenvalues ``1 +- 0.1`` (each twice), so the mean squared
+    violation is ``(0.1^2 + 0 + 0.1^2 + 0) / 4``.
+    """
     edge_index = torch.tensor([[0, 1], [1, 0]], dtype=torch.long)
     op = GraphKoopmanOperator(2, init_mode="identity", sparsity="distributed")
     op.set_dense_matrices(torch.eye(2), 0.1 * torch.eye(2))
-    loss_fn = EigenvalueRegularizationLoss()
-    assert loss_fn(op, edge_index=edge_index, num_nodes=2).item() == pytest.approx(
-        0.0,
-        abs=1e-8,
+    loss = EigenvalueRegularizationLoss()(op, edge_index=edge_index, num_nodes=2)
+    assert loss.item() == pytest.approx(0.005, rel=1e-5)
+
+
+def test_eigenvalue_penalty_works_at_traffic_scale_and_never_skips_silently() -> None:
+    """``N d = 13,248`` is penalized; an unsupported large operator warns."""
+    from koopman_graph.losses import EigenvaluePenaltySkippedWarning
+
+    num_nodes = 207
+    ring = torch.arange(num_nodes)
+    edge_index = torch.stack(
+        [
+            torch.cat([ring, (ring + 1) % num_nodes]),
+            torch.cat([(ring + 1) % num_nodes, ring]),
+        ]
     )
+    op = GraphKoopmanOperator(64, init_mode="identity")
+    op.set_dense_matrices(1.5 * torch.eye(64), torch.zeros(64, 64))
+    loss = EigenvalueRegularizationLoss()(
+        op, edge_index=edge_index, num_nodes=num_nodes
+    )
+    assert loss.item() == pytest.approx(0.25, rel=1e-4)
+    dual = GraphKoopmanOperator(64, adjacency="dual_random_walk")
+    with pytest.warns(EigenvaluePenaltySkippedWarning):
+        EigenvalueRegularizationLoss()(dual, edge_index=edge_index, num_nodes=num_nodes)
 
 
 def test_eigenvalue_loss_distributed_hetero_arnoldi_failure_noops(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import pickle
 import sys
 from pathlib import Path
 from typing import Any
@@ -108,7 +109,7 @@ def _require_float(value: object, *, path: str) -> float:
 def _build_encoder_decoder(
     model_cfg: dict[str, Any],
 ) -> tuple[Any, Any, int]:
-    """Build matched encoder/decoder peers and return ``latent_dim``.
+    """Build a matching encoder and decoder, and return ``latent_dim`` with them.
 
     Parameters
     ----------
@@ -118,7 +119,7 @@ def _build_encoder_decoder(
     Returns
     -------
     encoder, decoder, latent_dim
-        Constructed peers and latent width.
+        The two modules and the latent width.
 
     Raises
     ------
@@ -131,7 +132,7 @@ def _build_encoder_decoder(
     encoder_kind = encoder_kind.lower()
     if encoder_kind not in _ENCODER_KINDS:
         allowed = ", ".join(sorted(_ENCODER_KINDS))
-        msg = f"Unsupported model.encoder {encoder_kind!r}; CLI MVP allows: {allowed}"
+        msg = f"Unsupported model.encoder {encoder_kind!r}; allowed: {allowed}"
         raise ConfigError(msg)
 
     decoder_kind = model_cfg.get("decoder", encoder_kind)
@@ -140,8 +141,7 @@ def _build_encoder_decoder(
     decoder_kind = decoder_kind.lower()
     if decoder_kind != encoder_kind:
         msg = (
-            f"model.decoder {decoder_kind!r} must match model.encoder "
-            f"{encoder_kind!r} in the CLI MVP"
+            f"model.decoder {decoder_kind!r} must match model.encoder {encoder_kind!r}"
         )
         raise ConfigError(msg)
 
@@ -230,7 +230,12 @@ def _build_synthetic_path_sequence(data_cfg: dict[str, Any]) -> GraphSnapshotSeq
     Returns
     -------
     GraphSnapshotSequence
-        Synthetic trajectory for smoke training.
+        Synthetic trajectory on a path graph.
+
+    Raises
+    ------
+    ConfigError
+        If there are fewer than two nodes or snapshots, or no features.
     """
     num_nodes = _require_int(data_cfg.get("num_nodes", 8), path="data.num_nodes")
     num_timesteps = _require_int(
@@ -268,6 +273,12 @@ def load_cached_sequence(data_cfg: dict[str, Any]) -> GraphSnapshotSequence:
     GraphSnapshotSequence
         Loaded trajectory.
 
+    Raises
+    ------
+    ConfigError
+        If the file does not exist, or holds neither a sequence nor a non-empty list of
+        ``Data``.
+
     Notes
     -----
     Uses ``torch.load`` pickle — trusted-source only (see ``SECURITY.md``).
@@ -275,8 +286,13 @@ def load_cached_sequence(data_cfg: dict[str, Any]) -> GraphSnapshotSequence:
     path = Path(str(data_cfg["path"]))
     if not path.is_file():
         raise ConfigError(f"Cached sequence not found: {path}")
-    # Trust boundary: pickle load — same as teaching caches (see SECURITY.md).
-    payload = torch.load(path, map_location="cpu", weights_only=False)
+    # This loads a pickle, which can run code. Only open files you trust (SECURITY.md).
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=False)
+    except Exception as exc:
+        # A damaged file can fail in many ways, depending on where it is damaged.
+        msg = f"Cannot read {path}: {type(exc).__name__}: {exc}"
+        raise ConfigError(msg) from exc
     if isinstance(payload, GraphSnapshotSequence):
         return payload
     if isinstance(payload, list) and payload and isinstance(payload[0], Data):
@@ -300,6 +316,11 @@ def build_sequence_from_config(data_cfg: dict[str, Any]) -> GraphSnapshotSequenc
     -------
     GraphSnapshotSequence
         Synthetic or cached trajectory.
+
+    Raises
+    ------
+    ConfigError
+        If ``data_cfg["kind"]`` is not a supported kind.
     """
     kind = data_cfg["kind"]
     if kind == "synthetic_path":
@@ -363,7 +384,7 @@ def run_train(
     *,
     out_dir: str | Path | None = None,
 ) -> Path:
-    """Train from a validated config and save a safetensors checkpoint.
+    """Train from a validated config and save a checkpoint.
 
     Parameters
     ----------
@@ -371,17 +392,27 @@ def run_train(
         Validated train config (see :func:`load_train_config`).
     out_dir : str, Path, or None, optional
         When set, relative ``checkpoint.path`` values are resolved under this
-        directory.
+        directory. ``None`` resolves them under the working directory.
 
     Returns
     -------
     Path
-        Checkpoint path written by :meth:`GraphKoopmanModel.save`.
+        Checkpoint path written by :meth:`GraphKoopmanModel.save`. Without a
+        ``checkpoint`` section it is ``artifacts/model.kgckpt``.
+
+    Raises
+    ------
+    ConfigError
+        If the encoder, data, seed, or checkpoint format in ``config`` is missing or not
+        supported.
     """
-    model = build_model_from_config(config["model"])
     sequence = build_sequence_from_config(config["data"])
     fit_cfg = config.get("fit") or {}
-    model.fit(sequence, **_fit_kwargs(fit_cfg))
+    seed = _require_int(fit_cfg.get("seed", 0), path="fit.seed")
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        model = build_model_from_config(config["model"])
+        model.fit(sequence, **_fit_kwargs(fit_cfg))
 
     checkpoint_cfg = config.get("checkpoint") or {}
     fmt = checkpoint_cfg.get("format", "safetensors_v1")
@@ -415,7 +446,14 @@ def handle_train(args: argparse.Namespace) -> int:
         if out_dir is not None:
             out_dir.mkdir(parents=True, exist_ok=True)
         destination = run_train(config, out_dir=out_dir)
-    except (ConfigError, ValueError, FileNotFoundError, OSError, TypeError) as exc:
+    except (
+        ConfigError,
+        ValueError,
+        OSError,
+        TypeError,
+        ImportError,
+        pickle.UnpicklingError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"wrote checkpoint: {destination}")

@@ -77,6 +77,8 @@ def test_export_reject_paths_trace_fallback_onnx_and_rank(
         uses_hypergraph_koopman=False,
         learns_pairwise_topology=False,
         koopman=model.koopman,
+        encoder=model.encoder,
+        decoder=model.decoder,
     )
     with pytest.raises(ValueError, match="control_dim"):
         _reject_unsupported_export(flags)  # type: ignore[arg-type]

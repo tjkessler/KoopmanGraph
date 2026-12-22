@@ -1,4 +1,4 @@
-"""Lazy ``[cantera]`` boundary: mechanism loading and reactor simulation.
+"""Convert and simulate Cantera mechanisms (``cantera`` extra).
 
 :func:`load_cantera_mechanism` converts a Cantera gas-phase mechanism (by
 default the bundled ``h2o2.yaml``, read from the installed package and not
@@ -11,26 +11,23 @@ state ``(T, P, X)``:
   ``reverse_rate_constants`` at ``T``. Reverse constants come from
   thermochemistry, so they are not Arrhenius and the system carries no
   ``arrhenius`` data.
-* **Elementary** reactions convert exactly.
-* **Three-body** reactions (``A + B + M``, mass-action third bodies)
-  convert exactly. ``[M] = Σ_s ε_s c_s``, so the reaction is expanded into
-  one reaction per collider ``s`` with ``ε_s > 0``, written ``A + B + s →
-  … + s`` with rate constant ``k ε_s``.
-* **State-dependent** rates (falloff, chemically activated, PLOG,
-  Chebyshev, Blowers-Masel, ...) are not mass action. ``state_dependent``
-  picks what happens: ``"freeze"`` (default) uses the effective rate
-  constant at the reference state, which is exact there and approximate
-  away from it; ``"skip"`` drops the reaction; ``"error"`` raises. Every
-  frozen or skipped reaction is listed in the provenance. A frozen
-  reaction with a mass-action third body (e.g. three-body Blowers-Masel)
-  keeps its ``[M]`` factor by the same per-collider expansion.
+* Elementary reactions convert exactly.
+* Three-body reactions (``A + B + M``) convert exactly. ``[M] = Σ_s ε_s c_s``, so the
+  reaction is expanded into one reaction per collider ``s`` with ``ε_s > 0``, written
+  ``A + B + s → … + s`` with rate constant ``k ε_s``.
+* Rates that depend on the state in another way (falloff, chemically activated, PLOG,
+  Chebyshev, Blowers-Masel) are not mass action. ``state_dependent`` picks what happens:
+  ``"freeze"`` (default) uses the effective rate constant at the reference state, which
+  is exact there and approximate away from it; ``"skip"`` drops the reaction;
+  ``"error"`` raises. Every frozen or skipped reaction is listed in the provenance. A
+  frozen reaction with a mass-action third body keeps its ``[M]`` factor by the same
+  expansion.
 * Reactions with explicit non-stoichiometric ``orders`` are always
   rejected or skipped (``"freeze"`` does not apply to them). Orders equal
   to the reactant stoichiometry are mass action and convert normally.
 
-Rate constants are read with Cantera's legacy rate-constant mode
-(``cantera.use_legacy_rate_constants``) switched off, whatever the
-process-wide setting is, and the setting is restored afterwards.
+Three-body rate constants are read without their ``[M]`` factor, whatever
+``cantera.use_legacy_rate_constants`` is set to. The setting is restored afterwards.
 
 Units: Cantera's kmol/m³ equals mol/L, so concentrations (mol/L), rate
 constants ((L/mol)^(order-1)/s) and time (s) carry over without
@@ -41,8 +38,7 @@ its SHA-256. Cantera's bundled input files are for illustration only;
 publications should cite the Cantera version used (3.2.0:
 doi:10.5281/zenodo.17620923).
 
-Importing this module does **not** import cantera; :func:`require_cantera`
-does, with an install hint for the ``[cantera]`` extra.
+cantera is imported when a function needs it.
 """
 
 from __future__ import annotations
@@ -56,7 +52,7 @@ from typing import Any, Literal
 import torch
 from torch import Tensor
 
-from koopman_graph.datasets.reaction.system import ReactionSystem
+from koopman_graph.datasets.reaction.system import ReactionSystem, _positive_float
 
 StateDependentPolicy = Literal["freeze", "skip", "error"]
 """How :func:`load_cantera_mechanism` handles non-mass-action rate types."""
@@ -202,7 +198,7 @@ class CanteraMechanism:
 
 @dataclass(frozen=True, eq=False)
 class CanteraReactorTrajectory:
-    """Output of :func:`simulate_cantera_reactor`.
+    """Concentrations and temperature of a simulated Cantera reactor.
 
     Attributes
     ----------
@@ -256,7 +252,7 @@ def require_cantera() -> Any:
 
 
 def resolve_mechanism_path(name_or_path: str | Path = DEFAULT_MECHANISM) -> Path:
-    """Locate a mechanism file: an explicit path, or a bundled Cantera input.
+    """Find a mechanism file, given a path or the name of a bundled one.
 
     Parameters
     ----------
@@ -276,7 +272,7 @@ def resolve_mechanism_path(name_or_path: str | Path = DEFAULT_MECHANISM) -> Path
     Raises
     ------
     ImportError
-        If Cantera is not installed.
+        If a bare file name is given and Cantera is not installed.
     FileNotFoundError
         If no such file exists.
     """
@@ -310,7 +306,7 @@ def load_cantera_mechanism(
     state_dependent: StateDependentPolicy = "freeze",
     phase: str | None = None,
 ) -> CanteraMechanism:
-    """Convert a Cantera gas mechanism to a mass-action system at ``(T, P, X)``.
+    """Convert a Cantera gas mechanism to mass action at a fixed state.
 
     Parameters
     ----------
@@ -341,9 +337,14 @@ def load_cantera_mechanism(
     ------
     ImportError
         If Cantera is not installed.
+    FileNotFoundError
+        If the mechanism file does not exist.
     ValueError
-        If the policy is unknown, the state is invalid, or a reaction cannot
-        be represented under ``state_dependent="error"``.
+        If the policy is unknown, the state is invalid, a reaction cannot be
+        represented under ``state_dependent="error"``, or no reaction can be
+        converted.
+    cantera.CanteraError
+        If ``phase`` or a species in ``mole_fractions`` is not in the file.
     """
     if state_dependent not in ("freeze", "skip", "error"):
         msg = (
@@ -376,14 +377,15 @@ def load_cantera_mechanism(
 
         Parameters
         ----------
-        lhs
-            See signature.
-        rhs
-            See signature.
-        rate
-            See signature.
-        label
-            See signature."""
+        lhs : dict of str to float
+            Reactant stoichiometric coefficients by species name.
+        rhs : dict of str to float
+            Product stoichiometric coefficients by species name.
+        rate : float
+            Rate constant in Cantera's kmol, m^3, s units.
+        label : str
+            Reaction name.
+        """
         alpha = [0.0] * len(species)
         beta = [0.0] * len(species)
         for name, coeff in lhs.items():
@@ -400,12 +402,14 @@ def load_cantera_mechanism(
 
         Parameters
         ----------
-        third_body
-            See signature.
+        third_body : cantera.ThirdBody
+            Third-body collider description of one reaction.
 
         Returns
         -------
-            See signature."""
+        list of tuple
+            ``(species name, efficiency)`` pairs in mechanism species order.
+        """
         efficiencies = ((name, third_body.efficiency(name)) for name in species)
         return [(name, eff) for name, eff in efficiencies if eff > 0.0]
 
@@ -496,7 +500,7 @@ def simulate_cantera_reactor(
     isothermal: bool = False,
     phase: str | None = None,
 ) -> CanteraReactorTrajectory:
-    """Integrate an ideal-gas batch reactor with Cantera's ``ReactorNet``.
+    """Simulate an ideal-gas batch reactor with Cantera.
 
     Parameters
     ----------
@@ -589,7 +593,7 @@ def simulate_cantera_reactor(
 
 
 def mechanism_sha256(path: str | Path) -> str:
-    """Return the SHA-256 hex digest of a mechanism file.
+    """Return the SHA-256 of a mechanism file.
 
     Parameters
     ----------
@@ -618,24 +622,26 @@ def _provenance(
 
     Parameters
     ----------
-    ct
-        See signature.
-    gas
-        See signature.
-    mechanism
-        See signature.
-    path
-        See signature.
-    state_dependent
-        See signature.
-    frozen
-        See signature.
-    skipped
-        See signature.
+    ct : module
+        The ``cantera`` module.
+    gas : cantera.Solution
+        Mechanism at the reference state.
+    mechanism : str
+        Name the caller asked for.
+    path : Path
+        File that was loaded.
+    state_dependent : str or None
+        Policy for rates that are not mass action.
+    frozen : tuple of str
+        Reactions converted at the reference state.
+    skipped : tuple of str
+        Reactions left out.
 
     Returns
     -------
-        See signature."""
+    CanteraProvenance
+        Source, version, reference state, and converted reactions.
+    """
     fractions = {
         name: float(x)
         for name, x in zip(gas.species_names, gas.X, strict=True)
@@ -665,20 +671,21 @@ def _open_solution(
 
     Parameters
     ----------
-    name_or_path
-        See signature.
-    phase
-        See signature.
-    temperature_k
-        See signature.
-    pressure_pa
-        See signature.
+    name_or_path : str or Path
+        Mechanism file or bundled name.
+    phase : str or None
+        Phase in the file.
+    temperature_k : float
+        Temperature in K.
+    pressure_pa : float
+        Pressure in Pa.
 
     Returns
     -------
-        ``(cantera, path, solution, temperature, pressure)``."""
-    temperature = _positive("temperature_k", temperature_k)
-    pressure = _positive("pressure_pa", pressure_pa)
+        ``(cantera, path, solution, temperature, pressure)``.
+    """
+    temperature = _positive_float(temperature_k, "temperature_k")
+    pressure = _positive_float(pressure_pa, "pressure_pa")
     ct = require_cantera()
     path = resolve_mechanism_path(name_or_path)
     gas = ct.Solution(str(path), phase) if phase else ct.Solution(str(path))
@@ -686,19 +693,21 @@ def _open_solution(
 
 
 def _legacy_rate_constants_enabled(ct: Any) -> bool:
-    """Return whether Cantera's legacy rate-constant mode is on.
+    """Return whether Cantera multiplies three-body rate constants by ``[M]``.
 
     Cantera can set this process-wide flag but not report it, so a
     one-reaction probe mechanism with ``A = 1`` is evaluated instead.
 
     Parameters
     ----------
-    ct
-        See signature.
+    ct : module
+        The ``cantera`` module.
 
     Returns
     -------
-        See signature."""
+    bool
+        ``True`` when three-body rate constants include ``[M]``.
+    """
     probe = ct.Solution(yaml=_LEGACY_PROBE_YAML)
     return not math.isclose(float(probe.forward_rate_constants[0]), 1.0)
 
@@ -706,19 +715,20 @@ def _legacy_rate_constants_enabled(ct: Any) -> bool:
 def _rate_constants(ct: Any, gas: Any) -> tuple[Any, Any]:
     """Return forward and reverse rate constants without ``[M]`` factors.
 
-    Legacy mode (which multiplies three-body constants by ``[M]``) is
-    switched off while reading and restored afterwards.
+    The ``[M]`` setting is switched off while reading and restored afterwards.
 
     Parameters
     ----------
-    ct
-        See signature.
-    gas
-        See signature.
+    ct : module
+        The ``cantera`` module.
+    gas : cantera.Solution
+        Mechanism at the reference state.
 
     Returns
     -------
-        See signature."""
+    tuple of ndarray
+        Forward and reverse rate constants.
+    """
     legacy = _legacy_rate_constants_enabled(ct)
     if legacy:
         ct.use_legacy_rate_constants(False)
@@ -734,34 +744,16 @@ def _has_mass_action_orders(reaction: Any) -> bool:
 
     Parameters
     ----------
-    reaction
-        See signature.
+    reaction : cantera.Reaction
+        Reaction to check.
 
     Returns
     -------
-        See signature."""
+    bool
+        ``True`` for mass-action orders.
+    """
     reactants = reaction.reactants
     return all(
         math.isclose(float(order), float(reactants.get(name, 0.0)))
         for name, order in reaction.orders.items()
     )
-
-
-def _positive(name: str, value: float) -> float:
-    """Return ``value`` as a finite positive float or raise ``ValueError``.
-
-    Parameters
-    ----------
-    name
-        See signature.
-    value
-        See signature.
-
-    Returns
-    -------
-        See signature."""
-    x = float(value)
-    if not math.isfinite(x) or x <= 0.0:
-        msg = f"{name} must be finite and > 0, got {value!r}"
-        raise ValueError(msg)
-    return x

@@ -1,17 +1,14 @@
-"""Node-wise separable dictionary encoder and decoder.
+"""Encoder and decoder that treat every node separately.
 
-A dictionary is separable when each node's lift depends only on that
-node's features (Peng, Shen & Zhu, arXiv:2606.17797, Def. 2.2;
-``Peng2026KoopmanGKFA``). Neighbor-mixing GNN encoders are not
-separable. These modules ignore ``edge_index`` for mixing. They are
-not a factory ``encoder="separable"`` kind and are not Koopman-GKFA.
+A lift is called separable when the coordinates of a node depend only on the features of
+that node. This is the condition under which Peng, Shen, and Zhu derive error bounds for
+Koopman models of networks.
 
 References
 ----------
-Peng, C., Shen, X. & Zhu, Y. (2026). Koopman lifting with certified
-error bounds for joint inference in nonlinear networks. *arXiv*
-2606.17797. (``Peng2026KoopmanGKFA``). Provisional preprint. Cited
-for the separable-dictionary homomorphism precondition only.
+Peng, C., Shen, X. & Zhu, Y. (2026). Koopman lifting with certified error bounds for
+joint inference in nonlinear networks. *arXiv* 2606.17797, Def. 2.2.
+(``Peng2026KoopmanGKFA``)
 """
 
 from __future__ import annotations
@@ -31,17 +28,17 @@ __all__ = [
 
 
 def _activation(name: ActivationName) -> nn.Module:
-    """Return the hidden activation module.
+    """Return the activation layer with the given name.
 
     Parameters
     ----------
     name : {"relu", "sigmoid", "tanh"}
-        Activation identifier.
+        Name of the activation function.
 
     Returns
     -------
     nn.Module
-        Pointwise activation.
+        The layer.
     """
     if name == "relu":
         return nn.ReLU()
@@ -58,21 +55,21 @@ def _nodewise_mlp(
     num_layers: int,
     activation: ActivationName,
 ) -> nn.Sequential:
-    """Build a per-node MLP that does not mix graph neighbors.
+    """Create a small network that is applied to every node separately.
 
     Parameters
     ----------
     in_dim, hidden_dim, out_dim : int
-        Channel widths.
+        Input width, width between layers, and output width.
     num_layers : int
-        Affine layers. ``1`` is a single linear map.
+        Number of linear layers. With ``1`` there is no activation.
     activation : {"relu", "sigmoid", "tanh"}
-        Hidden activation (unused when ``num_layers == 1``).
+        Activation between layers.
 
     Returns
     -------
     nn.Sequential
-        Row-wise MLP on ``(N, in_dim)``.
+        Network that acts on the rows of an ``(N, in_dim)`` matrix.
     """
     if num_layers == 1:
         return nn.Sequential(nn.Linear(in_dim, out_dim))
@@ -88,21 +85,21 @@ def _nodewise_mlp(
 
 
 def is_separable_dictionary(module: object) -> bool:
-    """Return whether ``module`` is a node-wise separable dictionary.
+    """Return whether an encoder treats every node separately.
 
-    Unwraps ``base_encoder`` (delay wrappers). Default GNN encoders are
-    not separable.
+    Looks inside delay wrappers. Graph encoders mix neighbors, so the answer for them is
+    ``False``.
 
     Parameters
     ----------
     module : object
-        Encoder module or ``None``.
+        Encoder, or ``None``.
 
     Returns
     -------
     bool
-        ``True`` when the lift is :class:`SeparableDictionaryEncoder`
-        (or declares ``encoder_kind="separable"``).
+        ``True`` for :class:`~koopman_graph.nn.SeparableDictionaryEncoder` and for
+        encoders with ``encoder_kind="separable"``.
     """
     current: object | None = module
     seen: set[int] = set()
@@ -118,24 +115,24 @@ def is_separable_dictionary(module: object) -> bool:
 
 
 class SeparableDictionaryEncoder(nn.Module):
-    """Per-node lift :math:`z_i = \\psi(x_i)` (no neighbor mixing).
+    """Encoder that maps each node by itself: :math:`z_i = \\psi(x_i)`.
 
-    ``encoder_kind`` is ``"separable"``. This is the homomorphism
-    precondition in ``Peng2026KoopmanGKFA``, not a GNN encoder and not a
-    certified Koopman-GKFA implementation.
+    All interaction between nodes is left to the linear operator, so use it with
+    ``koopman="graph"``. The neighbor matrix can then be read as the coupling. The
+    conditions of ``Peng2026KoopmanGKFA`` require such a lift.
 
     Attributes
     ----------
     encoder_kind : str
         Always ``"separable"``.
     in_channels : int
-        Input feature width per node.
+        Number of features per node.
     hidden_channels : int
-        Hidden MLP width.
+        Width between layers.
     latent_dim : int
-        Output latent width per node.
+        Number of latent coordinates per node.
     num_layers : int
-        Number of affine layers.
+        Number of linear layers.
     """
 
     encoder_kind: Literal["separable"] = "separable"
@@ -149,25 +146,25 @@ class SeparableDictionaryEncoder(nn.Module):
         num_layers: int = 2,
         activation: ActivationName = "relu",
     ) -> None:
-        """Initialize a node-wise dictionary encoder.
+        """Create the encoder.
 
         Parameters
         ----------
         in_channels : int
-            Input feature width.
+            Number of features per node.
         hidden_channels : int
-            Hidden width when ``num_layers > 1``.
+            Width between layers, if ``num_layers > 1``.
         latent_dim : int
-            Latent width.
+            Number of latent coordinates per node.
         num_layers : int, optional
-            Affine layers. Default ``2``.
+            Number of linear layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden activation. Default ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
 
         Raises
         ------
         ValueError
-            If a dimension is not a positive int.
+            If a size is not a positive integer.
         """
         super().__init__()
         validate_positive_dims(
@@ -190,7 +187,7 @@ class SeparableDictionaryEncoder(nn.Module):
         )
 
     def receptive_field_hops(self) -> int:
-        """Return zero graph hops (node-wise lift).
+        """Return how many edges away a node can influence the output, which is zero.
 
         Returns
         -------
@@ -205,15 +202,12 @@ class SeparableDictionaryEncoder(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Lift each node independently.
-
-        ``edge_index`` / ``edge_weight`` are accepted for encoder API
-        symmetry and are not used.
+        """Map every node to latent coordinates.
 
         Parameters
         ----------
         x_or_data : Tensor or Data
-            Node features ``(N, in_channels)`` or a ``Data`` snapshot.
+            A ``Data`` snapshot, or node features ``(N, in_channels)``.
         edge_index : Tensor or None, optional
             Ignored.
         edge_weight : Tensor or None, optional
@@ -222,12 +216,12 @@ class SeparableDictionaryEncoder(nn.Module):
         Returns
         -------
         Tensor
-            Latents ``(N, latent_dim)``.
+            Latent coordinates ``(N, latent_dim)``.
 
         Raises
         ------
         ValueError
-            If feature rank or width is wrong.
+            If the shape of the features is wrong.
         """
         del edge_index, edge_weight
         x = x_or_data.x if isinstance(x_or_data, Data) else x_or_data
@@ -241,21 +235,20 @@ class SeparableDictionaryEncoder(nn.Module):
 
 
 class SeparableDictionaryDecoder(nn.Module):
-    """Per-node map :math:`\\hat x_i = \\psi^{-1}(z_i)` (no neighbor mixing).
+    """Decoder that maps each node by itself: :math:`\\hat x_i = \\phi(z_i)`.
 
-    Matching decoder for :class:`SeparableDictionaryEncoder`. Topology
-    arguments are ignored.
+    Counterpart of :class:`~koopman_graph.nn.SeparableDictionaryEncoder`.
 
     Attributes
     ----------
     latent_dim : int
-        Input latent width per node.
+        Number of latent coordinates per node.
     hidden_channels : int
-        Hidden MLP width.
+        Width between layers.
     out_channels : int
-        Reconstructed feature width per node.
+        Number of features per node.
     num_layers : int
-        Number of affine layers.
+        Number of linear layers.
     """
 
     def __init__(
@@ -267,25 +260,25 @@ class SeparableDictionaryDecoder(nn.Module):
         num_layers: int = 2,
         activation: ActivationName = "relu",
     ) -> None:
-        """Initialize a node-wise dictionary decoder.
+        """Create the decoder.
 
         Parameters
         ----------
         latent_dim : int
-            Latent width.
+            Number of latent coordinates per node.
         hidden_channels : int
-            Hidden width when ``num_layers > 1``.
+            Width between layers, if ``num_layers > 1``.
         out_channels : int
-            Output feature width.
+            Number of features per node.
         num_layers : int, optional
-            Affine layers. Default ``2``.
+            Number of linear layers. Default is ``2``.
         activation : {"relu", "sigmoid", "tanh"}, optional
-            Hidden activation. Default ``"relu"``.
+            Activation between layers. Default is ``"relu"``.
 
         Raises
         ------
         ValueError
-            If a dimension is not a positive int.
+            If a size is not a positive integer.
         """
         super().__init__()
         validate_positive_dims(
@@ -308,7 +301,7 @@ class SeparableDictionaryDecoder(nn.Module):
         )
 
     def receptive_field_hops(self) -> int:
-        """Return zero graph hops (node-wise map).
+        """Return how many edges away a node can influence the output, which is zero.
 
         Returns
         -------
@@ -323,12 +316,12 @@ class SeparableDictionaryDecoder(nn.Module):
         edge_index: Tensor | None = None,
         edge_weight: Tensor | None = None,
     ) -> Tensor:
-        """Decode each node independently.
+        """Map every node back to features.
 
         Parameters
         ----------
         z : Tensor
-            Latents ``(N, latent_dim)``.
+            Latent coordinates ``(N, latent_dim)``.
         edge_index : Tensor or None, optional
             Ignored.
         edge_weight : Tensor or None, optional
@@ -337,12 +330,12 @@ class SeparableDictionaryDecoder(nn.Module):
         Returns
         -------
         Tensor
-            Features ``(N, out_channels)``.
+            Node features ``(N, out_channels)``.
 
         Raises
         ------
         ValueError
-            If latent rank or width is wrong.
+            If the shape of the latent coordinates is wrong.
         """
         del edge_index, edge_weight
         if z.ndim != 2 or int(z.shape[1]) != self.latent_dim:

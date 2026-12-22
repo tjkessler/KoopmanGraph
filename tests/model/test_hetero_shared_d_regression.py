@@ -27,11 +27,13 @@ from koopman_graph.training import one_step_loss
 
 _LOSS_ABS = 1e-5
 
-# Golden one-step MSE values locked 2026-07-31 (TASK-1820) under the fixtures
-# and seeds below. Update only with an explicit release-note if defaults change.
-_GOLDEN_HOMO_ONE_STEP = 0.6180354356765747
-_GOLDEN_MULTIPLEX_ONE_STEP = 1.1788241863250732
-_GOLDEN_TYPED_ONE_STEP = 0.7983493208885193
+# Golden one-step MSE values under the fixtures and seeds below. Relocked for
+# 0.17, which changed the default initialization of K and added root weights to
+# the GCN / GAT / hypergraph stacks (see CHANGELOG). Update only with an explicit
+# release note if defaults change.
+_GOLDEN_HOMO_ONE_STEP = 0.7216350436210632
+_GOLDEN_MULTIPLEX_ONE_STEP = 1.16958487033844
+_GOLDEN_TYPED_ONE_STEP = 0.8035642504692078
 
 _TYPED_NODE_TYPES = ("a", "b")
 _TYPED_EDGE_TYPES = (

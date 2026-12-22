@@ -16,8 +16,6 @@ with ``n / V`` fixed, ``n(t) / V`` approaches the ODE solution.
 :func:`gillespie_ssa` uses one seeded ``torch.Generator``, so a seed
 reproduces the whole event path. :func:`bin_to_grid` samples the
 piecewise-constant path on a regular grid, holding the last value.
-
-Pure PyTorch; importing this module does not import scipy or cantera.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
-from koopman_graph.datasets.reaction.system import ReactionSystem
+from koopman_graph.datasets.reaction.system import ReactionSystem, _positive_float
 
 DEFAULT_MAX_EVENTS = 1_000_000
 """Default cap on SSA events per trajectory."""
@@ -36,7 +34,7 @@ DEFAULT_MAX_EVENTS = 1_000_000
 
 @dataclass(frozen=True)
 class SSATrajectory:
-    """Event path of one stochastic simulation.
+    """Times and states of the events in one stochastic simulation.
 
     Attributes
     ----------
@@ -85,6 +83,12 @@ class SSATrajectory:
         -------
         Tensor
             ``long`` counts ``(len(grid), num_species)``.
+
+        Raises
+        ------
+        ValueError
+            If the trajectory was cut off by the event limit and ``grid`` extends past
+            its last event.
         """
         last_event = float(self.event_times[-1])
         if self.truncated and grid.numel() and float(grid.max()) > last_event:
@@ -109,7 +113,7 @@ class SSATrajectory:
 
 
 def propensities(system: ReactionSystem, counts: Tensor, volume: float) -> Tensor:
-    """Return mass-action SSA propensities ``a_j(n)``.
+    """Return the rate of every reaction for given molecule counts.
 
     Parameters
     ----------
@@ -172,15 +176,17 @@ def gillespie_ssa(
 
     Raises
     ------
+    TypeError
+        If ``system`` is not a ``ReactionSystem``.
     ValueError
-        If arguments are invalid.
+        If another argument is invalid.
     """
     if not isinstance(system, ReactionSystem):
         msg = f"system must be a ReactionSystem, got {type(system).__name__}"
         raise TypeError(msg)
     n = _initial_counts(system, initial_counts)
-    horizon = _positive("t_end", t_end)
-    v = _positive("volume", volume)
+    horizon = _positive_float(t_end, "t_end")
+    v = _positive_float(volume, "volume")
     for name, value, low in (("seed", seed, 0), ("max_events", max_events, 1)):
         if isinstance(value, bool) or not isinstance(value, int) or value < low:
             msg = f"{name} must be an int >= {low}, got {value!r}"
@@ -229,7 +235,7 @@ def bin_to_grid(
     *,
     t_end: float | None = None,
 ) -> Tensor:
-    """Sample a piecewise-constant event path at grid times (last-value hold).
+    """Read an event path at given times.
 
     Parameters
     ----------
@@ -282,14 +288,24 @@ def _initial_counts(system: ReactionSystem, initial_counts: Tensor) -> Tensor:
 
     Parameters
     ----------
-    system
-        See signature.
-    initial_counts
-        See signature.
+    system : ReactionSystem
+        Reaction system.
+    initial_counts : Tensor
+        Molecule counts with shape ``(num_species,)``.
 
     Returns
     -------
-        See signature."""
+    Tensor
+        Counts as 64-bit integers.
+
+    Raises
+    ------
+    TypeError
+        If ``initial_counts`` is not a tensor.
+    ValueError
+        If ``initial_counts`` does not have one entry per species, or has values that
+        are not non-negative integers.
+    """
     if not isinstance(initial_counts, Tensor):
         msg = f"initial_counts must be a Tensor, got {type(initial_counts).__name__}"
         raise TypeError(msg)
@@ -308,23 +324,3 @@ def _initial_counts(system: ReactionSystem, initial_counts: Tensor) -> Tensor:
         msg = "initial_counts must be non-negative integers"
         raise ValueError(msg)
     return as_float.to(torch.long)
-
-
-def _positive(name: str, value: float) -> float:
-    """Return ``value`` as a finite positive float or raise ``ValueError``.
-
-    Parameters
-    ----------
-    name
-        See signature.
-    value
-        See signature.
-
-    Returns
-    -------
-        See signature."""
-    x = float(value)
-    if not math.isfinite(x) or x <= 0.0:
-        msg = f"{name} must be finite and > 0, got {value!r}"
-        raise ValueError(msg)
-    return x

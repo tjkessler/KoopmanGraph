@@ -1,15 +1,4 @@
-"""Residual-aware candidate selection for finite-dictionary ResDMD.
-
-``select_resdmd_gated`` compares already-scored dictionaries. It does
-**not** fit an operator, does **not** run
-:func:`~koopman_graph.analysis.resdmd`, and is **not** a certified
-infinite-dimensional residual bound. Callers supply a train one-step
-mean squared error (MSE) and a max Colbrook–Townsend residual per
-candidate.
-
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`.
-"""
+"""Choose a dictionary by one-step error and ResDMD residual."""
 
 from __future__ import annotations
 
@@ -24,25 +13,23 @@ __all__ = [
     "select_resdmd_gated",
 ]
 
-# Matches :func:`~koopman_graph.analysis.resdmd` default ``tolerance``.
+# Same value as the default ``tolerance`` of koopman_graph.analysis.resdmd.
 DEFAULT_RESDMD_GATE_TOLERANCE = 1e-2
 
 
 @dataclass(frozen=True)
 class ResDMDGateCandidate:
-    """One dictionary scored by train MSE and max ResDMD residual.
-
-    ``mse`` is a dimensionless one-step mean squared error on that
-    dictionary, not a physical unit.
+    """Scores of one candidate dictionary.
 
     Attributes
     ----------
     name : str
-        Non-empty candidate label.
+        Name of the candidate.
     mse : float
-        Train one-step mean squared error (non-negative, finite).
+        One-step mean squared error on training data, finite and non-negative.
     residual_max : float
-        Maximum finite-dictionary ResDMD residual (non-negative, finite).
+        Largest ResDMD residual over the modes, finite and non-negative. Compute it with
+        :func:`~koopman_graph.analysis.resdmd`.
     """
 
     name: str
@@ -50,12 +37,12 @@ class ResDMDGateCandidate:
     residual_max: float
 
     def __post_init__(self) -> None:
-        """Validate name and finite non-negative scalars.
+        """Check the name and both scores.
 
         Raises
         ------
         ValueError
-            If ``name`` is empty or a scalar is invalid.
+            If ``name`` is empty or a score is invalid.
         """
         if not isinstance(self.name, str) or self.name == "":
             msg = "name must be a non-empty str"
@@ -71,23 +58,19 @@ class ResDMDGateCandidate:
 
 @dataclass(frozen=True)
 class ResDMDGateResult:
-    """Outcome of :func:`select_resdmd_gated`.
-
-    ``rejected_alternatives`` lists names dropped for exceeding the
-    residual tolerance when ``gated`` is True. Non-winners that passed
-    the residual check are not listed.
+    """Dictionary chosen by :func:`~koopman_graph.identification.select_resdmd_gated`.
 
     Attributes
     ----------
     selected : str
-        Name of the retained candidate.
+        Name of the chosen candidate.
     rejected_alternatives : tuple of str
-        Polluted names dropped by the gate (empty when ``gated`` is
-        False).
+        Names of candidates whose residual exceeded the tolerance. Empty when ``gated``
+        is ``False``.
     residual_tolerance : float
-        Cutoff applied to ``residual_max``.
+        Largest accepted residual.
     gated : bool
-        Whether residual filtering ran.
+        Whether candidates were filtered by residual.
     """
 
     selected: str
@@ -96,12 +79,12 @@ class ResDMDGateResult:
     gated: bool
 
     def __post_init__(self) -> None:
-        """Validate selected name, rejected list, and tolerance.
+        """Check the fields.
 
         Raises
         ------
         ValueError
-            If fields are malformed.
+            If a field is invalid.
         """
         if not isinstance(self.selected, str) or self.selected == "":
             msg = "selected must be a non-empty str"
@@ -143,36 +126,34 @@ def select_resdmd_gated(
     residual_tolerance: float = DEFAULT_RESDMD_GATE_TOLERANCE,
     gate_resdmd: bool = True,
 ) -> ResDMDGateResult:
-    """Pick a candidate by train MSE, optionally dropping polluted dictionaries.
+    """Choose the dictionary with the lowest error among those with reliable modes.
 
-    When ``gate_resdmd`` is False, the lowest ``mse`` wins (RMSE-only
-    rule on these scalars). When True, candidates with
-    ``residual_max > residual_tolerance`` are dropped first. This is
-    finite-dictionary selection, not a certified ResDMD spectral
-    measure.
+    A large dictionary can have a small one-step error and still contain modes that the
+    data do not support. Candidates whose ``residual_max`` exceeds the tolerance are
+    removed first, and the lowest ``mse`` among the others wins. Residuals mean most on
+    held-out pairs (see :func:`~koopman_graph.analysis.resdmd`).
 
     Parameters
     ----------
     candidates : sequence of ResDMDGateCandidate
-        Named scores. Names must be unique.
+        Scored dictionaries with distinct names.
     residual_tolerance : float, optional
-        Max-residual cutoff. Default ``1e-2`` (same as
-        :func:`~koopman_graph.analysis.resdmd`).
+        Largest accepted residual. Default is ``1e-2``.
     gate_resdmd : bool, optional
-        Apply residual filtering. Default is ``True``.
+        Filter by residual. ``False`` chooses by ``mse`` alone. Default is ``True``.
 
     Returns
     -------
     ResDMDGateResult
-        Selected name and any residual-rejected alternatives.
+        Name of the chosen dictionary and of those removed.
 
     Raises
     ------
     TypeError
         If ``gate_resdmd`` is not a ``bool``.
     ValueError
-        If ``candidates`` is empty, names collide, the tolerance is
-        invalid, or every candidate is polluted when gating.
+        If ``candidates`` is empty, names repeat, the tolerance is invalid, or every
+        candidate exceeds it.
     """
     if type(gate_resdmd) is not bool:
         msg = f"gate_resdmd must be a bool, got {type(gate_resdmd).__name__}"

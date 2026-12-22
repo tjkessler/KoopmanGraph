@@ -1,11 +1,4 @@
-"""Shared teacher-forced latent trajectory cache for training windows.
-
-Encodes each timestep once so reconstruction / consistency losses (and later
-helpers) can reuse latents without redundant GNN forwards. Topology, controls,
-and observation masks stay on the
-:class:`~koopman_graph.data.GraphSnapshotSequence` and are read at pair time —
-they are intentionally **not** stored on the cache.
-"""
+"""Latent states of a trajectory, encoded once and shared by the loss terms."""
 
 from __future__ import annotations
 
@@ -14,6 +7,7 @@ from dataclasses import dataclass
 from torch import Tensor
 
 from koopman_graph.data import SnapshotSequence
+from koopman_graph.data.construction import use_learned_graph
 from koopman_graph.operators.global_local import stack_latent_window
 from koopman_graph.protocols import TrainableKoopmanModel
 from koopman_graph.training.timestep_encode import encode_at_timestep
@@ -21,32 +15,24 @@ from koopman_graph.training.timestep_encode import encode_at_timestep
 
 @dataclass(frozen=True)
 class SequenceLatentCache:
-    """Teacher-forced encodings for one training window or trajectory.
+    """Latent states of every snapshot in a trajectory.
 
     Parameters
     ----------
     z : list of Tensor
-        Latent node features per timestep; ``z[t]`` is
-        :func:`~koopman_graph.training.timestep_encode.encode_at_timestep`
-        at index ``t``. Length equals ``sequence.num_timesteps``.
-
-    Notes
-    -----
-    Does not store ``edge_index``, controls, or observation masks. Pair losses
-    must continue to read those from the source sequence so topology kwargs stay
-    synchronized with the snapshot being advanced.
+        One tensor of latent coordinates per snapshot.
     """
 
     z: list[Tensor]
 
     @property
     def num_timesteps(self) -> int:
-        """Return the number of encoded timesteps ``T``.
+        """Return the number of snapshots.
 
         Returns
         -------
         int
-            ``len(self.z)``.
+            Length of ``z``.
         """
         return len(self.z)
 
@@ -55,27 +41,19 @@ def encode_sequence_latents(
     model: TrainableKoopmanModel,
     sequence: SnapshotSequence,
 ) -> SequenceLatentCache:
-    """Encode every timestep of ``sequence`` exactly once.
+    """Encode every snapshot of a trajectory once.
 
     Parameters
     ----------
     model : TrainableKoopmanModel
-        Model providing ``encode`` / ``encode_at``.
+        Model with ``encode`` or ``encode_at``.
     sequence : GraphSnapshotSequence or HeteroGraphSnapshotSequence
-        Time-ordered snapshots (training window or full trajectory).
+        Trajectory or window.
 
     Returns
     -------
     SequenceLatentCache
-        Cache with ``len(z) == sequence.num_timesteps``.
-
-    Notes
-    -----
-    Rollout losses may reuse ``cache.z[start]`` as the origin latent but must
-    **not** replace autoregressive advanced latents with teacher-forced
-    ``cache.z[t]`` after the first step. Topology stays on the source
-    sequence (including multiplex relation banks); the cache stores only
-    latents.
+        The latent states.
     """
     latents = [
         encode_at_timestep(model, sequence, index)
@@ -89,27 +67,23 @@ def latent_window_from_cache(
     timestep: int,
     local_window: int,
 ) -> Tensor:
-    """Build a teacher-forced latent window from cached encodings.
+    """Return the last latent states up to a time step.
 
-    Stacks already-encoded frames ``[t-w+1, …, t]`` (left-padded by the
-    earliest available frame in the slice) without calling the encoder.
-    Matches
-    :func:`~koopman_graph.training.pair_objectives.teacher_forced_latent_window`
-    when the cache was built from the same model and sequence.
+    If the trajectory is too short, its first state is repeated.
 
     Parameters
     ----------
     cache : SequenceLatentCache
-        Latents from :func:`encode_sequence_latents`.
+        Latent states from :func:`encode_sequence_latents`.
     timestep : int
-        Index ``t`` of the state being advanced (``0 <= t < T``).
+        Last time step of the window.
     local_window : int
-        Window length ``w`` (must be ``>= 1``).
+        Number of states, at least 1.
 
     Returns
     -------
     Tensor
-        Window with shape ``(w, ..., d)``.
+        Tensor with shape ``(local_window, ..., d)``.
 
     Raises
     ------
@@ -127,3 +101,34 @@ def latent_window_from_cache(
     start = max(0, timestep - local_window + 1)
     frames = cache.z[start : timestep + 1]
     return stack_latent_window(frames[:-1], window=local_window, current=frames[-1])
+
+
+def with_learned_graph(
+    model: TrainableKoopmanModel,
+    sequence: SnapshotSequence,
+    cache: SequenceLatentCache | None,
+) -> tuple[SnapshotSequence, SequenceLatentCache | None]:
+    """Prepare a loss term for a model that may learn its graph.
+
+    The step and the decoder use the learned graph. The encoder is given the edges of
+    the data, which its physics features may need.
+
+    Parameters
+    ----------
+    model : TrainableKoopmanModel
+        The model.
+    sequence : SnapshotSequence
+        Training trajectory.
+    cache : SequenceLatentCache or None
+        Encoded trajectory, if already computed.
+
+    Returns
+    -------
+    tuple
+        The trajectory with the edges for the step and the decoder, and its encoding.
+        Both arguments are returned as they are if the model does not learn a graph.
+    """
+    graphs = use_learned_graph(model, sequence)  # type: ignore[arg-type]
+    if graphs is not sequence and cache is None:
+        cache = encode_sequence_latents(model, sequence)
+    return graphs, cache

@@ -1,4 +1,4 @@
-"""STGCN-style spatiotemporal GNN forecaster baseline."""
+"""STGCN: gated temporal convolution with graph convolution."""
 
 from __future__ import annotations
 
@@ -124,32 +124,17 @@ class _STConvBlock(nn.Module):
         """
         residual = self.residual(x)
         h = self.temporal_in(x)
-        batch, channels, num_nodes, time = h.shape
-        # Flatten (batch, time) graph copies for one batched GCNConv call.
-        spatial_in = h.permute(0, 3, 2, 1).reshape(batch * time * num_nodes, channels)
-        offsets = (
-            torch.arange(batch * time, device=edge_index.device).repeat_interleave(
-                edge_index.shape[1]
-            )
-            * num_nodes
-        )
-        edge_index_b = edge_index.repeat(1, batch * time) + offsets.unsqueeze(0)
-        edge_weight_b = (
-            None if edge_weight is None else edge_weight.repeat(batch * time)
-        )
-        spatial_out = self.spatial(spatial_in, edge_index_b, edge_weight_b)
-        spatial_out = spatial_out.reshape(batch, time, num_nodes, channels)
+        # GCNConv broadcasts over leading dimensions: (batch, time, nodes, channels).
+        spatial_out = self.spatial(h.permute(0, 3, 2, 1), edge_index, edge_weight)
         spatial_out = spatial_out.permute(0, 3, 2, 1).contiguous()
         return self.temporal_out(spatial_out) + residual
 
 
 class STGCNBaseline(GNNForecasterBaseline):
-    """Lightweight STGCN-style forecaster (Yu, Yin & Zhu, IJCAI 2018).
+    """STGCN forecaster (Yu, Yin and Zhu, IJCAI 2018).
 
-    In-repo reference implementation for apples-to-apples comparisons with
-    :class:`~koopman_graph.model.GraphKoopmanModel`. Not a replacement for
-    dedicated traffic-forecasting libraries; training budgets and lookbacks are
-    intentionally modest.
+    A compact version that alternates gated temporal convolutions with graph
+    convolutions.
 
     Satisfies :class:`~koopman_graph.protocols.ForecastModel` for ``fit`` /
     ``predict`` method presence. :meth:`spectrum` raises :class:`RuntimeError`
@@ -190,6 +175,11 @@ class STGCNBaseline(GNNForecasterBaseline):
             Lookback window. Default is ``3``.
         time_step : float, optional
             Snapshot interval metadata. Default is ``1.0``.
+
+        Raises
+        ------
+        ValueError
+            If ``num_st_blocks`` or ``kernel_size`` is below 1.
         """
         super().__init__(
             in_channels,
@@ -215,21 +205,19 @@ class STGCNBaseline(GNNForecasterBaseline):
         self.readout = nn.Conv2d(hidden_channels, out_channels, kernel_size=1)
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the STGCN teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Lookback, claimed evaluation horizon, split ratios, and deviations
-            versus Yu et al. / LibCity-style STGCN scripts.
+            Lookback, horizon, split, metric, and differences from Yu et al.
         """
         return self._teaching_protocol(
             name="stgcn",
             deviations=(
-                "architecture: teaching-scale ST-Conv block count and channel "
-                "widths; not Yu et al. METR-LA / PEMS-BAY capacity",
-                "architecture: no multi-horizon direct or scheduled decoding at "
-                "the claimed evaluation horizon (next-frame fit only)",
+                "architecture: fewer and narrower ST-Conv blocks than Yu et al. use",
+                "architecture: next-frame readout unrolled in time; no "
+                "multi-horizon direct or scheduled decoding",
             ),
         )
 
@@ -256,6 +244,11 @@ class STGCNBaseline(GNNForecasterBaseline):
         Tensor
             Next-step features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)`` when ``history`` is batched.
+
+        Raises
+        ------
+        ValueError
+            If ``history`` is not three- or four-dimensional.
         """
         squeeze = history.dim() == 3
         if squeeze:

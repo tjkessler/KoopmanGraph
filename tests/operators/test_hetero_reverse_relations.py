@@ -185,6 +185,25 @@ def test_materialize_reverse_relation_edges_flips_index() -> None:
     assert ("node", "rev_r1", "node") not in origin.edge_types
 
 
+def test_reverse_edges_keep_their_weights() -> None:
+    """The adjacency of the reverse relation is the transpose of the forward one."""
+    origin = _forward_snapshot()
+    edges = origin["node", "r1", "node"].edge_index
+    weight = torch.arange(1.0, edges.shape[1] + 1)
+    origin["node", "r1", "node"].edge_weight = weight
+    filled = materialize_reverse_relation_edges(origin, _EXPANDED_EDGE_TYPES)
+
+    def adjacency(name: str) -> torch.Tensor:
+        store = filled["node", name, "node"]
+        size = int(origin["node"].x.shape[0])
+        return torch.sparse_coo_tensor(
+            store.edge_index, store.edge_weight, (size, size)
+        ).to_dense()
+
+    assert torch.equal(adjacency("rev_r1"), adjacency("r1").T)
+    assert "edge_weight" not in filled["node", "rev_r2", "node"]
+
+
 def test_fit_predict_smoke_with_materialized_reverses() -> None:
     """Short fit + predict succeed on materialized reverse banks."""
     torch.manual_seed(0)

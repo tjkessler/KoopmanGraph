@@ -1,48 +1,25 @@
-"""Matrix-free matvecs / inverses / spectra for networked Koopman operators.
+"""Apply, invert, and analyze network operators without assembling the matrix.
 
-These helpers apply ``K_eff``, solve ``K_eff x = b``, and approximate leading
-eigenvalues without assembling the dense ``(N·d, N·d)`` matrix. They are
-**operator-math** primitives for ``sparsity="distributed"`` — **not**
-trainer DDP / ``[distributed]`` process-group extras, and they do **not**
-enable multi-GPU training.
+The matrix ``K_eff`` of a network has ``(N·d)²`` entries. These functions only need
+products with it, which cost about as much as one forward step. Operators with
+``sparsity="distributed"`` use them. They run on one device; the name does not refer to
+training on several.
 
-Layout
-------
-Flat vectors use C-order ``Z.reshape(-1)`` with shape ``(N·d,)``, matching
-:meth:`~koopman_graph.operators.GraphKoopmanOperator.effective_matrix` and
-``vec(Z)`` for row-state latents ``Z ∈ R^{N×d}``.
-
-Inverse (TASK-1828)
--------------------
-:func:`invert_k_eff_graph` / :func:`invert_k_eff_hetero` use a Richardson /
-Neumann-style fixed-point iteration with self-dominated left preconditioner
-``M = I_N ⊗ K_self``. Defaults: ``max_iters=64``, ``tol=1e-6``. Divergence
-raises ``ValueError``.
-
-Spectrum (TASK-1829)
---------------------
-:func:`spectrum_k_eff_graph` / :func:`spectrum_k_eff_hetero` use **Arnoldi**
-(not Lanczos): networked ``K_eff`` is generally nonsymmetric. Returns the
-``num_modes`` largest-modulus Ritz values whose Ritz residual
-``||K v - λ v|| / ||v||`` is at most ``tol`` (default ``1e-6``, matching the
-inverse residual scale). Krylov size defaults to
-``ncv = min(dim, max(2 * num_modes + 2, 20))``. If fewer than ``num_modes``
-pairs meet ``tol``, a ``ValueError`` is raised.
-
-References
-----------
-Design §3.7 / G9 (v0.10.0): matrix-free forward, inverse, and spectrum
-primitives for ``sparsity="distributed"``.
+A flat vector of length ``N·d`` stacks the node states, ``Z.reshape(-1)`` for ``Z`` with
+shape ``(N, d)``. :func:`~koopman_graph.operators.flatten_node_latents` and
+:func:`~koopman_graph.operators.unflatten_node_latents` convert between the two.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.graph_utils import (
     RELATION_NORMALIZATION_MODES,
     RelationNormalization,
@@ -57,6 +34,7 @@ from koopman_graph.operators.graph_types import (
     GRAPH_ADJACENCY_MODES,
     GraphAdjacency,
 )
+from koopman_graph.spectrum_types import KoopmanSpectrum, generator_mode_order
 
 __all__ = [
     "DEFAULT_DISTRIBUTED_EIGREG_NUM_MODES",
@@ -82,25 +60,25 @@ __all__ = [
 DEFAULT_MATRIX_FREE_INVERSE_MAX_ITERS = 64
 DEFAULT_MATRIX_FREE_INVERSE_TOL = 1e-6
 DEFAULT_MATRIX_FREE_SPECTRUM_TOL = 1e-6
-# Leading-modulus modes for distributed spectrum / eig-reg surrogates.
+# Number of leading eigenvalues for sparsity="distributed".
 DEFAULT_DISTRIBUTED_SPECTRUM_NUM_MODES = 8
 DEFAULT_DISTRIBUTED_EIGREG_NUM_MODES = DEFAULT_DISTRIBUTED_SPECTRUM_NUM_MODES
 
 
 @dataclass(frozen=True)
 class MatrixFreeInverseResult:
-    """Result of a matrix-free Richardson / Neumann inverse solve.
+    """Solution found by an ``invert_k_eff_*`` function.
 
     Attributes
     ----------
     solution : Tensor
-        Flat solution ``x`` with the same shape as the right-hand side.
+        Solution with the shape of the right-hand side.
     residual_norm : Tensor
-        Final absolute residual norm ``||b - K_eff x||``.
+        Absolute residual ``||b - K_eff x||``.
     iterations : int
-        Number of Richardson updates performed.
+        Number of iterations.
     converged : bool
-        ``True`` when the relative (or absolute) residual met ``tol``.
+        Always ``True``; a solve that does not converge raises an error.
     """
 
     solution: Tensor
@@ -111,45 +89,93 @@ class MatrixFreeInverseResult:
 
 @dataclass(frozen=True)
 class MatrixFreeSpectrumResult:
-    """Result of a matrix-free Arnoldi spectrum estimate.
+    """Leading eigenvalues found by a ``spectrum_k_eff_*`` function.
 
     Attributes
     ----------
     eigenvalues : Tensor
-        Complex eigenvalues with shape ``(num_modes,)``, sorted by
-        descending magnitude.
+        Complex values with shape ``(num_modes,)``, largest magnitude first.
     num_modes : int
-        Number of requested (and returned) modes.
+        Number of eigenvalues.
     residual_norms : Tensor
-        Per-mode Ritz residuals ``||K v - λ v|| / ||v||`` with shape
-        ``(num_modes,)``.
+        Error ``||K v - λ v|| / ||v||`` of each eigenvalue, with shape ``(num_modes,)``.
     converged : bool
-        ``True`` when all returned modes met ``tol``.
+        Always ``True``; a computation that does not converge raises an error.
+    eigenvectors : Tensor
+        Unit eigenvectors as columns, with shape ``(N·d, num_modes)``. Entries are
+        ordered node by node. For an eigenvalue that occurs several times, one vector of
+        its eigenspace.
     """
 
     eigenvalues: Tensor
     num_modes: int
     residual_norms: Tensor
     converged: bool
+    eigenvectors: Tensor
 
 
-def flatten_node_latents(z: Tensor) -> Tensor:
-    """Flatten row-state latents ``(N, d)`` to ``(N·d,)`` in C-order.
+def leading_spectrum(
+    result: MatrixFreeSpectrumResult, time_step: float | None
+) -> KoopmanSpectrum:
+    """Add growth rates and frequencies to leading eigenvalues.
 
     Parameters
     ----------
-    z : Tensor
-        Latent node states with shape ``(num_nodes, latent_dim)``.
+    result : MatrixFreeSpectrumResult
+        Leading eigenvalues and eigenvectors of a network.
+    time_step : float or None
+        Time between snapshots. ``None`` if the eigenvalues belong to a generator.
 
     Returns
     -------
-    Tensor
-        Flat vector with shape ``(num_nodes * latent_dim,)``.
+    KoopmanSpectrum
+        Spectrum with ``num_modes`` modes, slowest decay first.
 
     Raises
     ------
     ValueError
-        If ``z`` is not 2-D.
+        If ``time_step`` is not positive.
+    """
+    if time_step is not None and time_step <= 0:
+        msg = f"time_step must be positive, got {time_step}"
+        raise ValueError(msg)
+    eigenvalues, eigenvectors = result.eigenvalues, result.eigenvectors
+    if time_step is None:
+        order = generator_mode_order(eigenvalues)
+        eigenvalues, eigenvectors = eigenvalues[order], eigenvectors[:, order]
+        growth_rates = eigenvalues.real
+        frequencies = eigenvalues.imag / (2 * torch.pi)
+    else:
+        growth_rates = torch.log(eigenvalues.abs().clamp_min(1e-30)) / time_step
+        frequencies = torch.angle(eigenvalues) / (2 * torch.pi * time_step)
+    return KoopmanSpectrum(
+        eigenvalues=eigenvalues,
+        eigenvectors=eigenvectors,
+        magnitudes=eigenvalues.abs(),
+        growth_rates=growth_rates,
+        frequencies=frequencies,
+        time_step=1.0 if time_step is None else float(time_step),
+        is_generator=time_step is None,
+    )
+
+
+def flatten_node_latents(z: Tensor) -> Tensor:
+    """Stack node states into one vector.
+
+    Parameters
+    ----------
+    z : Tensor
+        Latent states with shape ``(num_nodes, latent_dim)``.
+
+    Returns
+    -------
+    Tensor
+        Vector with shape ``(num_nodes * latent_dim,)``.
+
+    Raises
+    ------
+    ValueError
+        If ``z`` does not have two dimensions.
     """
     if z.ndim != 2:
         msg = (
@@ -166,26 +192,26 @@ def unflatten_node_latents(
     num_nodes: int,
     latent_dim: int,
 ) -> Tensor:
-    """Reshape a flat ``(N·d,)`` vector to row-state latents ``(N, d)``.
+    """Split a vector into node states.
 
     Parameters
     ----------
     flat : Tensor
-        Flat latent vector with shape ``(num_nodes * latent_dim,)``.
+        Vector with shape ``(num_nodes * latent_dim,)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     latent_dim : int
-        Latent width ``d``.
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Latents with shape ``(num_nodes, latent_dim)``.
+        Latent states with shape ``(num_nodes, latent_dim)``.
 
     Raises
     ------
     ValueError
-        If sizes are non-positive or ``flat`` has the wrong length.
+        If a size is not positive or ``flat`` has the wrong length.
     """
     if num_nodes < 1:
         msg = f"num_nodes must be positive, got {num_nodes}"
@@ -203,27 +229,53 @@ def unflatten_node_latents(
     return flat.reshape(num_nodes, latent_dim)
 
 
-def _validate_square_factor(matrix: Tensor, *, name: str, latent_dim: int) -> None:
-    """Require a square ``(d, d)`` factor tensor.
+def _validate_square_factor(
+    matrix: Tensor, *, name: str, latent_dim: int, num_nodes: int | None = None
+) -> None:
+    """Raise an error if a matrix does not have shape ``(d, d)``.
 
     Parameters
     ----------
     matrix : Tensor
-        Candidate factor.
+        Matrix to check.
     name : str
-        Parameter name for error messages.
+        Name of the argument in the error message.
     latent_dim : int
-        Expected width ``d``.
+        Expected size ``d``.
+    num_nodes : int or None, optional
+        If given, one matrix per node with shape ``(num_nodes, d, d)`` is also accepted.
 
     Raises
     ------
     ValueError
-        If ``matrix`` is not ``(latent_dim, latent_dim)``.
+        If the shape is wrong.
     """
     expected = (latent_dim, latent_dim)
+    if num_nodes is not None and matrix.shape == (num_nodes, *expected):
+        return
     if matrix.shape != expected:
         msg = f"{name} must have shape {expected}, got {tuple(matrix.shape)}"
         raise ValueError(msg)
+
+
+def _apply_factor(states: Tensor, factor: Tensor) -> Tensor:
+    """Multiply every node state by a matrix.
+
+    Parameters
+    ----------
+    states : Tensor
+        Node states with shape ``(N, d)``.
+    factor : Tensor
+        One matrix with shape ``(d, d)``, or one per node with shape ``(N, d, d)``.
+
+    Returns
+    -------
+    Tensor
+        Node states with shape ``(N, d)``.
+    """
+    if factor.ndim == 2:
+        return states @ factor.transpose(-2, -1)
+    return torch.einsum("nab,nb->na", factor, states)
 
 
 def apply_k_eff_graph(
@@ -237,43 +289,39 @@ def apply_k_eff_graph(
     edge_weight: Tensor | None = None,
     k_bwd: Tensor | None = None,
 ) -> Tensor:
-    """Apply graph ``K_eff`` to a flat latent without assembling the dense map.
+    """Multiply a vector by the matrix of a graph operator.
 
-    Implements the uncontrolled sparse forward matching
-    :class:`~koopman_graph.operators.GraphKoopmanOperator`::
-
-        Z_next = Z @ K_self.T + Â Z @ K_nbr.T
-
-    (plus a backward dual term when ``adjacency="dual_random_walk"``).
+    This is one step of :class:`~koopman_graph.GraphKoopmanOperator` without control.
 
     Parameters
     ----------
     flat : Tensor
-        Flat latents with shape ``(N·d,)``.
+        Node states as a vector with shape ``(N·d,)``.
     k_self : Tensor
-        Self-coupling factor ``(d, d)``.
+        Self matrix with shape ``(d, d)``, or one per node with shape ``(N, d, d)``.
     k_nbr : Tensor
-        Neighbor (or forward) coupling factor ``(d, d)``.
+        Neighbor matrix with shape ``(d, d)``, or one per node with shape
+        ``(N, d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     adjacency : {"symmetric", "random_walk", "dual_random_walk"}, optional
-        Neighbor normalization mode. Default ``"symmetric"``.
+        How the adjacency is normalized. Default is ``"symmetric"``.
     edge_weight : Tensor or None, optional
-        Optional edge weights ``(E,)``.
+        Edge weights with shape ``(num_edges,)``.
     k_bwd : Tensor or None, optional
-        Backward factor required when ``adjacency="dual_random_walk"``.
+        Backward neighbor matrix, required for ``"dual_random_walk"``.
 
     Returns
     -------
     Tensor
-        Flat result with shape ``(N·d,)``.
+        Vector with shape ``(N·d,)``.
 
     Raises
     ------
     ValueError
-        If shapes, ``adjacency``, or ``k_bwd`` are inconsistent.
+        If a shape or ``adjacency`` is wrong, or ``k_bwd`` is missing.
     """
     if adjacency not in GRAPH_ADJACENCY_MODES:
         msg = (
@@ -281,11 +329,13 @@ def apply_k_eff_graph(
             f"{sorted(GRAPH_ADJACENCY_MODES)}, got {adjacency!r}"
         )
         raise ValueError(msg)
-    latent_dim = int(k_self.shape[0])
-    _validate_square_factor(k_self, name="k_self", latent_dim=latent_dim)
-    _validate_square_factor(k_nbr, name="k_nbr", latent_dim=latent_dim)
+    latent_dim = int(k_self.shape[-1])
+    for name, factor in (("k_self", k_self), ("k_nbr", k_nbr)):
+        _validate_square_factor(
+            factor, name=name, latent_dim=latent_dim, num_nodes=num_nodes
+        )
     z = unflatten_node_latents(flat, num_nodes=num_nodes, latent_dim=latent_dim)
-    self_term = z @ k_self.transpose(-2, -1)
+    self_term = _apply_factor(z, k_self)
 
     if adjacency == "symmetric":
         neighbor = symmetric_normalized_adjacency_matvec(
@@ -294,7 +344,7 @@ def apply_k_eff_graph(
             edge_weight=edge_weight,
             num_nodes=num_nodes,
         )
-        z_next = self_term + neighbor @ k_nbr.transpose(-2, -1)
+        z_next = self_term + _apply_factor(neighbor, k_nbr)
         return flatten_node_latents(z_next)
 
     neighbor_fwd = random_walk_normalized_adjacency_matvec(
@@ -304,7 +354,7 @@ def apply_k_eff_graph(
         num_nodes=num_nodes,
         direction="forward",
     )
-    z_next = self_term + neighbor_fwd @ k_nbr.transpose(-2, -1)
+    z_next = self_term + _apply_factor(neighbor_fwd, k_nbr)
     if adjacency == "random_walk":
         return flatten_node_latents(z_next)
     if k_bwd is None:
@@ -332,39 +382,40 @@ def apply_k_eff_hetero(
     normalization: RelationNormalization = "rgcn_in_degree",
     edge_weights: Sequence[Tensor | None] | None = None,
 ) -> Tensor:
-    """Apply multiplex hetero ``K_eff`` without assembling the dense map.
+    """Multiply a vector by the matrix of an operator with several relations.
 
-    Implements the uncontrolled shared-d forward matching
-    :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`::
+    This is one step of :class:`~koopman_graph.operators.HeteroGraphKoopmanOperator`
+    without control, for node types of equal width::
 
         Z_next = Z @ K_self.T + sum_r (Â_r Z) @ K_r.T
 
     Parameters
     ----------
     flat : Tensor
-        Flat latents with shape ``(N·d,)``.
+        Node states as a vector with shape ``(N·d,)``.
     k_self : Tensor
-        Shared self-coupling factor ``(d, d)``.
+        Self matrix with shape ``(d, d)``.
     k_relations : sequence of Tensor
-        Per-relation factors, each ``(d, d)``, length ``|R|``.
+        One matrix with shape ``(d, d)`` per relation.
     edge_indices : sequence of Tensor
-        Per-relation edge indices aligned with ``k_relations``.
+        One edge index per relation, in the same order.
     num_nodes : int
-        Stacked node count ``N``.
+        Number of nodes of all types together.
     normalization : {"rgcn_in_degree", "random_walk"}, optional
-        Per-relation adjacency normalization. Default ``"rgcn_in_degree"``.
+        How the adjacency of each relation is normalized. Default is
+        ``"rgcn_in_degree"``.
     edge_weights : sequence of Tensor or None, optional
-        Optional per-relation weights (same length as ``edge_indices``).
+        One tensor of edge weights per relation.
 
     Returns
     -------
     Tensor
-        Flat result with shape ``(N·d,)``.
+        Vector with shape ``(N·d,)``.
 
     Raises
     ------
     ValueError
-        If shapes, bank counts, or ``normalization`` are inconsistent.
+        If a shape, the number of relations, or ``normalization`` is wrong.
     """
     if normalization not in RELATION_NORMALIZATION_MODES:
         msg = (
@@ -417,12 +468,12 @@ def apply_k_eff_hetero(
 
 
 def _invert_square_factor(matrix: Tensor) -> Tensor:
-    """Invert a small square factor, raising if the factor is singular.
+    """Invert the self matrix, or raise an error if it is singular.
 
     Parameters
     ----------
     matrix : Tensor
-        Square factor ``(d, d)``.
+        Matrix with shape ``(d, d)``.
 
     Returns
     -------
@@ -432,7 +483,7 @@ def _invert_square_factor(matrix: Tensor) -> Tensor:
     Raises
     ------
     ValueError
-        If ``matrix`` is not square or is numerically singular.
+        If ``matrix`` is not square or is singular.
     """
     if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
         msg = (
@@ -454,23 +505,23 @@ def _apply_self_preconditioner(
     num_nodes: int,
     latent_dim: int,
 ) -> Tensor:
-    """Apply ``M^{-1} = I_N ⊗ K_self^{-1}`` in row-state layout.
+    """Multiply every node state by the inverse self matrix.
 
     Parameters
     ----------
     flat : Tensor
-        Flat residual / vector ``(N·d,)``.
+        Vector with shape ``(N·d,)``.
     k_self_inv : Tensor
-        Inverse self factor ``(d, d)``.
+        Inverse self matrix with shape ``(d, d)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     latent_dim : int
-        Latent width ``d``.
+        Width of the latent state.
 
     Returns
     -------
     Tensor
-        Flat preconditioned vector ``(N·d,)``.
+        Vector with shape ``(N·d,)``.
     """
     z = unflatten_node_latents(flat, num_nodes=num_nodes, latent_dim=latent_dim)
     return flatten_node_latents(z @ k_self_inv.transpose(-2, -1))
@@ -485,33 +536,33 @@ def _richardson_invert(
     tol: float,
     x0: Tensor | None,
 ) -> MatrixFreeInverseResult:
-    """Richardson iteration ``x ← x + M^{-1}(b - K x)``.
+    """Solve ``K x = b`` by the iteration ``x ← x + M^{-1}(b - K x)``.
 
     Parameters
     ----------
     apply_k : callable
-        Matrix-free ``K_eff`` matvec on flat vectors.
+        Function that returns ``K x``.
     apply_m_inv : callable
-        Left preconditioner ``M^{-1}`` on flat vectors.
+        Function that returns ``M^{-1} x``.
     rhs : Tensor
-        Flat right-hand side ``b``.
+        Right-hand side ``b``.
     max_iters : int
-        Maximum Richardson updates.
+        Largest number of iterations.
     tol : float
-        Relative residual tolerance (absolute when ``||b|| = 0``).
+        Relative residual at which to stop, or absolute if ``b`` is zero.
     x0 : Tensor or None
-        Optional initial guess; defaults to zeros.
+        Starting point. Default is zero.
 
     Returns
     -------
     MatrixFreeInverseResult
-        Converged solve result.
+        Solution and its residual.
 
     Raises
     ------
     ValueError
-        If ``max_iters`` / ``tol`` are invalid, shapes mismatch, or the
-        iteration fails to meet ``tol`` within ``max_iters``.
+        If an argument is invalid, or the residual is above ``tol`` after ``max_iters``
+        iterations.
     """
     if max_iters < 1:
         msg = f"max_iters must be positive, got {max_iters}"
@@ -575,61 +626,62 @@ def invert_k_eff_graph(
     tol: float = DEFAULT_MATRIX_FREE_INVERSE_TOL,
     x0: Tensor | None = None,
 ) -> MatrixFreeInverseResult:
-    """Solve ``K_eff x = b`` for a graph operator via Richardson iteration.
+    """Solve ``K_eff x = b`` for a graph operator by iteration.
 
-    Uses :func:`apply_k_eff_graph` for the residual matvec and
-    ``M^{-1} = I_N ⊗ K_self^{-1}`` as a left preconditioner.
+    Each iteration inverts the self matrix and corrects for the neighbors. It converges
+    when the coupling is weak compared with ``K_self``. If it does not, assemble the
+    matrix (``GraphKoopmanOperator(sparsity="dense")``).
 
     Parameters
     ----------
     rhs : Tensor
-        Flat right-hand side ``b`` with shape ``(N·d,)``.
+        Right-hand side ``b`` with shape ``(N·d,)``.
     k_self, k_nbr : Tensor
-        Self / neighbor factors ``(d, d)``.
+        Self and neighbor matrices with shape ``(d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     adjacency : {"symmetric", "random_walk", "dual_random_walk"}, optional
-        Neighbor normalization mode.
+        How the adjacency is normalized. Default is ``"symmetric"``.
     edge_weight : Tensor or None, optional
-        Optional edge weights.
+        Edge weights with shape ``(num_edges,)``.
     k_bwd : Tensor or None, optional
-        Backward factor when ``adjacency="dual_random_walk"``.
+        Backward neighbor matrix, required for ``"dual_random_walk"``.
     max_iters : int, optional
-        Maximum Richardson updates. Default ``64``.
+        Largest number of iterations. Default is ``64``.
     tol : float, optional
-        Relative residual tolerance. Default ``1e-6``.
+        Relative residual at which to stop. Default is ``1e-6``.
     x0 : Tensor or None, optional
-        Optional initial guess (zeros when omitted).
+        Starting point. Default is zero.
 
     Returns
     -------
     MatrixFreeInverseResult
-        Converged flat solution and residual diagnostics.
+        Solution and its residual.
 
     Raises
     ------
     ValueError
-        If inputs are invalid, ``K_self`` is singular, or the iteration
-        diverges / stalls past ``max_iters``.
+        If an argument is invalid, ``k_self`` is singular, or the iteration does not
+        converge.
     """
     latent_dim = int(k_self.shape[0])
     _validate_square_factor(k_self, name="k_self", latent_dim=latent_dim)
     k_self_inv = _invert_square_factor(k_self)
 
     def _apply_k(flat: Tensor) -> Tensor:
-        """Internal helper: apply k.
+        """Return ``K_eff`` times a vector.
 
         Parameters
         ----------
-        flat
-            Value for ``flat``.
+        flat : Tensor
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Vector with shape ``(N·d,)``.
         """
         return apply_k_eff_graph(
             flat,
@@ -643,17 +695,17 @@ def invert_k_eff_graph(
         )
 
     def _apply_m_inv(flat: Tensor) -> Tensor:
-        """Internal helper: apply m inv.
+        """Multiply every node state by the inverse self matrix.
 
         Parameters
         ----------
-        flat
-            Value for ``flat``.
+        flat : Tensor
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Vector with shape ``(N·d,)``.
         """
         return _apply_self_preconditioner(
             flat,
@@ -685,61 +737,61 @@ def invert_k_eff_hetero(
     tol: float = DEFAULT_MATRIX_FREE_INVERSE_TOL,
     x0: Tensor | None = None,
 ) -> MatrixFreeInverseResult:
-    """Solve multiplex hetero ``K_eff x = b`` via Richardson iteration.
+    """Solve ``K_eff x = b`` for an operator with several relations by iteration.
 
-    Uses :func:`apply_k_eff_hetero` for the residual matvec and
-    ``M^{-1} = I_N ⊗ K_self^{-1}`` as a left preconditioner.
+    Same method and limits as :func:`~koopman_graph.operators.invert_k_eff_graph`.
 
     Parameters
     ----------
     rhs : Tensor
-        Flat right-hand side ``b`` with shape ``(N·d,)``.
+        Right-hand side ``b`` with shape ``(N·d,)``.
     k_self : Tensor
-        Shared self-coupling factor ``(d, d)``.
+        Self matrix with shape ``(d, d)``.
     k_relations : sequence of Tensor
-        Per-relation factors ``(d, d)``.
+        One matrix with shape ``(d, d)`` per relation.
     edge_indices : sequence of Tensor
-        Per-relation edge indices.
+        One edge index per relation, in the same order.
     num_nodes : int
-        Stacked node count ``N``.
+        Number of nodes of all types together.
     normalization : {"rgcn_in_degree", "random_walk"}, optional
-        Per-relation adjacency normalization.
+        How the adjacency of each relation is normalized. Default is
+        ``"rgcn_in_degree"``.
     edge_weights : sequence of Tensor or None, optional
-        Optional per-relation weights.
+        One tensor of edge weights per relation.
     max_iters : int, optional
-        Maximum Richardson updates. Default ``64``.
+        Largest number of iterations. Default is ``64``.
     tol : float, optional
-        Relative residual tolerance. Default ``1e-6``.
+        Relative residual at which to stop. Default is ``1e-6``.
     x0 : Tensor or None, optional
-        Optional initial guess (zeros when omitted).
+        Starting point. Default is zero.
 
     Returns
     -------
     MatrixFreeInverseResult
-        Converged flat solution and residual diagnostics.
+        Solution and its residual.
 
     Raises
     ------
     ValueError
-        If inputs are invalid, ``K_self`` is singular, or the iteration
-        diverges / stalls past ``max_iters``.
+        If an argument is invalid, ``k_self`` is singular, or the iteration does not
+        converge.
     """
     latent_dim = int(k_self.shape[0])
     _validate_square_factor(k_self, name="k_self", latent_dim=latent_dim)
     k_self_inv = _invert_square_factor(k_self)
 
     def _apply_k(flat: Tensor) -> Tensor:
-        """Internal helper: apply k.
+        """Return ``K_eff`` times a vector.
 
         Parameters
         ----------
-        flat
-            Value for ``flat``.
+        flat : Tensor
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Vector with shape ``(N·d,)``.
         """
         return apply_k_eff_hetero(
             flat,
@@ -752,17 +804,17 @@ def invert_k_eff_hetero(
         )
 
     def _apply_m_inv(flat: Tensor) -> Tensor:
-        """Internal helper: apply m inv.
+        """Multiply every node state by the inverse self matrix.
 
         Parameters
         ----------
-        flat
-            Value for ``flat``.
+        flat : Tensor
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Vector with shape ``(N·d,)``.
         """
         return _apply_self_preconditioner(
             flat,
@@ -781,15 +833,18 @@ def invert_k_eff_hetero(
     )
 
 
+_MAX_KRYLOV_DIMENSION = 640
+
+
 def _default_ncv(dim: int, num_modes: int) -> int:
-    """Return the default Arnoldi Krylov subspace size.
+    """Return the default number of Arnoldi basis vectors.
 
     Parameters
     ----------
     dim : int
-        Operator dimension ``N·d``.
+        Number of rows ``N·d``.
     num_modes : int
-        Requested number of eigenvalues.
+        Number of eigenvalues.
 
     Returns
     -------
@@ -797,6 +852,58 @@ def _default_ncv(dim: int, num_modes: int) -> int:
         ``min(dim, max(2 * num_modes + 2, 20))``.
     """
     return min(dim, max(2 * num_modes + 2, 20))
+
+
+class _NotConvergedError(ValueError):
+    """The Krylov space is too small for the requested eigenvalues."""
+
+
+def _converged_arnoldi_eigs(
+    apply_k: Callable[[Tensor], Tensor],
+    dim: int,
+    *,
+    ncv: int,
+    grow: bool,
+    **options: Any,
+) -> MatrixFreeSpectrumResult:
+    """Compute leading eigenvalues, with more basis vectors if needed.
+
+    Parameters
+    ----------
+    apply_k : callable
+        Function that returns ``K x``.
+    dim : int
+        Number of rows of ``K``.
+    ncv : int
+        Number of basis vectors to start with.
+    grow : bool
+        Whether to double ``ncv`` until the eigenvalues converge.
+    **options
+        Remaining arguments of :func:`_arnoldi_eigs`.
+
+    Returns
+    -------
+    MatrixFreeSpectrumResult
+        Leading eigenvalues.
+
+    Raises
+    ------
+    ValueError
+        If the modes do not converge.
+
+    Notes
+    -----
+    One starting vector finds each distinct eigenvalue once, so repeated eigenvalues,
+    common on symmetric graphs, are listed once.
+    """
+    limit = min(dim, _MAX_KRYLOV_DIMENSION)
+    while True:
+        try:
+            return _arnoldi_eigs(apply_k, dim, ncv=ncv, **options)
+        except _NotConvergedError:
+            if not grow or ncv >= limit:
+                raise
+        ncv = min(2 * ncv, limit)
 
 
 def _arnoldi_eigs(
@@ -810,37 +917,38 @@ def _arnoldi_eigs(
     device: torch.device,
     dtype: torch.dtype,
 ) -> MatrixFreeSpectrumResult:
-    """Compute largest-modulus Ritz values via classical Arnoldi.
+    """Compute the eigenvalues of largest magnitude by Arnoldi iteration.
 
     Parameters
     ----------
     apply_k : callable
-        Matrix-free ``K_eff`` matvec on real flat vectors of length ``dim``.
+        Function that returns ``K x`` for a real vector of length ``dim``.
     dim : int
-        Operator dimension.
+        Number of rows of ``K``.
     num_modes : int
         Number of eigenvalues to return.
     tol : float
-        Ritz residual tolerance.
+        Accepted error of each eigenvalue.
     ncv : int
-        Krylov subspace dimension (``num_modes <= ncv <= dim``).
+        Number of basis vectors, from ``num_modes`` to ``dim``.
     seed : int
-        RNG seed for the starting vector.
+        Seed of the random starting vector.
     device : torch.device
-        Device for Arnoldi factors.
+        Device of the computation.
     dtype : torch.dtype
-        Real floating dtype for Arnoldi factors.
+        Real type in which ``K`` is applied.
 
     Returns
     -------
     MatrixFreeSpectrumResult
-        Top ``num_modes`` Ritz values with residuals.
+        Leading eigenvalues and their errors.
 
     Raises
     ------
     ValueError
-        If parameters are invalid or fewer than ``num_modes`` pairs meet
-        ``tol``.
+        If ``dim``, ``num_modes``, ``tol``, or ``ncv`` is out of range.
+    _NotConvergedError
+        If fewer than ``num_modes`` eigenvalues converge. This is a ``ValueError``.
     """
     if dim < 1:
         msg = f"dim must be positive, got {dim}"
@@ -855,8 +963,7 @@ def _arnoldi_eigs(
         msg = f"ncv must be in [{num_modes}, {dim}], got {ncv}"
         raise ValueError(msg)
 
-    # Accumulate Arnoldi factors in float64 for stability (esp. repeated
-    # spectra); matvecs still run in the caller's working dtype.
+    # Orthogonalize in double precision. Products with K run in the caller's type.
     work_dtype = torch.float64
     complex_dtype = torch.complex128
     out_complex = torch.complex128 if dtype == torch.float64 else torch.complex64
@@ -864,55 +971,58 @@ def _arnoldi_eigs(
     generator = torch.Generator(device="cpu")
     generator.manual_seed(seed)
     v0 = torch.randn(dim, generator=generator, dtype=work_dtype)
-    v0 = v0.to(device=device)
+    # Apple GPUs lack double precision, so the basis then stays on the CPU.
+    work_device = torch.device("cpu") if device.type == "mps" else device
+    v0 = v0.to(device=work_device)
     v0 = v0 / torch.linalg.vector_norm(v0)
 
     def _apply_work(flat64: Tensor) -> Tensor:
-        """Internal helper: apply work.
+        """Return ``K`` times a double-precision vector.
 
         Parameters
         ----------
-        flat64
-            Value for ``flat64``.
+        flat64 : Tensor
+            Vector with shape ``(dim,)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Product, converted back to double precision.
         """
-        return apply_k(flat64.to(dtype=dtype)).to(dtype=work_dtype)
+        product = apply_k(flat64.to(dtype=dtype).to(device=device))
+        return product.to(device=work_device).to(dtype=work_dtype)
 
-    # V[:, j] is the j-th Arnoldi basis vector; H is (ncv+1) x ncv Hessenberg.
-    basis = torch.zeros(dim, ncv + 1, dtype=work_dtype, device=device)
-    hessenberg = torch.zeros(ncv + 1, ncv, dtype=work_dtype, device=device)
-    basis[:, 0] = v0
+    # V[:, j] is the j-th basis vector. H has shape (ncv + 1, ncv).
+    columns = [v0]
+    zero = torch.zeros((), dtype=work_dtype, device=work_device)
+    entries: list[list[Tensor]] = []
 
     krylov = ncv
     for col in range(ncv):
-        w = _apply_work(basis[:, col])
-        for row in range(col + 1):
-            coeff = torch.dot(basis[:, row], w)
-            hessenberg[row, col] = coeff
-            w = w - coeff * basis[:, row]
-        # Modified Gram-Schmidt reorthogonalization pass.
-        for row in range(col + 1):
-            coeff = torch.dot(basis[:, row], w)
-            hessenberg[row, col] = hessenberg[row, col] + coeff
-            w = w - coeff * basis[:, row]
+        w = _apply_work(columns[col])
+        coefficients = [zero] * (col + 1)
+        for _ in range(2):  # The second pass is for accuracy.
+            for row in range(col + 1):
+                coeff = torch.dot(columns[row], w)
+                coefficients[row] = coefficients[row] + coeff
+                w = w - coeff * columns[row]
         beta = torch.linalg.vector_norm(w)
-        hessenberg[col + 1, col] = beta
+        entries.append([*coefficients, beta])
         if float(beta.detach()) <= tol * max(
-            1.0, float(torch.linalg.vector_norm(basis[:, col]).detach())
+            1.0, float(torch.linalg.vector_norm(columns[col]).detach())
         ):
             krylov = col + 1
             break
         if col + 1 < ncv:
-            basis[:, col + 1] = w / beta
+            columns.append(w / beta)
 
-    h_square = hessenberg[:krylov, :krylov]
-    eigvals_h, eigvecs_h = torch.linalg.eig(h_square.to(complex_dtype))
-    # Ritz vectors in ambient space: V_m @ y
-    v_m = basis[:, :krylov].to(complex_dtype)
+    h_square = torch.stack(
+        [torch.stack((entries[c] + [zero] * krylov)[:krylov]) for c in range(krylov)],
+        dim=1,
+    )
+    eigvals_h, eigvecs_h = _linalg.eig(h_square.to(complex_dtype))
+    # Approximate eigenvectors V_m @ y.
+    v_m = torch.stack(columns[:krylov], dim=1).to(complex_dtype)
     ritz_vectors = v_m @ eigvecs_h
 
     residuals: list[Tensor] = []
@@ -927,13 +1037,13 @@ def _arnoldi_eigs(
         residuals.append(resid / scale.clamp_min(1e-30))
 
     residual_tensor = torch.stack(residuals)
-    # Deterministic order: |λ| ↓ (rounded), Re λ ↓, Im λ ↓.
-    # Rounding |λ| keeps conjugate pairs tied under float noise.
+    # Sort by |λ|, then Re λ, then Im λ, all descending. Rounding |λ| keeps
+    # conjugate pairs together.
     order = sorted(
         range(krylov),
         key=lambda i: (
             -round(float(eigvals_h[i].abs().detach()), 10),
-            -float(eigvals_h[i].real.detach()),
+            -round(float(eigvals_h[i].real.detach()), 10),
             -float(eigvals_h[i].imag.detach()),
         ),
     )
@@ -941,25 +1051,19 @@ def _arnoldi_eigs(
     eigvals_sorted = eigvals_h[order_t]
     resid_sorted = residual_tensor[order_t]
 
-    accepted_vals: list[Tensor] = []
-    accepted_resids: list[Tensor] = []
-    for index in range(krylov):
-        if float(resid_sorted[index].detach()) <= tol:
-            accepted_vals.append(eigvals_sorted[index])
-            accepted_resids.append(resid_sorted[index])
-        if len(accepted_vals) >= num_modes:
-            break
-
-    if len(accepted_vals) < num_modes:
+    # Every leading value must have converged. Skipping one that has not would report
+    # a smaller eigenvalue as the leading one.
+    converged = int((resid_sorted[:num_modes] <= tol).long().cumprod(0).sum())
+    if converged < num_modes:
         msg = (
-            "matrix-free Arnoldi spectrum found only "
-            f"{len(accepted_vals)} of {num_modes} modes within tol={tol} "
-            f"(ncv={ncv}, krylov={krylov})"
+            f"matrix-free Arnoldi spectrum found only {converged} of {num_modes} "
+            f"modes within tol={tol} (ncv={ncv}, krylov={krylov}); pass a larger "
+            "ncv or fewer num_modes"
         )
-        raise ValueError(msg)
+        raise _NotConvergedError(msg)
 
-    eigenvalues = torch.stack(accepted_vals[:num_modes]).to(dtype=out_complex)
-    residual_norms = torch.stack(accepted_resids[:num_modes]).to(dtype=work_dtype)
+    eigenvalues = eigvals_sorted[:num_modes].to(dtype=out_complex)
+    residual_norms = resid_sorted[:num_modes].to(dtype=work_dtype)
     if dtype != torch.float64:
         residual_norms = residual_norms.to(dtype=torch.float32)
     return MatrixFreeSpectrumResult(
@@ -967,6 +1071,7 @@ def _arnoldi_eigs(
         num_modes=num_modes,
         residual_norms=residual_norms,
         converged=True,
+        eigenvectors=ritz_vectors[:, order_t[:num_modes]].to(dtype=out_complex),
     )
 
 
@@ -985,46 +1090,50 @@ def spectrum_k_eff_graph(
     max_arnoldi: int | None = None,
     seed: int = 0,
 ) -> MatrixFreeSpectrumResult:
-    """Approximate leading graph ``K_eff`` eigenvalues via Arnoldi.
+    """Return the eigenvalues of largest magnitude of a graph operator.
+
+    Uses Arnoldi iteration, which needs only products with the matrix. An eigenvalue
+    that occurs several times, as is common on symmetric graphs, is listed once.
 
     Parameters
     ----------
     k_self, k_nbr : Tensor
-        Self / neighbor factors ``(d, d)``.
+        Self and neighbor matrices with shape ``(d, d)``, or one per node with shape
+        ``(N, d, d)``.
     edge_index : Tensor
-        Edge index ``(2, E)``.
+        Edge index with shape ``(2, num_edges)``.
     num_nodes : int
-        Node count ``N``.
+        Number of nodes ``N``.
     num_modes : int
-        Number of largest-modulus eigenvalues to return.
+        Number of eigenvalues to return.
     adjacency : {"symmetric", "random_walk", "dual_random_walk"}, optional
-        Neighbor normalization mode.
+        How the adjacency is normalized. Default is ``"symmetric"``.
     edge_weight : Tensor or None, optional
-        Optional edge weights.
+        Edge weights with shape ``(num_edges,)``.
     k_bwd : Tensor or None, optional
-        Backward factor when ``adjacency="dual_random_walk"``.
+        Backward neighbor matrix, required for ``"dual_random_walk"``.
     tol : float, optional
-        Ritz residual tolerance. Default ``1e-6``.
+        Accepted error of each eigenvalue. Default is ``1e-6``.
     ncv : int or None, optional
-        Krylov subspace size. Default ``min(N·d, max(2*num_modes+2, 20))``.
+        Number of basis vectors, which sets memory and accuracy. By default it starts at
+        ``min(N·d, max(2 * num_modes + 2, 20))`` and doubles, up to ``min(N·d, 640)``,
+        until the eigenvalues converge.
     max_arnoldi : int or None, optional
-        Alias for ``ncv`` (single restart-free factorization). When both are
-        set they must agree.
+        Another name for ``ncv``. If both are given they must agree.
     seed : int, optional
-        Starting-vector RNG seed. Default ``0``.
+        Seed of the random starting vector. Default is ``0``.
 
     Returns
     -------
     MatrixFreeSpectrumResult
-        Top ``num_modes`` eigenvalues and Ritz residuals.
+        Eigenvalues and their errors.
 
     Raises
     ------
     ValueError
-        If parameters are inconsistent or Arnoldi fails to accept
-        ``num_modes`` Ritz pairs.
+        If an argument is invalid or the eigenvalues do not converge.
     """
-    latent_dim = int(k_self.shape[0])
+    latent_dim = int(k_self.shape[-1])
     dim = num_nodes * latent_dim
     resolved_ncv = _default_ncv(dim, num_modes) if ncv is None else int(ncv)
     if max_arnoldi is not None:
@@ -1037,17 +1146,17 @@ def spectrum_k_eff_graph(
         resolved_ncv = int(max_arnoldi)
 
     def _apply_k(flat: Tensor) -> Tensor:
-        """Internal helper: apply k.
+        """Return ``K_eff`` times a vector.
 
         Parameters
         ----------
-        flat
-            Value for ``flat``.
+        flat : Tensor
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Vector with shape ``(N·d,)``.
         """
         return apply_k_eff_graph(
             flat,
@@ -1060,12 +1169,13 @@ def spectrum_k_eff_graph(
             k_bwd=k_bwd,
         )
 
-    return _arnoldi_eigs(
+    return _converged_arnoldi_eigs(
         _apply_k,
         dim,
         num_modes=num_modes,
         tol=tol,
         ncv=resolved_ncv,
+        grow=ncv is None and max_arnoldi is None,
         seed=seed,
         device=k_self.device,
         dtype=k_self.dtype if k_self.is_floating_point() else torch.float32,
@@ -1086,43 +1196,46 @@ def spectrum_k_eff_hetero(
     max_arnoldi: int | None = None,
     seed: int = 0,
 ) -> MatrixFreeSpectrumResult:
-    """Approximate leading multiplex hetero ``K_eff`` eigenvalues via Arnoldi.
+    """Return the eigenvalues of largest magnitude for several relations.
+
+    Same method as :func:`~koopman_graph.operators.spectrum_k_eff_graph`.
 
     Parameters
     ----------
     k_self : Tensor
-        Shared self-coupling factor ``(d, d)``.
+        Self matrix with shape ``(d, d)``.
     k_relations : sequence of Tensor
-        Per-relation factors ``(d, d)``.
+        One matrix with shape ``(d, d)`` per relation.
     edge_indices : sequence of Tensor
-        Per-relation edge indices.
+        One edge index per relation, in the same order.
     num_nodes : int
-        Stacked node count ``N``.
+        Number of nodes of all types together.
     num_modes : int
-        Number of largest-modulus eigenvalues to return.
+        Number of eigenvalues to return.
     normalization : {"rgcn_in_degree", "random_walk"}, optional
-        Per-relation adjacency normalization.
+        How the adjacency of each relation is normalized. Default is
+        ``"rgcn_in_degree"``.
     edge_weights : sequence of Tensor or None, optional
-        Optional per-relation weights.
+        One tensor of edge weights per relation.
     tol : float, optional
-        Ritz residual tolerance. Default ``1e-6``.
+        Accepted error of each eigenvalue. Default is ``1e-6``.
     ncv : int or None, optional
-        Krylov subspace size. Default ``min(N·d, max(2*num_modes+2, 20))``.
+        Number of basis vectors. By default it grows until the eigenvalues converge, up
+        to ``min(N·d, 640)``.
     max_arnoldi : int or None, optional
-        Alias for ``ncv`` (single restart-free factorization).
+        Another name for ``ncv``. If both are given they must agree.
     seed : int, optional
-        Starting-vector RNG seed. Default ``0``.
+        Seed of the random starting vector. Default is ``0``.
 
     Returns
     -------
     MatrixFreeSpectrumResult
-        Top ``num_modes`` eigenvalues and Ritz residuals.
+        Eigenvalues and their errors.
 
     Raises
     ------
     ValueError
-        If parameters are inconsistent or Arnoldi fails to accept
-        ``num_modes`` Ritz pairs.
+        If an argument is invalid or the eigenvalues do not converge.
     """
     latent_dim = int(k_self.shape[0])
     dim = num_nodes * latent_dim
@@ -1137,17 +1250,17 @@ def spectrum_k_eff_hetero(
         resolved_ncv = int(max_arnoldi)
 
     def _apply_k(flat: Tensor) -> Tensor:
-        """Internal helper: apply k.
+        """Return ``K_eff`` times a vector.
 
         Parameters
         ----------
-        flat
-            Value for ``flat``.
+        flat : Tensor
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
-        object
-            Function result.
+        Tensor
+            Vector with shape ``(N·d,)``.
         """
         return apply_k_eff_hetero(
             flat,
@@ -1159,12 +1272,13 @@ def spectrum_k_eff_hetero(
             edge_weights=edge_weights,
         )
 
-    return _arnoldi_eigs(
+    return _converged_arnoldi_eigs(
         _apply_k,
         dim,
         num_modes=num_modes,
         tol=tol,
         ncv=resolved_ncv,
+        grow=ncv is None and max_arnoldi is None,
         seed=seed,
         device=k_self.device,
         dtype=k_self.dtype if k_self.is_floating_point() else torch.float32,
@@ -1180,25 +1294,33 @@ def apply_k_eff_hypergraph(
     num_nodes: int,
     hyperedge_weight: Tensor | None = None,
 ) -> Tensor:
-    """Apply Zhou-symmetric hypergraph ``K_eff`` without a dense assembly.
+    """Multiply a vector by the matrix of a hypergraph operator.
+
+    This is one step of :class:`~koopman_graph.HypergraphKoopmanOperator` with
+    ``incidence_mode="zhou_symmetric"`` and without control.
 
     Parameters
     ----------
     flat : Tensor
-        Flat latents ``(N·d,)``.
+        Node states as a vector with shape ``(N·d,)``.
     k_self, k_hedge : Tensor
-        Self and hyperedge factors ``(d, d)``.
+        Self and hyperedge matrices with shape ``(d, d)``.
     hyperedge_index : Tensor
-        Bipartite incidence.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     num_nodes : int
-        Node count.
+        Number of nodes ``N``.
     hyperedge_weight : Tensor or None, optional
-        Optional weights.
+        Weights with shape ``(num_hyperedges,)``.
 
     Returns
     -------
     Tensor
-        Flat ``K_eff z``.
+        Vector with shape ``(N·d,)``.
+
+    Raises
+    ------
+    ValueError
+        If a shape is wrong.
     """
     latent_dim = int(k_self.shape[0])
     _validate_square_factor(k_self, name="k_self", latent_dim=latent_dim)
@@ -1226,43 +1348,51 @@ def invert_k_eff_hypergraph(
     tol: float = DEFAULT_MATRIX_FREE_INVERSE_TOL,
     x0: Tensor | None = None,
 ) -> MatrixFreeInverseResult:
-    """Solve hypergraph ``K_eff x = b`` via Richardson iteration.
+    """Solve ``K_eff x = b`` for a hypergraph operator by iteration.
+
+    Same method and limits as :func:`~koopman_graph.operators.invert_k_eff_graph`.
 
     Parameters
     ----------
     rhs : Tensor
-        Flat right-hand side.
+        Right-hand side ``b`` with shape ``(N·d,)``.
     k_self, k_hedge : Tensor
-        Factor matrices.
+        Self and hyperedge matrices with shape ``(d, d)``.
     hyperedge_index : Tensor
-        Incidence.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     num_nodes : int
-        Node count.
+        Number of nodes ``N``.
     hyperedge_weight : Tensor or None, optional
-        Optional weights.
+        Weights with shape ``(num_hyperedges,)``.
     max_iters, tol, x0
-        Richardson controls matching :func:`invert_k_eff_graph`.
+        As in :func:`~koopman_graph.operators.invert_k_eff_graph`.
 
     Returns
     -------
     MatrixFreeInverseResult
-        Approximate solution and residual.
+        Solution and its residual.
+
+    Raises
+    ------
+    ValueError
+        If an argument is invalid, ``k_self`` is singular, or the iteration does not
+        converge.
     """
     latent_dim = int(k_self.shape[0])
     k_self_inv = _invert_square_factor(k_self)
 
     def _apply_k(flat: Tensor) -> Tensor:
-        """Internal helper: apply hypergraph ``K_eff``.
+        """Return ``K_eff`` times a vector.
 
         Parameters
         ----------
         flat : Tensor
-            Flat latents.
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
         Tensor
-            Flat image.
+            Vector with shape ``(N·d,)``.
         """
         return apply_k_eff_hypergraph(
             flat,
@@ -1274,17 +1404,17 @@ def invert_k_eff_hypergraph(
         )
 
     def _apply_m_inv(flat: Tensor) -> Tensor:
-        """Internal helper: apply the self-factor preconditioner.
+        """Multiply every node state by the inverse self matrix.
 
         Parameters
         ----------
         flat : Tensor
-            Flat residual.
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
         Tensor
-            Preconditioned residual.
+            Vector with shape ``(N·d,)``.
         """
         return _apply_self_preconditioner(
             flat,
@@ -1315,44 +1445,51 @@ def spectrum_k_eff_hypergraph(
     ncv: int | None = None,
     seed: int = 0,
 ) -> MatrixFreeSpectrumResult:
-    """Arnoldi leading-modulus spectrum of hypergraph ``K_eff``.
+    """Return the eigenvalues of largest magnitude of a hypergraph operator.
+
+    Same method as :func:`~koopman_graph.operators.spectrum_k_eff_graph`.
 
     Parameters
     ----------
     k_self, k_hedge : Tensor
-        Factor matrices.
+        Self and hyperedge matrices with shape ``(d, d)``.
     hyperedge_index : Tensor
-        Incidence.
+        Pairs of node and hyperedge with shape ``(2, nnz)``.
     num_nodes : int
-        Node count.
+        Number of nodes ``N``.
     num_modes : int
-        Number of modes.
+        Number of eigenvalues to return.
     hyperedge_weight : Tensor or None, optional
-        Optional weights.
+        Weights with shape ``(num_hyperedges,)``.
     tol, ncv, seed
-        Arnoldi controls matching :func:`spectrum_k_eff_graph`.
+        As in :func:`~koopman_graph.operators.spectrum_k_eff_graph`.
 
     Returns
     -------
     MatrixFreeSpectrumResult
-        Leading-modulus eigenvalues.
+        Eigenvalues and their errors.
+
+    Raises
+    ------
+    ValueError
+        If an argument is invalid or the eigenvalues do not converge.
     """
     latent_dim = int(k_self.shape[0])
     dim = num_nodes * latent_dim
     resolved_ncv = _default_ncv(dim, num_modes) if ncv is None else int(ncv)
 
     def _apply_k(flat: Tensor) -> Tensor:
-        """Internal helper: apply hypergraph ``K_eff``.
+        """Return ``K_eff`` times a vector.
 
         Parameters
         ----------
         flat : Tensor
-            Flat latents.
+            Vector with shape ``(N·d,)``.
 
         Returns
         -------
         Tensor
-            Flat image.
+            Vector with shape ``(N·d,)``.
         """
         return apply_k_eff_hypergraph(
             flat,
@@ -1363,12 +1500,13 @@ def spectrum_k_eff_hypergraph(
             hyperedge_weight=hyperedge_weight,
         )
 
-    return _arnoldi_eigs(
+    return _converged_arnoldi_eigs(
         _apply_k,
         dim,
         num_modes=num_modes,
         tol=tol,
         ncv=resolved_ncv,
+        grow=ncv is None,
         seed=seed,
         device=k_self.device,
         dtype=k_self.dtype if k_self.is_floating_point() else torch.float32,

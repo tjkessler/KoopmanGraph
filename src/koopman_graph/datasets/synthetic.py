@@ -49,7 +49,7 @@ def _build_topology(topology: TopologyName, num_nodes: int) -> Tensor:
 
 
 class SyntheticDynamicGraphBenchmark:
-    """Reproducible synthetic graph dynamics for benchmarks and tutorials.
+    """Simulated linear diffusion on a path or ring, for a first test.
 
     Node features evolve via graph Laplacian diffusion with optional global
     decay and additive Gaussian noise:
@@ -60,29 +60,16 @@ class SyntheticDynamicGraphBenchmark:
 
     where ``S = (1 - diffusion_rate) * I + diffusion_rate * D^{-1/2} A D^{-1/2}``.
 
-    Parameters
-    ----------
-    num_nodes : int, optional
-        Number of nodes in the graph. Default is ``20``.
-    num_timesteps : int, optional
-        Number of temporal snapshots. Default is ``50``.
-    in_channels : int, optional
-        Node feature dimension. Default is ``3``.
-    topology : {"path", "ring"}, optional
-        Static graph topology shared across timesteps. Default is ``"path"``.
-    diffusion_rate : float, optional
-        Laplacian diffusion strength in ``[0, 1]``. Default is ``0.5``.
-    decay_rate : float, optional
-        Global amplitude decay applied each step. Default is ``0.95``.
-    noise_std : float, optional
-        Standard deviation of additive Gaussian noise. Default is ``0.0``.
-    seed : int, optional
-        Random seed for the initial state and noise. ``None`` uses unseeded
-        randomness; tutorials should pass an explicit seed (e.g. ``42``).
-    initial_state : {"random", "ones"}, optional
-        Initial node feature pattern. Default is ``"random"``.
-    dtype : torch.dtype, optional
-        Floating dtype for generated features. Default is ``torch.float32``.
+    Call :meth:`generate` on the class itself. The class takes no arguments.
+
+    Examples
+    --------
+    >>> from koopman_graph.datasets import SyntheticDynamicGraphBenchmark
+    >>> sequence = SyntheticDynamicGraphBenchmark.generate(
+    ...     num_nodes=20, num_timesteps=30, seed=42
+    ... )
+    >>> sequence.num_timesteps, sequence.num_nodes, sequence[0].x.shape
+    (30, 20, torch.Size([20, 3]))
     """
 
     @classmethod

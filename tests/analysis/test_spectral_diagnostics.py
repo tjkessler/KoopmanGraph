@@ -12,7 +12,6 @@ import torch
 import koopman_graph
 import koopman_graph.analysis as analysis
 from koopman_graph.spectrum_types import (
-    ALIASING_ARG_ATOL,
     CONDITION_WARN,
     DefectiveSpectrumError,
     KoopmanSpectrum,
@@ -255,16 +254,6 @@ def test_generator_spectrum_has_no_nyquist() -> None:
     assert diag.nyquist_frequency is None
     assert diag.aliasing_warning.tolist() == [False, False]
     assert diag.sign_of_eigenvalue.tolist() == pytest.approx([-1.0, -1.0])
-
-
-def test_frequency_units_and_related_sampling_citation() -> None:
-    """Nyquist docs use cycles per unit time; Zeng is related literature."""
-    doc = SpectralDiagnostics.__doc__
-    assert doc is not None
-    assert "cycles per unit time" in doc
-    assert "Zeng2022Sampling" in doc
-    assert "does not implement that identification theorem" in doc
-    assert ALIASING_ARG_ATOL == 1e-3
 
 
 def test_compute_spectral_diagnostics_validates_eigenvalues_and_time_step() -> None:

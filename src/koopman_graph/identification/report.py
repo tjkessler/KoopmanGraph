@@ -1,15 +1,4 @@
-"""Frozen identification report and placeholder metric blocks.
-
-Field groups follow the public identification record: reconstruction,
-one-step, rollout, closure, invariance, spectral reliability, and
-stability, plus optional rank metadata. Values default to ``None`` /
-empty until solvers and diagnostics populate them. This is **not** a
-Haseli–Cortés invariance certificate, not a ResDMD residual bound, and
-not a stability certificate.
-
-This module must not import :mod:`koopman_graph.training` or
-:mod:`koopman_graph.model`.
-"""
+"""Results of a closed-form operator fit."""
 
 from __future__ import annotations
 
@@ -27,14 +16,14 @@ __all__ = [
 
 
 def _optional_finite_float(name: str, value: float | None) -> None:
-    """Reject non-finite optional floats.
+    """Check that an optional number is finite.
 
     Parameters
     ----------
     name : str
-        Field name for the error message.
+        Field name used in the error message.
     value : float or None
-        Optional scalar.
+        Number to check.
 
     Raises
     ------
@@ -52,14 +41,14 @@ def _optional_finite_float(name: str, value: float | None) -> None:
 
 
 def _optional_nonneg_int(name: str, value: int | None) -> None:
-    """Reject negative optional integers.
+    """Check that an optional count is a non-negative integer.
 
     Parameters
     ----------
     name : str
-        Field name for the error message.
+        Field name used in the error message.
     value : int or None
-        Optional count.
+        Count to check.
 
     Raises
     ------
@@ -75,30 +64,29 @@ def _optional_nonneg_int(name: str, value: int | None) -> None:
 
 @dataclass(frozen=True)
 class MetricBlock:
-    """Named error summary for one identification arm.
+    """Mean squared error and the number of values behind it.
 
-    ``mse`` is a dimensionless mean squared error in the coordinates of
-    that arm (latent or decoded), not a physical unit. ``None`` means
-    the arm was not populated.
+    Both are ``None`` when the error was not computed.
 
     Attributes
     ----------
     mse : float or None
-        Mean squared error, or ``None`` when unset.
+        Mean squared error in latent or decoded coordinates, as named by the field of
+        the report.
     n_samples : int or None
-        Number of terms in the mean, or ``None`` when unset.
+        Number of values averaged.
     """
 
     mse: float | None = None
     n_samples: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate optional MSE and sample count.
+        """Check both fields.
 
         Raises
         ------
         ValueError
-            If ``mse`` is non-finite or ``n_samples`` is negative.
+            If ``mse`` is not finite or ``n_samples`` is negative.
         """
         _optional_finite_float("mse", self.mse)
         _optional_nonneg_int("n_samples", self.n_samples)
@@ -106,30 +94,26 @@ class MetricBlock:
 
 @dataclass(frozen=True)
 class InvarianceBlock:
-    """Placeholder for subspace-invariance proximity on a fit report.
+    """Invariance of the latent space, if computed.
 
-    ``leakage`` is the slot for finite-sample :math:`\\eta`. The
-    populated report type is
-    :class:`~koopman_graph.identification.SubspaceInvarianceReport`
-    from :func:`~koopman_graph.identification.subspace_invariance_report`
-    (evaluate / model helper). Closed-form ``fit`` still leaves this
-    block unset. It is **not** a Haseli–Cortés certificate.
+    ``fit`` leaves it empty. Compute the leakage with
+    :func:`~koopman_graph.identification.subspace_invariance_report`.
 
     Attributes
     ----------
     leakage : float or None
-        Non-negative proximity scalar, or ``None`` when unset.
+        Invariance proximity :math:`\\eta=\\sin\\theta_{\\max}`, or ``None``.
     """
 
     leakage: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate optional leakage.
+        """Check the leakage.
 
         Raises
         ------
         ValueError
-            If ``leakage`` is non-finite or negative.
+            If ``leakage`` is not finite or negative.
         """
         _optional_finite_float("leakage", self.leakage)
         if self.leakage is not None and self.leakage < 0.0:
@@ -139,31 +123,31 @@ class InvarianceBlock:
 
 @dataclass(frozen=True)
 class SpectralReliabilityBlock:
-    """Finite-dictionary residual / pollution flags.
+    """Largest ResDMD residual of the fitted operator.
 
-    Filled when identification ``gate_resdmd=True``. Not a certified
-    infinite-dimensional residual bound and not
-    :func:`~koopman_graph.analysis.spectral_residuals`.
+    Filled when :class:`~koopman_graph.identification.IdentificationConfig` has
+    ``gate_resdmd=True``.
 
     Attributes
     ----------
     residual_max : float or None
-        Maximum dictionary residual, or ``None`` when unset.
+        Largest residual over the modes, or ``None`` when not computed or when there are
+        too few pairs.
     polluted : bool or None
-        ``True`` when a later gate marks the spectrum as polluted.
+        ``True`` when the residual exceeds the tolerance or cannot be assessed, ``None``
+        when not computed.
     """
 
     residual_max: float | None = None
     polluted: bool | None = None
 
     def __post_init__(self) -> None:
-        """Validate residual and pollution flag.
+        """Check both fields.
 
         Raises
         ------
         ValueError
-            If ``residual_max`` is non-finite or ``polluted`` is not a
-            ``bool`` or ``None``.
+            If ``residual_max`` is not finite or ``polluted`` is not a boolean.
         """
         _optional_finite_float("residual_max", self.residual_max)
         if self.polluted is not None and type(self.polluted) is not bool:
@@ -173,26 +157,24 @@ class SpectralReliabilityBlock:
 
 @dataclass(frozen=True)
 class StabilityBlock:
-    """Placeholder for a spectral-radius snapshot of identified ``K``.
-
-    Not a joint Gershgorin certificate and not
-    :meth:`~koopman_graph.operators.KoopmanOperator.stability_certificate`.
+    """Spectral radius of the fitted operator.
 
     Attributes
     ----------
     spectral_radius : float or None
-        :math:`\\rho(K)` when populated, dimensionless for discrete maps.
+        Largest eigenvalue magnitude :math:`\\rho(K)`, or ``None`` when not computed.
+        Forecasts stay bounded when it is below 1.
     """
 
     spectral_radius: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate optional spectral radius.
+        """Check the spectral radius.
 
         Raises
         ------
         ValueError
-            If ``spectral_radius`` is non-finite or negative.
+            If ``spectral_radius`` is not finite or negative.
         """
         _optional_finite_float("spectral_radius", self.spectral_radius)
         if self.spectral_radius is not None and self.spectral_radius < 0.0:
@@ -202,35 +184,33 @@ class StabilityBlock:
 
 @dataclass(frozen=True)
 class IdentificationReport:
-    """Structured identification record with named metric groups.
+    """Errors and stability of an operator fitted by least squares.
 
-    Empty reports are valid. Closed-form ``fit(..., identification=...)``
-    fills ``one_step``, short latent ``rollout``, and
-    ``stability.spectral_radius``. ``spectral`` fills only when
-    ``gate_resdmd=True``. Invariance, reconstruction, and closure stay
-    unset. Evaluate-time :math:`\\eta` lives on
-    :class:`~koopman_graph.metrics.EvaluationResult.invariance`, not here.
+    After ``fit(..., identification=...)`` the model has this report as
+    ``identification_report``, with ``one_step``, ``rollout``, and ``stability`` filled,
+    and ``spectral`` if requested. The errors are measured in latent space on the
+    training data. The other fields are free for your own use.
 
     Attributes
     ----------
     reconstruction : MetricBlock
-        Decode / reconstruction error.
+        Error of decoding the encoded state.
     one_step : MetricBlock
-        One-step latent or decoded error.
+        Error after one step.
     rollout : MetricBlock
-        Multi-step rollout error.
+        Error over several steps.
     closure : MetricBlock
-        Topology / graph-state closure error when applicable.
+        Error of a predicted graph.
     invariance : InvarianceBlock
-        Subspace leakage slot.
+        Invariance of the latent space.
     spectral : SpectralReliabilityBlock
-        Finite-dictionary residual / pollution slot.
+        Largest ResDMD residual.
     stability : StabilityBlock
-        Spectral-radius slot.
+        Spectral radius.
     selected_rank : int or None
-        Latent rank chosen by a later selector, or ``None``.
+        Latent rank, if one was chosen.
     rejected_alternatives : tuple of str
-        Names of candidates a later gate discarded.
+        Names of candidates that were not chosen.
     """
 
     reconstruction: MetricBlock = field(default_factory=MetricBlock)
@@ -244,13 +224,13 @@ class IdentificationReport:
     rejected_alternatives: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        """Validate rank metadata and rejected-name sequence.
+        """Check the rank and the list of names.
 
         Raises
         ------
         ValueError
-            If ``selected_rank`` is negative or
-            ``rejected_alternatives`` is not a string sequence.
+            If ``selected_rank`` is negative or ``rejected_alternatives`` does not
+            contain strings.
         """
         _optional_nonneg_int("selected_rank", self.selected_rank)
         if not isinstance(self.rejected_alternatives, Sequence) or isinstance(

@@ -1,23 +1,14 @@
-"""GraphCast-style mesh teaching forecaster baseline.
+"""Mesh forecaster after GraphCast, in plain PyTorch.
 
-Teaching-scale pure-PyTorch adapter inspired by Lam et al., Science 2023
-("Learning skillful medium-range global weather forecasting" / GraphCast): a
-tiny encoder–processor–decoder on a documented latitude–longitude mesh slice.
-
-This is a **mesh-weather teaching slice**, not a sensor-traffic (PEMS/METR)
-forecaster and not DeepMind's JAX GraphCast, ERA5 training, or multi-mesh
-hierarchy. No ``eccodes``, no production weather stack. The optional
-``[baselines-graphcast]`` extra is reserved for future mesh/weather helper
-deps; the teaching path needs only the core install.
+A small encoder, processor, and decoder on a latitude-longitude mesh, inspired by Lam et
+al., Science 2023 ("Learning skillful medium-range global weather forecasting"). It has
+one mesh level.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 import torch
 from torch import Tensor, nn
-from torch_geometric.data import Data
 
 from koopman_graph.baselines.gnn.base import (
     GNNForecasterBaseline,
@@ -25,8 +16,6 @@ from koopman_graph.baselines.gnn.base import (
     random_walk_normalize,
 )
 from koopman_graph.baselines.gnn.protocol import ForecasterProtocol
-from koopman_graph.data import GraphSnapshotSequence, resolve_sequence
-from koopman_graph.graph_utils import snapshot_edge_weight
 
 
 def build_teaching_mesh_edge_index(
@@ -55,7 +44,7 @@ def build_teaching_mesh_edge_index(
     """
     if num_lat < 2 or num_lon < 2:
         msg = (
-            "teaching mesh requires num_lat >= 2 and num_lon >= 2, "
+            "the mesh requires num_lat >= 2 and num_lon >= 2, "
             f"got num_lat={num_lat}, num_lon={num_lon}"
         )
         raise ValueError(msg)
@@ -67,7 +56,7 @@ def build_teaching_mesh_edge_index(
             # East neighbor (periodic in longitude).
             east = lat * num_lon + (lon + 1) % num_lon
             edges.append((node, east))
-            # North neighbor (no wrap at poles for this teaching slice).
+            # North neighbor. The mesh does not wrap at the poles.
             if lat + 1 < num_lat:
                 north = (lat + 1) * num_lon + lon
                 edges.append((node, north))
@@ -76,7 +65,7 @@ def build_teaching_mesh_edge_index(
 
 
 class _MeshProcessorLayer(nn.Module):
-    """Residual dense graph mix (teaching stand-in for a GraphCast processor).
+    """Residual graph layer of the processor.
 
     Notes
     -----
@@ -115,26 +104,18 @@ class _MeshProcessorLayer(nn.Module):
 
 
 class GraphCastBaseline(GNNForecasterBaseline):
-    """Pure-PyTorch GraphCast-style mesh teaching forecaster (Lam et al., 2023).
+    """Mesh forecaster after GraphCast (Lam et al., Science 2023).
 
-    Encoder–processor–decoder on a small mesh graph under the shared
-    :class:`~koopman_graph.baselines.gnn.base.GNNForecasterBaseline` contract.
-
-    **Problem-class honesty.** Mesh-weather forecasting (global lat–lon / multi-
-    scale meshes, atmospheric state) is a different problem class from
-    sensor-graph traffic forecasting (PEMS/METR). This adapter is a teaching
-    slice only — **not** a PEMS/METR forecaster, **not** DeepMind GraphCast,
-    and **not** an ERA5-scale weather model.
-
-    The optional ``[baselines-graphcast]`` extra is reserved; this teaching
-    path runs on the core install (no JAX / ``eccodes``).
+    An encoder, a stack of residual mesh layers, and a decoder. Use it for gridded
+    fields such as weather; for sensor networks use one of the other baselines. It has a
+    single mesh level and trains on the data you pass, not on ERA5.
 
     :meth:`spectrum` raises :class:`RuntimeError` (no linear Koopman operator).
 
     Notes
     -----
     Constructor arguments are documented on :meth:`__init__`. For a documented
-    mesh fixture see :func:`build_teaching_mesh_edge_index`.
+    small mesh see ``build_teaching_mesh_edge_index``.
     """
 
     def __init__(
@@ -147,7 +128,7 @@ class GraphCastBaseline(GNNForecasterBaseline):
         history_len: int = 2,
         time_step: float = 1.0,
     ) -> None:
-        """Initialize the GraphCast-style teaching baseline.
+        """Create the network.
 
         Parameters
         ----------
@@ -160,10 +141,14 @@ class GraphCastBaseline(GNNForecasterBaseline):
         num_processor_layers : int, optional
             Number of residual mesh processor layers. Default is ``2``.
         history_len : int, optional
-            Encoder lookback. Default is ``2`` (GraphCast uses two states;
-            this teaching port flattens the lookback into the encoder).
+            Number of input snapshots. Default is ``2``, as in GraphCast.
         time_step : float, optional
             Snapshot interval metadata. Default is ``1.0``.
+
+        Raises
+        ------
+        ValueError
+            If ``num_processor_layers`` is below 1.
         """
         super().__init__(
             in_channels,
@@ -191,84 +176,59 @@ class GraphCastBaseline(GNNForecasterBaseline):
         self._cached_rw_adj: Tensor | None = None
 
     def protocol(self) -> ForecasterProtocol:
-        """Return the GraphCast teaching protocol (non-empty deviations).
+        """Return the evaluation protocol, with the differences from the paper.
 
         Returns
         -------
         ForecasterProtocol
-            Lookback, claimed evaluation horizon, split ratios, and deviations
-            versus Lam et al. GraphCast / operational weather stacks.
+            Lookback, horizon, split, metric, and differences from Lam et al.
         """
         return self._teaching_protocol(
             name="graphcast",
             deviations=(
-                "architecture: pure-PyTorch teaching encoder–processor–decoder "
-                "on a tiny lat–lon mesh; not DeepMind JAX GraphCast or "
-                "pretrained weights",
+                "architecture: small PyTorch encoder–processor–decoder on a coarse "
+                "lat–lon mesh; not DeepMind's JAX GraphCast, and no pretrained "
+                "weights",
                 "data: no ERA5 / HRES / eccodes / multi-mesh hierarchy or "
                 "pressure-level atmospheric state vector",
-                "problem class: mesh-weather teaching slice — not a PEMS/METR "
-                "sensor-traffic forecaster; do not compare as traffic SOTA",
+                "problem class: weather on a mesh — not a PEMS/METR sensor-traffic "
+                "forecaster, so do not rank it against traffic models",
                 "architecture: next-frame fit only; not 10-day autoregressive "
                 "weather rollouts at operational resolution",
-                "dependency: [baselines-graphcast] is reserved for future mesh "
-                "helpers; teaching path needs only the core install",
+                "dependency: needs only the core install; the extra "
+                "[baselines-graphcast] adds nothing yet",
             ),
         )
 
-    def fit(
+    def _bind_topology(
         self,
-        sequence: GraphSnapshotSequence | Sequence[Data],
-        *,
-        epochs: int = 40,
-        lr: float = 1e-3,
-        batch_size: int | None = None,
-        device: torch.device | str | None = None,
-    ) -> GraphCastBaseline:
-        """Fit after caching RW-normalized adjacency for the mesh topology.
+        edge_index: Tensor,
+        edge_weight: Tensor | None,
+        num_nodes: int,
+    ) -> None:
+        """Cache the random-walk adjacency of a static graph.
 
         Parameters
         ----------
-        sequence : GraphSnapshotSequence or sequence of Data
-            Training snapshots on a fixed mesh (e.g. from
-            :func:`build_teaching_mesh_edge_index`).
-        epochs : int, optional
-            Number of Adam epochs. Default is ``40``.
-        lr : float, optional
-            Adam learning rate. Default is ``1e-3``.
-        batch_size : int or None, optional
-            Mini-batch size over sliding windows.
-        device : torch.device, str, or None, optional
-            Training device.
-
-        Returns
-        -------
-        GraphCastBaseline
-            ``self`` for sklearn-style chaining.
+        edge_index : Tensor
+            Graph connectivity.
+        edge_weight : Tensor or None
+            Optional edge weights.
+        num_nodes : int
+            Node count.
         """
-        resolved = resolve_sequence(sequence)
-        train_device = (
-            torch.device(device)
-            if device is not None
-            else next(self.parameters()).device
-        )
-        edge_index = resolved.edge_index.to(train_device)
-        edge_weight = snapshot_edge_weight(resolved[0])
-        if edge_weight is not None:
-            edge_weight = edge_weight.to(train_device)
         self._cached_rw_adj = random_walk_normalize(
-            dense_adjacency(edge_index, edge_weight, resolved.num_nodes)
+            dense_adjacency(edge_index, edge_weight, num_nodes)
         )
-        try:
-            return super().fit(
-                resolved,
-                epochs=epochs,
-                lr=lr,
-                batch_size=batch_size,
-                device=device,
-            )
-        finally:
-            self._cached_rw_adj = None
+
+    def _release_topology(self) -> None:
+        """Drop the cached adjacency.
+
+        Notes
+        -----
+        Called after every fit and forecast, so a stale graph is never reused.
+        """
+        self._cached_rw_adj = None
 
     def predict_next(
         self,
@@ -293,6 +253,12 @@ class GraphCastBaseline(GNNForecasterBaseline):
         Tensor
             Next-step features with shape ``(num_nodes, out_channels)`` or
             ``(batch, num_nodes, out_channels)`` when ``history`` is batched.
+
+        Raises
+        ------
+        ValueError
+            If ``history`` is not three- or four-dimensional, or its length or number of
+            features differs from ``history_len`` or ``in_channels`` of the model.
         """
         squeeze = history.dim() == 3
         if squeeze:
