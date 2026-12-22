@@ -419,7 +419,7 @@ def test_release_metadata_versions_agree() -> None:
     assert "## [Unreleased]" in changelog
     assert f"## [{version}]" in changelog
     assert _cff_top_level_field(cff_text, "version") == version
-    assert _cff_top_level_field(cff_text, "doi") == "10.5281/zenodo.25541814"
+    assert _cff_top_level_field(cff_text, "doi") == "10.5281/zenodo.25542712"
     assert f"version      = {{{version}}}" in readme
     bib_version = _bib_field(_bib_entry(bib_text, _SOFTWARE_BIB_KEY), "version")
     assert bib_version == version
