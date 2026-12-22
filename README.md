@@ -46,10 +46,10 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 ## Install
 
 ```bash
-pip install git+https://github.com/tjkessler/KoopmanGraph.git
+pip install koopman-graph
 ```
 
-This page describes the next release. Version 0.16.0 on PyPI (`pip install koopman-graph`) is older and does not have `GraphDMDBaseline`; it has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
+**Upgrading from 0.16 or earlier?** Version 0.17 corrects results, so numbers change. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to retrain or recompute.
 
 Python 3.10, 3.11, or 3.12. PyTorch and PyTorch Geometric are installed with it; for a specific CUDA build, [install PyTorch first](https://koopmangraph.readthedocs.io/en/latest/installation.html).
 
@@ -187,12 +187,12 @@ If KoopmanGraph helps your research, please cite it:
 ```bibtex
 @software{koopmangraph2026,
   author       = {Travis Kessler},
-  title        = {KoopmanGraph: Topology-Aware Koopman Autoencoders for Networked Dynamics},
+  title        = {KoopmanGraph: Interpretable linear models of dynamics on networks},
   year         = {2026},
   publisher    = {Zenodo},
   doi          = {10.5281/zenodo.23405877},
   url          = {https://github.com/tjkessler/KoopmanGraph},
-  version      = {0.16.0},
+  version      = {0.17.0},
 }
 ```
 

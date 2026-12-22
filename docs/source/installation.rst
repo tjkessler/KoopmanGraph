@@ -5,12 +5,7 @@ You need Python 3.10, 3.11, or 3.12.
 
 .. code-block:: bash
 
-   pip install git+https://github.com/tjkessler/KoopmanGraph.git
-
-These pages describe the next release, so this command installs from the repository. Version
-0.16.0 on PyPI (``pip install koopman-graph``) is older, does not have
-:class:`~koopman_graph.baselines.GraphDMDBaseline`, and has `its own documentation
-<https://koopmangraph.readthedocs.io/en/stable/>`_.
+   pip install koopman-graph
 
 This also installs PyTorch (2.8 or newer) and PyTorch Geometric. Check that it works:
 
@@ -22,6 +17,17 @@ This also installs PyTorch (2.8 or newer) and PyTorch Geometric. Check that it w
 Then continue with the :doc:`quickstart`. With `uv <https://docs.astral.sh/uv/>`_, write
 ``uv pip install`` instead of ``pip install`` anywhere on this page.
 
+.. _upgrading:
+
+Upgrading from 0.16 or earlier
+------------------------------
+
+Version 0.17 corrects several defaults and diagnostics, so numbers change and some models
+should be trained again. The migration list at the top of the `changelog
+<https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md>`_ says which. Saved
+models still load. To repeat an earlier result exactly, install
+``koopman-graph==0.16.0``.
+
 Other ways to install
 ---------------------
 
@@ -31,11 +37,11 @@ Other ways to install
 
    * - You want
      - Command
-   * - The last release
-     - ``pip install koopman-graph``
    * - A fixed version, to repeat a result
      - ``pip install koopman-graph==VERSION``, from the `release list
        <https://pypi.org/project/koopman-graph/#history>`_
+   * - Changes that are not released yet
+     - ``pip install git+https://github.com/tjkessler/KoopmanGraph.git``
    * - The tutorials, data files, and benchmarks
      - Clone the repository, as shown below
 
