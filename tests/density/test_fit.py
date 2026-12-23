@@ -924,6 +924,62 @@ def test_one_counter_per_room() -> None:
         house.observe(torch.ones(6, 4), ["x", "y"], groups={("x", "y"): room.T})
 
 
+def test_a_snapshot_in_which_nobody_was_seen() -> None:
+    """Counts of zero everywhere say as little about the places as no counts."""
+    line = DensityGrid([DensityAxis("x", 20, 0, 2)])
+    begin = torch.zeros(20)
+    begin[3:6] = 1
+    times = 0.3 * torch.arange(5.0)
+    truth = DensityModel([Drift("x", 0.8), Diffusion("x", 0.03)])
+    reports = []
+    for value in (0.0, math.nan):
+        counts = 1e4 * truth.predict(begin, times, line)
+        counts[2] = value
+        model = DensityModel([Drift("x", "v"), Diffusion("x", "d")])
+        reports.append(model.fit(DensityRecording(counts, times, line)).report)
+    assert reports[0].coefficients == pytest.approx({"v": 0.8, "d": 0.03}, rel=0.01)
+    assert reports[0].coefficients == pytest.approx(reports[1].coefficients)
+    assert reports[0].standard_errors == pytest.approx(reports[1].standard_errors)
+    assert reports[0].log_likelihood == pytest.approx(reports[1].log_likelihood)
+
+
+def test_learning_a_diffusion_that_fades_to_almost_nothing() -> None:
+    """Far from a lamp, exp(-x**2) is too small to divide by."""
+    line = DensityGrid([DensityAxis("x", 100, 0, 100)])
+    begin = torch.zeros(100)
+    begin[:6] = 1
+    times = torch.arange(0.0, 13.0, 3.0)
+    terms = [
+        Drift("x", "v"),
+        Diffusion("x", "d", lambda s: torch.exp(-((s["x"] / 3) ** 2))),
+    ]
+    true = {"v": 0.5, "d": 2.0}
+    truth = DensityModel(terms, coefficients=true)
+    counts = 1e5 * truth.predict(begin, times, line)
+    model = DensityModel(terms).fit(DensityRecording(counts, times, line))
+    assert model.coefficients == pytest.approx(true, rel=0.01)
+
+
+def test_a_coefficient_that_ended_far_out_gets_a_second_chance(monkeypatch) -> None:
+    look = _fit.Search.look_again
+
+    def lost(self, solution):
+        found = look(self, solution).parameters.clone()
+        found[1] = math.log(1e-12)
+        poor = evaluate(self.recordings, found, self.background)
+        return replace(solution, parameters=found, evaluation=poor)
+
+    monkeypatch.setattr(_fit.Search, "look_again", lost)
+    line = DensityGrid([DensityAxis("x", 20, 0, 2)])
+    begin = torch.zeros(20)
+    begin[3:6] = 1
+    truth = DensityModel([Drift("x", 0.8), Diffusion("x", 0.03)])
+    counts = 1e4 * truth.predict(begin, [0.0, 0.3, 0.6], line)
+    recording = DensityRecording(counts, [0.0, 0.3, 0.6], line)
+    model = DensityModel([Drift("x", "v"), Diffusion("x", "d")]).fit(recording)
+    assert model.coefficients == pytest.approx({"v": 0.8, "d": 0.03}, rel=0.01)
+
+
 def test_goodness_of_fit_leaves_out_what_nobody_watched() -> None:
     grid = _street(48)
     truth = DensityModel(TERMS, coefficients=TRUE)

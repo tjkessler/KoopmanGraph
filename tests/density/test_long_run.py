@@ -110,6 +110,40 @@ def test_settled_density_with_extreme_contrast() -> None:
     assert float((settled - exact).abs().sum()) < 0.02
 
 
+def test_everybody_is_swept_to_the_last_cell() -> None:
+    line = DensityGrid([DensityAxis("x", 12)])
+    settled = DensityModel([Drift("x", 0.5)]).long_run(line)
+    assert settled.tolist() == [0.0] * 11 + [1.0]
+
+
+def test_arrival_with_rates_that_look_like_zeros() -> None:
+    """Diffusion spans 300 powers of ten, and the drift alone decides."""
+    line = DensityGrid([DensityAxis("x", 100, 0, 100)])
+    lamp = Diffusion("x", 1.0, lambda s: torch.exp(-((s["x"] / 3) ** 2)))
+    time = DensityModel([Drift("x", 0.5), lamp]).mean_arrival_time(
+        lambda s: s["x"] > 90, line
+    )
+    exact = (90 - line.states["x"][20:89]) / 0.5
+    assert torch.allclose(time[20:89], exact, atol=1.1)  # half a cell takes 1
+
+
+@pytest.mark.parametrize("cycles", [(), (1,)])
+def test_no_answer_is_better_than_a_wrong_one(cycles, field, monkeypatch) -> None:
+    """If the iteration ends too early, there is an error that says what to do."""
+    model, grid = field
+    monkeypatch.setattr("koopman_graph.density._long_run._CYCLES", cycles)
+    monkeypatch.setattr(
+        "koopman_graph.density._long_run.iterate",
+        lambda advance, cycles, first, start, *rest: (start, False),
+    )
+    for question in (
+        lambda: model.long_run(grid),
+        lambda: model.mean_arrival_time(lambda s: s["x"] > 0.9, grid),
+    ):
+        with pytest.raises(RuntimeError, match="forecast over a long time"):
+            question()
+
+
 def test_mean_arrival_time_is_infinite_where_the_goal_can_be_missed() -> None:
     model, grid = _beach()
     time = model.mean_arrival_time(

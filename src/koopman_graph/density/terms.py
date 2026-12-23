@@ -67,6 +67,9 @@ __all__ = ["DensityTerm", "Diffusion", "Drift", "Switch"]
 _UPWIND = 1e12
 #: Drift times cell width over diffusivity up to which moves happen at random times.
 _BALANCED = 0.5
+#: Diffusivity that counts as none, because dividing by it could overflow. Fields that
+#: fade quickly, such as ``exp(-x**2)``, reach such values far away.
+_NOTHING = 1e-200
 #: Share of a cell that the fastest individuals cross in a short step. It leaves room
 #: for them to become a little faster during a fit.
 _ONE_CELL = 0.9
@@ -375,7 +378,8 @@ def _deduct(amount: Tensor, part: Tensor) -> tuple[Tensor, Tensor, Tensor]:
         The difference, and its derivatives with respect to both arguments.
     """
     some = amount > 0
-    ratio = torch.where(some, part / torch.where(some, amount, 1.0), 2.0)
+    # Nothing is left from a ratio of 1.2 on; a tiny amount could make it infinite.
+    ratio = torch.where(some, part / torch.where(some, amount, 1.0), 2.0).clamp(max=2.0)
     corner = (1.2 - ratio).clamp(min=0.0)
     exact = ratio <= 0.8
     share = torch.where(exact, 1 - ratio, corner.square() / 0.8)
@@ -982,7 +986,8 @@ class RateTable:
                 # With a random walk, the diffusivity is d - u to the right, from the
                 # cell on the left, and d + u back. The drift follows as long as the
                 # difference is small. It must not stop where one side is zero.
-                per_d = torch.where(d > 0, 1 / torch.where(d > 0, d, 1.0), 0.0)
+                some = d > _NOTHING
+                per_d = torch.where(some, 1 / torch.where(some, d, 1.0), 0.0)
                 tilt = torch.stack([-u, u]) * per_d
                 weights = (1 + tilt, 1 + tilt - tilt**3)
                 rate = weights[0] * even[0] + weights[1] * onward[0]

@@ -17,8 +17,14 @@ from koopman_graph.density import (
     Switch,
     misplaced_share,
 )
-from koopman_graph.density._propagation import Propagator, _poisson_weights
+from koopman_graph.density._propagation import (
+    Mesh,
+    Propagator,
+    Rates,
+    _poisson_weights,
+)
 from koopman_graph.density.terms import (
+    Moves,
     Step,
     _transport_blur,
     bernoulli,
@@ -443,6 +449,68 @@ def test_derivatives_match_finite_differences(
         assert float(error) < 1e-7 * float(slopes[position].abs().max())
 
 
+def test_nobody_leaves_twice() -> None:
+    """A safety net: if more than everybody would leave a state, all shares shrink."""
+    source, target = torch.tensor([1, 1, 0, 2]), torch.tensor([0, 2, 1, 1])
+
+    def rates(parameters, step, slopes):
+        one, other = parameters.exp()
+        rate = torch.stack([one, other, 0.5 * one, 0.0 * one])
+        nothing = 0.0 * one
+        first = torch.stack([one, nothing, 0.5 * one, nothing])
+        second = torch.stack([nothing, other, nothing, nothing])
+        return (rate, torch.stack([first, second])) if slopes else (rate,)
+
+    mesh = Mesh(Moves(source, target, 3, rates))
+    parameters = torch.tensor([0.8, 0.6], dtype=DOUBLE).log()
+    begin = torch.tensor([0.2, 0.5, 0.3], dtype=DOUBLE)
+    moves = Rates(mesh, parameters, slopes=True)
+    end, slopes = moves.move_with_slopes(
+        begin, torch.zeros((2, 3), dtype=DOUBLE), 1.0, 0
+    )
+    # Of the middle state, 0.8 and 0.6 would leave, so 4/7 and 3/7 do.
+    exact = torch.tensor([0.2 * 0.6 + 0.5 * 4 / 7, 0.2 * 0.4, 0.3 + 0.5 * 3 / 7])
+    assert torch.allclose(end, exact.double(), atol=1e-7)
+    assert float(end.sum()) == pytest.approx(1.0, abs=1e-14)
+    for position in range(2):
+        ends = []
+        for sign in (1, -1):
+            moved = parameters.clone()
+            moved[position] += sign * 1e-6
+            ends.append(Rates(mesh, moved).move(begin, 1.0, 0, "forward"))
+        difference = (ends[0] - ends[1]) / 2e-6
+        assert torch.allclose(slopes[position], difference, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["walk", "mixing"])
+@pytest.mark.parametrize("speed", [0.5, 0.0])
+def test_diffusion_that_fades_to_almost_nothing(kind: str, speed: float) -> None:
+    """Far from a lamp, exp(-x**2) is too small to divide by, but it is not zero."""
+    line = DensityGrid([DensityAxis("x", 100, 0, 100)])
+    begin = torch.zeros(100, dtype=DOUBLE)
+    begin[10:20] = 0.1
+
+    def lamp(s):
+        return torch.exp(-((s["x"] / 3) ** 2))
+
+    def cut(s):
+        return torch.where(lamp(s) > 1e-150, lamp(s), 0.0)
+
+    assert 0 < float(lamp(line.states)[lamp(line.states) > 0].min()) < 1e-308
+    results = []
+    for field in (lamp, cut):
+        terms = [Drift("x", "speed"), Diffusion("x", "strength", field, kind=kind)]
+        model = DensityModel(terms, coefficients={"speed": speed, "strength": 1.0})
+        parameters = model._parameters(model.coefficients)
+        propagator = Propagator(model._structures([line])[0], parameters, slopes=True)
+        window = min(propagator.longest, 1.0)
+        slopes = torch.zeros((2, 100), dtype=DOUBLE)
+        end, slopes = propagator.run_with_slopes(begin, slopes, window, 5)
+        results.append(torch.cat([end[None], slopes]))
+    assert bool(torch.isfinite(results[0]).all())
+    assert torch.allclose(*results, rtol=0, atol=1e-12)
+
+
 @pytest.mark.parametrize("mean", [1e-8, 0.3, 30.0, 5000.0])
 def test_poisson_weights(mean: float) -> None:
     weights = torch.tensor(_poisson_weights(mean), dtype=DOUBLE)
@@ -543,6 +611,14 @@ def test_blur_on_several_grids() -> None:
     assert together > alone
     with pytest.raises(ValueError, match="at least one grid"):
         model.grid_blur([])
+
+
+def test_blur_belongs_to_the_axis_with_the_drift() -> None:
+    field = DensityGrid([DensityAxis("x", 14), DensityAxis("y", 10)])
+    model = DensityModel([Drift("x", 0.8), Diffusion("y", 0.05)])
+    blur = model.grid_blur(field)
+    assert blur["x"] > 0
+    assert blur["y"] == 0
 
 
 def test_reported_blur_includes_late_turns() -> None:
