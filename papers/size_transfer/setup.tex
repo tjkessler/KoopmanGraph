@@ -1,0 +1,39 @@
+\section{Experimental setup}
+\label{sec:setup}
+
+\paragraph{Systems.} Five systems were simulated, all of which are coupled through differences between neighbors and have solutions that remain bounded on every graph for the initial states considered: (1) linear diffusion, $\dot{x} = -0.5\,Lx$; (2) identical Kuramoto oscillators in the co-rotating frame, $\dot{x}_i = \sum_{j\sim i}\sin(x_j - x_i)$, with initial phases between $-1.5$ and $1.5$; (3) heat conduction with radiative loss, $\dot{x} = -0.3\,Lx - 0.3\,x^4$, applied to each node; (4) the swing equation for the angle and frequency of synchronous machines, $\ddot{\theta}_i = \sum_{j \sim i}\sin(\theta_j - \theta_i) - 0.15\,\dot{\theta}_i$; and (5) electrical resonators linked by resistors, with a voltage $u$ and an inductor current $w$ at each node, $\dot{u} = -0.5\,u - 0.1\,u^3 - w - 0.5\,Lu$ and $\dot{w} = 0.1\,u - 0.05\,w$. These are referred to as diffusion, Kuramoto, radiation, swing, and circuit. Only the first system is linear, so no model with a linear dictionary is exact for the others. The last two have two channels per node; coupling stores energy in the former and dissipates it in the latter. Snapshots were recorded at intervals of $\Delta t = 0.05$ ($0.2$ for swing and $0.1$ for circuit). Reference trajectories were integrated with the classical fourth-order Runge-Kutta method, with substeps that resolve the largest rate of the system, which grows in proportion to the largest degree or, for swing, to its square root. By comparison to steps that are four times smaller, the error of the reference over 20 snapshots is below $10^{-6}$ of the variance of the states for all systems on the two real networks with the largest hubs, including at the hub itself.
+
+\paragraph{Graphs.} Random graphs with expected power-law degrees \citep{chung2002connected} were generated with exponents $\gamma$ of 2.1, 2.5, 3.0, and 3.9, a mean degree of approximately 10 prior to removal of duplicate links, and a cap of $\sqrt{10\,n}$ on the weights that determine the expected degrees, which corresponds approximately to the structural cutoff. A fifth family links random points in the unit square to their five nearest neighbors, so that its degrees are bounded. This family is referred to as the mesh.
+
+\paragraph{Training and testing.} Each model was fitted to recordings of 21 snapshots on each of eight graphs with 64 nodes and forecast 20 steps ahead on an unseen graph, starting from a single snapshot. Models were fitted without noise and with Gaussian measurement noise of 1\% of the standard deviation of the states, taken over all nodes, times, and channels of a recording; in the latter case, the starting snapshot was noisy as well. Higher noise is examined separately. Each combination of system and family was repeated with five random seeds, and no graph was shared between systems or seeds. For a given seed, the four families with hubs were generated from the same random numbers and are thus not independent of each other. The error of a forecast is the squared error summed over nodes, channels, and steps, divided by that of predicting the mean of the true values. A forecast with an error above 1 is said to have failed. For reference, the forecast that the state remains at its initial value has errors between 1.2 and 12, with a median of 3.7.
+
+\paragraph{Models.} Step models with one, two, and three hops were fitted by linear least squares with the \texttt{GraphDMDBaseline} class of KoopmanGraph \citep{kessler2026koopmangraph}. The rate, dissipative rate, and implicit step models were fitted by minimizing the squared error of one-step predictions in the eigenbasis of each training graph with the L-BFGS method, starting from a finite-difference estimate. The unconstrained rate model was additionally started from the result of the dissipative rate model; the start with the lower error after 40 iterations was used. In all fits for which both training errors were recorded, that of the unconstrained model was not larger. For the dissipative rate model, positive semidefinite matrices were parameterized as products $BB^\top$, and both one-hop forms of Section~\ref{sec:bounded} were fitted. All models thus see the same pairs of consecutive snapshots and minimize the same error. This does not hold for the local fits of Section~\ref{sec:local}, the residuals of which differ between steps, implicit steps, and rates. Table~\ref{tab:models} lists all linear models. Where a single step model is reported, the number of hops was selected via the forecast error on three held-out graphs with 64 nodes, measured against noise-free states, which favors the step model. Forecasts of the rate models were computed with the action of the sparse matrix exponential \citep{almohy2011computing}, and those of the implicit model with a Krylov solver.
+
+\begin{table}[t]
+  \centering
+  \caption{Linear models compared in the present work, for $d$ channels per node. The last two columns state whether the model can have growing modes on graphs with larger eigenvalues than those in training and where it is examined. A model without growing modes can still be inaccurate.}
+  \label{tab:models}
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{llll}
+    \toprule
+    Model & Factor or constraint & Growing modes & Section \\
+    \midrule
+    Step, $p$ hops & $\sum_{k=0}^{p} \lambda^k K_k$ & yes (Thm.~\ref{thm:growth}) & \ref{sec:results} \\
+    Step, normalized coupling & the same, with bounded eigenvalues & within the bounded range & \ref{sec:remedies} \\
+    Step, clamped & constant beyond the training range & if present within the range & \ref{sec:remedies}, \ref{sec:networks} \\
+    Implicit step & $(I - \lambda Q)^{-1} P$ & possible & \ref{sec:results} \\
+    Rate & $\exp(\Delta t (R_0 + \lambda R_1))$ & possible & \ref{sec:results} \\
+    Rate, clipped & positive real parts of eigenvalues set to zero & no & \ref{sec:networks} \\
+    Rate, two hops & $\exp(\Delta t (R_0 + \lambda R_1 + \lambda^2 R_2))$ & possible & \ref{sec:remedies} \\
+    Shift-invariant rate$^{*}$ & first column of $R_0$ is zero & possible & \ref{sec:transfer}, \ref{sec:networks} \\
+    Kinematic rate$^{*}$ & first rows of $R_0$ and $R_1$ known as well & possible & \ref{sec:networks} \\
+    Rate, sparse & small entries of $R_0$ and $R_1$ are zero & possible & \ref{sec:networks} \\
+    Kinematic rate, nonnegative$^{*}$ & parameters nonnegative as well & no (Thm.~\ref{thm:dissipative}) & \ref{sec:networks} \\
+    Dissipative rate & $\exp(\Delta t (J(\lambda) - S(\lambda)) Q(\lambda))$ & no (Thm.~\ref{thm:dissipative}) & \ref{sec:results} \\
+    \bottomrule
+    \multicolumn{4}{l}{\footnotesize $^{*}$ For the swing equation only.}
+  \end{tabular}
+\end{table}
+
+\paragraph{Thresholds.} The limits in the check (an amplification of 10) and in the definition of failure (an error of 1) were fixed after a pilot study with other random seeds, prior to the experiments reported here, and were not changed for the linear models. The pilot study is not part of the published records. For neural simulators, a different criterion is used in Section~\ref{sec:neural}. The sensitivity to the former is reported.

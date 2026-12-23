@@ -1,0 +1,36 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,graphicx,microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\newtheorem{theorem}{Theorem}
+\newtheorem{corollary}{Corollary}
+\newtheorem{proposition}{Proposition}
+\graphicspath{{./}}
+\usepackage{caption}
+\captionsetup[table]{skip=6pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{2em}
+
+\title{Predicting and preventing the failure of learned linear models\\of network dynamics on graphs with larger hubs}
+\author{Travis Kessler\\\small Independent Researcher, United States\\\small ORCID 0000-0002-7363-4050}
+\date{\small Preprint, December 2026. Not peer reviewed.}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Models of dynamics on networks are often fitted to small graphs and applied to larger ones. Models that learn the step from one snapshot to the next can fail drastically in this setting: a forecast that is accurate on graphs with 64 nodes may be wrong by many orders of magnitude on graphs with 1024 nodes. The present work examines this failure for linear models with coupling through the graph Laplacian. An explicit step model multiplies each graph mode by a matrix polynomial in its Laplacian eigenvalue, the spectral radius of which exceeds any bound unless its eigenvalues ignore the graph. With this exception, every such model has a critical degree: it is unstable on all graphs with a larger hub, even if the system itself is stable. The limit can be computed once a model is fitted, before any new graph is considered. In 9300 forecasts of five simulated systems over 20 steps, a check based on this limit predicted 3933 of 3940 failures, with 98 false alarms, as can be expected for linear models. Models of the rate of change have no inherent limit but can become unstable due to small errors of the fitted matrices, as was observed for the swing equation. A port-Hamiltonian form with the Laplacian eigenvalue as a parameter excludes exponentially growing modes on every undirected graph with nonnegative weights. If only a part of a network is recorded, such models can be fitted to the nodes with completely observed neighborhoods. Trained in this way with 1\% noise on pieces of four software networks with up to 1393 links per node, they were used to forecast 20 steps of simulated dynamics on the complete networks, starting from a snapshot of all nodes. One of 200 forecasts failed, compared to 45 for unconstrained rates, all for the swing equation, to which 120 of the forecasts refer, and all 200 for explicit steps with one hop. The median error was at most 3.1\% of the variance for each system. For the swing equation, a model with known structure and signs, a special case of this form, performed equally well, and sparse regression was similarly accurate but does not exclude growing modes. At the largest hubs and for states unlike those recorded, the forecasts are stable but can be inaccurate, as the models are linear and as small errors of the fitted coupling are multiplied by the degree. For simple additive neural simulators with diffusive coupling, a similar critical degree is estimated from two derivatives of the trained network.
+\end{abstract}
+
+\input{introduction}
+\input{theory}
+\input{setup}
+\input{results}
+\input{discussion}
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\input{appendix}
+\end{document}

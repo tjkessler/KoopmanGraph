@@ -1,0 +1,8602 @@
+[
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9999109155552499,
+"error": 2.7278605054153873e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9999341798019091,
+"error": 2.731335636524544e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999375820470187,
+"error": 2.7399719570336828e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.22398554667964388
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 2.715976838502392e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9999109155552499,
+"error": 0.00013036076101259354
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9999341798019091,
+"error": 2.7829168242045367e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999375820470187,
+"error": 2.7776808956115958e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.20380196801148603
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 2.7006503565532628e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9999109155552499,
+"error": 0.0007602976061152298
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9999341798019091,
+"error": 2.9199522862282523e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999375820470187,
+"error": 2.9128645250306294e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.21970139753730342
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.0022344901453262393
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9999109155552499,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9999341798019091,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999375820470187,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.22464002341381525
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.9364359815694892e+47
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0001422980924297,
+"error": 3.1333343891256515e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.0000440977198435,
+"error": 3.073892555721004e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999999994993,
+"error": 3.0636155035702195e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.21617154566225058
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 3.1449371496233356e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0001422980924297,
+"error": 0.00016773594124178774
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.0000440977198435,
+"error": 2.5654889554540372e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999999994993,
+"error": 2.5657333670644353e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.1989041935314624
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 2.5832538339818168e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0001422980924297,
+"error": 0.0009687414626043082
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0000440977198435,
+"error": 2.734546539587031e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999999994993,
+"error": 2.7412212135227696e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.25123032033156484
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.00023803393819785173
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0001422980924297,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0000440977198435,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999999994993,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.2391152670317144
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 1.877189605610801e+33
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.999969897634094,
+"error": 2.2341340866999996e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9999432019756487,
+"error": 2.231232105270669e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999999484397,
+"error": 2.2545538054362483e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.1890911772027065
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 2.3452848780537776e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.999969897634094,
+"error": 0.0004239487897362989
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9999432019756487,
+"error": 2.9820876471761257e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999999484397,
+"error": 2.9583434736858655e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.2541224907971958
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 3.0714635206398464e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.999969897634094,
+"error": 0.0009127276531605815
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9999432019756487,
+"error": 2.8801488141327883e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999999484397,
+"error": 2.849751694891764e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.2149605791531345
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 8.40416279895989e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.999969897634094,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9999432019756487,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999999484397,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.22998411124393206
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 8.834579807939297e+34
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9997596287422547,
+"error": 3.0067365003705912e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9999053901172364,
+"error": 3.074389992183855e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.999999999810405,
+"error": 3.103217233273591e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.22569465705356676
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 3.0070382254612798e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9997596287422547,
+"error": 0.00031441623818240417
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9999053901172364,
+"error": 3.156948961948794e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.999999999810405,
+"error": 3.0957276776478596e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.22708875602119655
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 3.166510188561885e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9997596287422547,
+"error": 0.0004705500288156522
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9999053901172364,
+"error": 2.603600767279497e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.999999999810405,
+"error": 2.5794181907978427e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.24863658047074316
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 8.249122937359991e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9997596287422547,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9999053901172364,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.999999999810405,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.22797628965270722
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 1.465119990678135e+32
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9998812971051042,
+"error": 3.57654236925665e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9998639361920312,
+"error": 3.6349324525743606e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.999999999954702,
+"error": 3.2326596211726136e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.22343092991445496
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 3.906291842591396e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9998812971051042,
+"error": 0.0004054972406478258
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9998639361920312,
+"error": 2.3694023918485425e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.999999999954702,
+"error": 2.343550940879234e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.3071934034820586
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 2.474097943030199e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9998812971051042,
+"error": 0.000996235017209487
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9998639361920312,
+"error": 3.1933706237428375e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.999999999954702,
+"error": 3.1692717531842225e-05
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.23686474087076242
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.0001145748578325929
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9998812971051042,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9998639361920312,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.999999999954702,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.20667266648038665
+},
+{
+"system": "diffusion",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 8.196906963409415e+45
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9999782426849289,
+"error": 2.4512204473788153e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9999585020791605,
+"error": 2.4644069037758335e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999897670844,
+"error": 2.470996670310118e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.011242009558896189
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 2.492263611540188e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9999782426849289,
+"error": 2.8866856810823918e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9999585020791605,
+"error": 2.8672157322714473e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999897670844,
+"error": 2.8884269437428115e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.009987500784461683
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 2.8482603963475406e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9999782426849289,
+"error": 2.650480622845418e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9999585020791605,
+"error": 2.6292867288725092e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999897670844,
+"error": 2.6182559425673806e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.012448692339742825
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 2.63067073394091e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9999782426849289,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9999585020791605,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999897670844,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.011207171315252014
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.4996479035118284e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.999950171937328,
+"error": 3.061539047294431e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.0000023250378192,
+"error": 3.070315733565811e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999999995705,
+"error": 3.0721569234217975e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.012276436543261994
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 3.059754962125094e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.999950171937328,
+"error": 2.7140249623372507e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.0000023250378192,
+"error": 2.688411925731304e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999999995705,
+"error": 2.7187650586605617e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.010902331789281162
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 2.784417943619804e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.999950171937328,
+"error": 2.57542853846752e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0000023250378192,
+"error": 2.5485889853030624e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999999995705,
+"error": 2.556286382581328e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.010845581759107752
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 2.5697428144819258e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.999950171937328,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0000023250378192,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999999995705,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.011524798238225487
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.46035135255777e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.000055582940818,
+"error": 2.6442900437824728e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.000038585139112,
+"error": 2.674907935424269e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999999999982,
+"error": 2.720518538433122e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.009966609012481184
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 2.821888488937169e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.000055582940818,
+"error": 2.862941427278871e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.000038585139112,
+"error": 2.866709158744756e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999999999982,
+"error": 2.8773445027490818e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.012657273608092061
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 2.9786793643845635e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.000055582940818,
+"error": 2.6715127363774564e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.000038585139112,
+"error": 2.6627549238715212e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999999999982,
+"error": 2.6437073227249996e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.01179284961226206
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 2.6448822176905125e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.000055582940818,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.000038585139112,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999999999982,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.010606975886900724
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.4888301637742866e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9999459814491729,
+"error": 2.8575870249775532e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.0000024204121176,
+"error": 2.851457774441255e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999987653964,
+"error": 2.830530131004723e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.011025164587546576
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 2.887798934586099e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9999459814491729,
+"error": 2.5161424599715497e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.0000024204121176,
+"error": 2.4402241909054292e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999987653964,
+"error": 2.4314645722202953e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.017228622060026347
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 2.4422263953780485e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9999459814491729,
+"error": 2.3940215653199086e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0000024204121176,
+"error": 2.388513661424481e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999987653964,
+"error": 2.377227872500439e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.010783847296369156
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 2.404490654545284e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9999459814491729,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0000024204121176,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999987653964,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.011111442489012366
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.6793033644158537e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9999108800493434,
+"error": 4.138996014729408e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9998930944507971,
+"error": 4.165278903918506e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999712533871271,
+"error": 4.0990845247526185e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.012507529976098938
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 4.1874657706624744e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9999108800493434,
+"error": 2.7171204163906106e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9998930944507971,
+"error": 2.718356737578973e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999712533871271,
+"error": 2.694476108746262e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.011172383861910185
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 2.7192768675641947e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9999108800493434,
+"error": 2.4762738231889672e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9998930944507971,
+"error": 2.4864838651743247e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999712533871271,
+"error": 2.4447190734892532e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.011219887153674123
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 2.4945934401040066e-05
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9999108800493434,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9998930944507971,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999712533871271,
+"error": null
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.0116831154047514
+},
+{
+"system": "diffusion",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.5518672222009067e-05
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9982979021742984,
+"error": 0.005414993763400855
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9976081332269097,
+"error": 0.005574711957356025
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9930879492694595,
+"error": 0.006850606512608998
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.21224730848027942
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.006089812193523959
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9982979021742984,
+"error": 0.004576543144480812
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9976081332269097,
+"error": 0.004624191056679361
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9930879492694595,
+"error": 0.005864402717735364
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.27470471302470006
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.005250436071089878
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9982979021742984,
+"error": 0.00564630277432031
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9976081332269097,
+"error": 0.005482478439825038
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9930879492694595,
+"error": 0.006396844195961128
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.28845449773915416
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 7.829429276449361e+18
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9982979021742984,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 57.40125250132482,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9930879492694595,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.2726030411016124
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 7.333337059788104e+64
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9973117594792055,
+"error": 0.006066405031982628
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9961168882646999,
+"error": 0.00642837176296564
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9886491071942705,
+"error": 0.01009772244342092
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.35374484988423704
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.006771262934328749
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9973117594792055,
+"error": 0.005848687566036643
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9961168882646999,
+"error": 0.005983347573211563
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9886491071942705,
+"error": 0.008526499498357326
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.28047907391479815
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.006365378970553052
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9973117594792055,
+"error": 0.006326808687670825
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9961168882646999,
+"error": 0.006657301900931247
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9886491071942705,
+"error": 0.007640224710112753
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.3021041038473279
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 9.59855530843365e+19
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9973117594792055,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 35943.178903669235,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9886491071942705,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.28562070190613376
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 1.600182159795892e+72
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.99482940277784,
+"error": 0.008848798471128594
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9953953713570899,
+"error": 0.008728127866598238
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9894085437353969,
+"error": 0.011367694463107661
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.3649239970547482
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.00914050067719066
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.99482940277784,
+"error": 0.008039545298578938
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9953953713570899,
+"error": 0.0077596064650509436
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9894085437353969,
+"error": 0.009478010932888668
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.277557314253304
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.008126730446817405
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.99482940277784,
+"error": 0.00848789293489292
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9953953713570899,
+"error": 0.007951908267301595
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9894085437353969,
+"error": 0.009538837348100324
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.29341426767365336
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 4.56426820563348e+17
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.99482940277784,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 21.198815963855324,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9894085437353969,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.28852451990703776
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 9.878629681575397e+59
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.995425954778975,
+"error": 0.003950124920574592
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9949589116580555,
+"error": 0.004024416673874103
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9896340559842562,
+"error": 0.005682672214201034
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.2867559347723354
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0044633713168251744
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.995425954778975,
+"error": 0.003949946651656941
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9949589116580555,
+"error": 0.004149069255694981
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9896340559842562,
+"error": 0.005473513450814175
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.24318805460950318
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.005437927047804939
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.995425954778975,
+"error": 0.006451423669021474
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9949589116580555,
+"error": 0.006713688231522622
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9896340559842562,
+"error": 0.007941273555805348
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.31541007045839103
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 29930808024.554115
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.995425954778975,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 139.6483066916601,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9896340559842562,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.28834201261687514
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 1.7159314080442457e+70
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9942966519745058,
+"error": 0.006220184397845429
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9921848481015264,
+"error": 0.0066646030560102605
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9866884904790301,
+"error": 0.008583820834462772
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.32680459987593174
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.007251678136618195
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9942966519745058,
+"error": 0.008416687378262167
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9921848481015264,
+"error": 0.00883244981792959
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9866884904790301,
+"error": 0.010544642706627977
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.30670156956185884
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.009973953607274013
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9942966519745058,
+"error": 0.007488031928159748
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9921848481015264,
+"error": 0.007624627589123054
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9866884904790301,
+"error": 0.00919879306385193
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.3026304248153632
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 2.6281161835479685e+18
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9942966519745058,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 11.717674370564957,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9866884904790301,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.2862448893694247
+},
+{
+"system": "kuramoto",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 6.536823525495687e+61
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9995713842401668,
+"error": 0.008009714233693054
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9979730523675102,
+"error": 0.008480759622019598
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9955193496725275,
+"error": 0.009207214014137426
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.025643118322978165
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.008597005440475104
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9995713842401668,
+"error": 0.006686137698187413
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9979730523675102,
+"error": 0.006836098215882813
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9955193496725275,
+"error": 0.007931342741003246
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.023371733211488863
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0070934316303862665
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9995713842401668,
+"error": 0.007462681028627841
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9979730523675102,
+"error": 0.0077721654683963895
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9955193496725275,
+"error": 0.008889464196811112
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.018897822795626046
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.008025700049069497
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9995713842401668,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9979730523675102,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9955193496725275,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.018802448980511352
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0076112139750160205
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9991619956466875,
+"error": 0.01647552583930037
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9971580528587997,
+"error": 0.017188754304308284
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9955421637574905,
+"error": 0.018826951641660473
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.03511075682406029
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.01665280816597194
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9991619956466875,
+"error": 0.010011406212311271
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9971580528587997,
+"error": 0.01112096859639961
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9955421637574905,
+"error": 0.012058637208162906
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.02421620918828602
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.010724762836375861
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9991619956466875,
+"error": 0.008625565047019428
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9971580528587997,
+"error": 0.009680024153666856
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9955421637574905,
+"error": 0.010865195268974337
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.01943147641568555
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.009555842274637802
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9991619956466875,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9971580528587997,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9955421637574905,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.021481219648807805
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.009684557208957254
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0000340626227593,
+"error": 0.011019829638745569
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9964403918670847,
+"error": 0.011610352238321898
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9939138953247594,
+"error": 0.012712297006988305
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.030602413646938324
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.011822516081676376
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0000340626227593,
+"error": 0.010940604919004088
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9964403918670847,
+"error": 0.01140547894784856
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9939138953247594,
+"error": 0.012813473906675189
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.02183881078619334
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.01166227558481141
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0000340626227593,
+"error": 0.010810961399651106
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9964403918670847,
+"error": 0.01132227903902281
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9939138953247594,
+"error": 0.012567104752629175
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.023538414971879845
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.011636785870331987
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0000340626227593,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9964403918670847,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9939138953247594,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.020616462423878833
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.010903775666442166
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0003725647910693,
+"error": 0.014928145349246684
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9965602219808076,
+"error": 0.015137228769205204
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9912704421994697,
+"error": 0.016225217775486092
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.03376529266802832
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.015466379635591795
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0003725647910693,
+"error": 0.007449588349100406
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9965602219808076,
+"error": 0.00775942373383166
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9912704421994697,
+"error": 0.009595479696563517
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.019261455225864962
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.008207057537545597
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0003725647910693,
+"error": 0.00924390157470581
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9965602219808076,
+"error": 0.009607148475603188
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9912704421994697,
+"error": 0.011818067111424994
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.02079880614900214
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.010028744303605302
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0003725647910693,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9965602219808076,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9912704421994697,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.019767078933031812
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.009552537786307016
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9984249686026672,
+"error": 0.00926042814615887
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9969222479781341,
+"error": 0.00954645946418002
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9928123464348813,
+"error": 0.011265374033850865
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.023346731111683266
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.008951197279532652
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9984249686026672,
+"error": 0.009144145939116463
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9969222479781341,
+"error": 0.009466511330455719
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9928123464348813,
+"error": 0.01138715385846138
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.023989332387569475
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.008558838252622923
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9984249686026672,
+"error": 0.009565645738058275
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9969222479781341,
+"error": 0.009829006701542204
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9928123464348813,
+"error": 0.011725470391219215
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.020786853171541116
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.008966743463444287
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9984249686026672,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9969222479781341,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9928123464348813,
+"error": null
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.020195544484332775
+},
+{
+"system": "kuramoto",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.008444438825609477
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9903354978093875,
+"error": 0.013482520655402511
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9902382984922795,
+"error": 0.015376919686476326
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9899563402517167,
+"error": 0.02152368393280207
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.3850789107126042
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.01408148570704088
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9903354978093875,
+"error": 0.022573755936864864
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9902382984922795,
+"error": 0.025860091600140044
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9899563402517167,
+"error": 0.031290693924586645
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.19164600243583277
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.024619198302327134
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9903354978093875,
+"error": 0.026178555291363936
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.7021624200659282,
+"error": 22360.620242401877
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9899563402517167,
+"error": 0.03640235231280881
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.15663600590796214
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 1600691756.4905462
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9903354978093875,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 110363.29259269167,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9899563402517167,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.1852410150037661
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 5.904457008818598e+70
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9894518488803304,
+"error": 0.019139071996064197
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9893542137106496,
+"error": 0.021220912244512644
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9891162966901246,
+"error": 0.02831379677760801
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.10204393606932767
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.023546968252500695
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9894518488803304,
+"error": 0.02291555156191176
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9893542137106496,
+"error": 0.025097393568396926
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9891162966901246,
+"error": 0.029930331118206723
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.19079649273990398
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.025265765219617427
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9894518488803304,
+"error": 0.02418979851821453
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.4996380958435938,
+"error": 7733.808141544582
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9891162966901246,
+"error": 0.03166621006439765
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.175394092538347
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 3.066676209585009e+20
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9894518488803304,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 38665.393076443026,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9891162966901246,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.19611453441837037
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9899157231731804,
+"error": 0.018135005302343393
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9898368123945447,
+"error": 0.021862501213630994
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9896073839958351,
+"error": 0.0316323991757579
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.10817689481574039
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.024834524267715142
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9899157231731804,
+"error": 0.018815350484804347
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9898368123945447,
+"error": 0.021635108424344445
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9896073839958351,
+"error": 0.028164009553472633
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.15688443368911814
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.024092219587666483
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9899157231731804,
+"error": 0.02275435102761594
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.968740022579418,
+"error": 84157122.99686494
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9896073839958351,
+"error": 0.03180881794822962
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.1943582127459135
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 5.2821356741409704e+16
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9899157231731804,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 187730.190770739,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9896073839958351,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.18762697937821138
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.645080127149106e+71
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.990216810267695,
+"error": 0.029610790443890794
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9901420242129275,
+"error": 0.030906224898161545
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9898936719982702,
+"error": 0.0368257855512112
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.1412324934711451
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.020561560707626204
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.990216810267695,
+"error": 0.02902421668878407
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9901420242129275,
+"error": 0.03280303721702194
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9898936719982702,
+"error": 0.03701861898504882
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.17762099297331962
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.028719371026065914
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.990216810267695,
+"error": 0.024077901308660193
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 2.9326688878966176,
+"error": 2865163173614070.5
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9898936719982702,
+"error": 0.032783688924152045
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.15252935730181824
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 1.0666444371671777e+20
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.990216810267695,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 24850.354711435175,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9898936719982702,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.1797563798638315
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 7.243992083465928e+65
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9906406008989543,
+"error": 0.04499188349672903
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9905771676222244,
+"error": 0.04695207637567231
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.990333857399286,
+"error": 0.052193097583038736
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.14384195656383467
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.03333194664678164
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9906406008989543,
+"error": 0.03520021272285385
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9905771676222244,
+"error": 0.03858135056796284
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.990333857399286,
+"error": 0.04633244366470463
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.17714149915003163
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.029935626315324194
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9906406008989543,
+"error": 0.029279127486807145
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 4.796205310593972,
+"error": 2.7655431432833854e+21
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.990333857399286,
+"error": 0.036980065365599085
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.1960409552184457
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 5.24613258827876e+34
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9906406008989543,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 5241.343188679922,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.990333857399286,
+"error": null
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.17815624117225753
+},
+{
+"system": "radiation",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.043086591287557e+68
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9906722869773427,
+"error": 0.012245708977723565
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.990623811400663,
+"error": 0.013614741720422674
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9904957572039372,
+"error": 0.017431854018761166
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.015063161922010878
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.014884342821750456
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9906722869773427,
+"error": 0.015588947904617713
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.990623811400663,
+"error": 0.017318438667835223
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9904957572039372,
+"error": 0.021181184066539092
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.02499163692224726
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.017182558990471556
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9906722869773427,
+"error": 0.020673220856202094
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.990623811400663,
+"error": 0.02251811931971996
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9904957572039372,
+"error": 0.026019505709660527
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.03134513447594908
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.01996764612188208
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9906722869773427,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.990623811400663,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9904957572039372,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.027985686821310505
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.019525526835561094
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9897611626401697,
+"error": 0.013885499092942144
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9896970862691474,
+"error": 0.01593111109442342
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9895964589545281,
+"error": 0.02073085555853577
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.028504079175806458
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.018600831470027633
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9897611626401697,
+"error": 0.015366397230710422
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9896970862691474,
+"error": 0.016915611032037734
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9895964589545281,
+"error": 0.02054971500089909
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.021595140138140276
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.018055952677280697
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9897611626401697,
+"error": 0.01689770222094156
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9896970862691474,
+"error": 0.018824999959616045
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9895964589545281,
+"error": 0.022040290533933773
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.025435794841288852
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.018220084450450792
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9897611626401697,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9896970862691474,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9895964589545281,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.024759745432089156
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.020266458835209472
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9899228342041989,
+"error": 0.01568875092096921
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.989872171755842,
+"error": 0.02253524036057835
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9897722167609879,
+"error": 0.03184107733010159
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.021845099723572473
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.021298440445337515
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9899228342041989,
+"error": 0.016269186215462948
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.989872171755842,
+"error": 0.016864087439875327
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9897722167609879,
+"error": 0.018442222974523453
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.022963130922799658
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.023076331509124217
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9899228342041989,
+"error": 0.01810933572493762
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.989872171755842,
+"error": 0.020665522903795305
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9897722167609879,
+"error": 0.024661872351532794
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.02482229462439149
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.01970511225406498
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9899228342041989,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.989872171755842,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9897722167609879,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.02618465422505027
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.019802023069307163
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9903367852327553,
+"error": 0.043677674587008226
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9902831841659927,
+"error": 0.0457434532569957
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9901835389138198,
+"error": 0.04960924481989448
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.0569193358523216
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.03576651825428626
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9903367852327553,
+"error": 0.01982757032032486
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9902831841659927,
+"error": 0.022658015218317257
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9901835389138198,
+"error": 0.02619535686946205
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.02490413036702423
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.019951685901172193
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9903367852327553,
+"error": 0.017634977727767277
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9902831841659927,
+"error": 0.02039644951141788
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9901835389138198,
+"error": 0.02416793777524844
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.024091506818701154
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.01905143162720277
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9903367852327553,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9902831841659927,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9901835389138198,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.025490929980046404
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.01873126024402545
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9905232694567806,
+"error": 0.051500896499933606
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9904709767630184,
+"error": 0.05445708758455999
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9903438890323476,
+"error": 0.05960542024573487
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.046959041729934266
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.04263324408592436
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9905232694567806,
+"error": 0.023254154041279434
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9904709767630184,
+"error": 0.02570768148339814
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9903438890323476,
+"error": 0.030343065005007695
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.03174679105827264
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.021011226226226382
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9905232694567806,
+"error": 0.019852653702422406
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9904709767630184,
+"error": 0.022362408046587273
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9903438890323476,
+"error": 0.026757776393467988
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.02946199673324689
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.01956581146274426
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9905232694567806,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9904709767630184,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9903438890323476,
+"error": null
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.026783040506416098
+},
+{
+"system": "radiation",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.018578433985153645
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.028557751565079,
+"error": 0.004018167447404327
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.0292954706955324,
+"error": 0.0038843351861788176
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999999975853,
+"error": 0.003841168819183043
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.9430129205004776
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.005696121474190843
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.028557751565079,
+"error": 0.12787890526825074
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.0292954706955324,
+"error": 0.008033176879447625
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999999975853,
+"error": 0.0061154632364749896
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.8963842534029127
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.017026817621096434
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.028557751565079,
+"error": 0.30971545612484686
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0292954706955324,
+"error": 0.05649617401934281
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999999975853,
+"error": 0.08576522689727994
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.9275773263799219
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.17386706191323004
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.028557751565079,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0292954706955324,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999999975853,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.9106722907755891
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.5679225424678325e+33
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0134977474711218,
+"error": 0.0033205423019444453
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.0147964536383614,
+"error": 0.00426387974654734
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 1.0,
+"error": 0.004363245676138241
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.8727014141994294
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.003665709442108983
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0134977474711218,
+"error": 0.11919353489160821
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.0147964536383614,
+"error": 0.010679126700508785
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 1.0,
+"error": 0.011365395587063797
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.8910490999263887
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.004782946715906994
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0134977474711218,
+"error": 0.23322897153374278
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0147964536383614,
+"error": 0.09536753244927598
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 1.0,
+"error": 0.2047277594540741
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.883719682907695
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 6036895.477779388
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0134977474711218,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0147964536383614,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 1.0,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.908365111765694
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 4.041768259202057e+28
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.014030388964608,
+"error": 0.002639170645741394
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.0167631448587264,
+"error": 0.0037541130128921595
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999999280718,
+"error": 0.005041390900309244
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.8611904052889576
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0035436748832735065
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.014030388964608,
+"error": 0.19258958860982456
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.0167631448587264,
+"error": 0.012687566356449137
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999999280718,
+"error": 0.02164612685871984
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.8771659123275026
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.015329765620688607
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.014030388964608,
+"error": 0.2223348606401459
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0167631448587264,
+"error": 0.04225237245656456
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999999280718,
+"error": 0.11316678093981726
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.9099417619052659
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.06723614733604963
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.014030388964608,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0167631448587264,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999999280718,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.9558963163990633
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 2.5559117252630912e+33
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.005073318290928,
+"error": 0.0040220294007072355
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.0109765867858695,
+"error": 0.004215319755516739
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999913385935,
+"error": 0.003878111263174852
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.7367877646488533
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.004514736678972058
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.005073318290928,
+"error": 0.35905304751597
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.0109765867858695,
+"error": 0.024568583865272407
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999913385935,
+"error": 0.03627644377533432
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.9774860312024354
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.008431291236053252
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.005073318290928,
+"error": 0.2999451823094235
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0109765867858695,
+"error": 0.0800845456610783
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999913385935,
+"error": 0.12969466506966912
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.9054732411095432
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.13344465238629247
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.005073318290928,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0109765867858695,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999913385935,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.9557378175219545
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 1.527271238395855e+22
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0253231048309244,
+"error": 0.013574906299455384
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.023122687456,
+"error": 0.016118931473196405
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999991119243,
+"error": 0.01859686102104216
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.9126826904493028
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.014899922457387228
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0253231048309244,
+"error": 0.31140251443530603
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.023122687456,
+"error": 0.042355353053119715
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999991119243,
+"error": 0.02393718138586737
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.8998381340804081
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.015621800677918142
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0253231048309244,
+"error": 0.26098807515787964
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.023122687456,
+"error": 0.11438794576160612
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999991119243,
+"error": 0.03320782224614883
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.8759047384849726
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.06995112659379263
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0253231048309244,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1457.0666902065977,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999991119243,
+"error": null
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.8625272137201724
+},
+{
+"system": "swing",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 1.3092062622506508e+50
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0008651412110474,
+"error": 0.0011857131205631108
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9970793104053332,
+"error": 0.0011950031947233427
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9972084843429208,
+"error": 0.0011922754366724781
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.1159834472321328
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.003602419574552378
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0008651412110474,
+"error": 0.002342682305393282
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9970793104053332,
+"error": 0.002317909130616713
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9972084843429208,
+"error": 0.002318756457126032
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.16724535564510082
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.003764902926813051
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0008651412110474,
+"error": 0.0028603781205902446
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9970793104053332,
+"error": 0.0028437271729620677
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9972084843429208,
+"error": 0.0028455692661174866
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.1353355516501119
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.004811574766535997
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0008651412110474,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9970793104053332,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9972084843429208,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.15576771584742793
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.004423899226653433
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9970087388184702,
+"error": 0.0032076431681914482
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9974861079981091,
+"error": 0.003216902771034487
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9973030693878578,
+"error": 0.0032194110225332714
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.2674349548279984
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0034575039685445425
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9970087388184702,
+"error": 0.002241030925787056
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9974861079981091,
+"error": 0.0022368709688661173
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9973030693878578,
+"error": 0.002235085700666747
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.1440314810070556
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0027467983982713824
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9970087388184702,
+"error": 0.002545312444590264
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9974861079981091,
+"error": 0.0025429040078056467
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9973030693878578,
+"error": 0.002541530574289472
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.15546669442686178
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.0028681094869853147
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9970087388184702,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9974861079981091,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9973030693878578,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.14233999730390104
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.00301245525418511
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.000724609894498,
+"error": 0.004515165448682809
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 1.002120568602436,
+"error": 0.004504885029018428
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9999999535608363,
+"error": 0.0045403202825527265
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.12613255469085488
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0043459400124567435
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.000724609894498,
+"error": 0.003298116842320486
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 1.002120568602436,
+"error": 0.0033027189146467816
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9999999535608363,
+"error": 0.003283203871471197
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.14440453810910214
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0034351123090103435
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.000724609894498,
+"error": 0.0032251736990871623
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.002120568602436,
+"error": 0.003214985568458127
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9999999535608363,
+"error": 0.0032237561396261357
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.16029251506610923
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.00354210668403044
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.000724609894498,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.002120568602436,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9999999535608363,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.1463264129792766
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0033609750147312453
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0018743664361904,
+"error": 0.00869323340051284
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9963955422789049,
+"error": 0.00817163769101581
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9966928660229308,
+"error": 0.008031166544683364
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.3357387343924257
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.00896770423884427
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0018743664361904,
+"error": 0.0027972982636140114
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9963955422789049,
+"error": 0.0028359040863011474
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9966928660229308,
+"error": 0.0028417136429501125
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.16995460022962544
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.00318318436683339
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0018743664361904,
+"error": 0.004721960097524415
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9963955422789049,
+"error": 0.004720517077687177
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9966928660229308,
+"error": 0.004722084678559417
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.14966475550486702
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.004901723128476058
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0018743664361904,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9963955422789049,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9966928660229308,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.15517635397869767
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0029245760833667
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 1.0004841776054447,
+"error": 0.0048156569376953135
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9975920826064133,
+"error": 0.00483531839422257
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9970599136262065,
+"error": 0.004841567486187062
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.1930294566401961
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.005161190966991848
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 1.0004841776054447,
+"error": 0.0042525768866815555
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9975920826064133,
+"error": 0.004249115485077123
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9970599136262065,
+"error": 0.004256527834786186
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.1661097427929573
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.004650762007377379
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 1.0004841776054447,
+"error": 0.0037048128486164055
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9975920826064133,
+"error": 0.0037025260625427013
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9970599136262065,
+"error": 0.003700653348393834
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.16140576053154548
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.0043506068967899695
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 1.0004841776054447,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9975920826064133,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9970599136262065,
+"error": null
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.14451643956414428
+},
+{
+"system": "swing",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.003447652135087392
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.994196633094899,
+"error": 0.0005640609176502518
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9942213176945731,
+"error": 0.0005522879365996764
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9941105016883061,
+"error": 0.0005784936704218806
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.07996203931093167
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0006429353215411568
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9944640872677274,
+"error": 0.0011678195340186163
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9953796084713625,
+"error": 0.0009042649369765973
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9945870263309381,
+"error": 0.000930135261081566
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.1251810156934336
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0011301300167870152
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9944640872677274,
+"error": 0.0012062661483714986
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.997176334064684,
+"error": 0.0008871666032190884
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9947292256638673,
+"error": 0.0008875056830940464
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.10844966160080168
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 5.479959947528118e+23
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9944640872677274,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.002865242483462,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9948101060262761,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.12444812546068887
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 4.2426495160460315e+64
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9939736238482254,
+"error": 0.0009421106593677466
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9939280879463205,
+"error": 0.0009714225414850174
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9940859357662081,
+"error": 0.0009281926224591457
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.08556488068825785
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0008803569123144698
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9939736231864174,
+"error": 0.001014180485012467
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9939280775504564,
+"error": 0.0009442481495400506
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.994333394972853,
+"error": 0.0009162775565823095
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.1281415525691263
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0009477612267448722
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9939735740700288,
+"error": 0.001040828186123992
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9939280757429122,
+"error": 0.0010274773475184612
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9943348499782866,
+"error": 0.0008642763328943897
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.1192707033590159
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 36724079.75160943
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9939736124243723,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9939278591712791,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.994334850706211,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.12771364575478336
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 5.387428287044372e+69
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.994045442099743,
+"error": 0.0006209019053419774
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9941111020598902,
+"error": 0.0005298623165863308
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9940853398355448,
+"error": 0.0007119887628786808
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.09620407201167518
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0008535244222013338
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9946391788384502,
+"error": 0.0008010340523678295
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9947534338369736,
+"error": 0.0007168768397064831
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9946020967821405,
+"error": 0.0006963251004399458
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.11016552364568503
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0007394280914149834
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9946391788384502,
+"error": 0.0013677290769947106
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9953530139911849,
+"error": 0.0012545593462409293
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9947011594279187,
+"error": 0.0012297212442472817
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.14224258991317756
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 4.624941017588576e+19
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9946391788384502,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.0123645657522022,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9947013432085221,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.13040747294268012
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9945390966316472,
+"error": 0.0017225424557050773
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.994173241396064,
+"error": 0.0016655828816743838
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.994124480089034,
+"error": 0.0016962727119287538
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.15738689521762228
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0018402077083016478
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9945390966316472,
+"error": 0.0012219232586192445
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9945277750790892,
+"error": 0.0008883746846577174
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9942100698065639,
+"error": 0.0008850918161958172
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.12107273805434514
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0009577428281872848
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9945390966316472,
+"error": 0.0014183859333909326
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.995585762389169,
+"error": 0.0010934010193744022
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9942100685037906,
+"error": 0.0010768980121026363
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.1226933625743995
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 2.463577885282657e+21
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9945390966316472,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9993374584147959,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9942100699517016,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.11666006769884858
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 1.9177072797610517e+62
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9950400056501141,
+"error": 0.0005824369402027266
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9947282645919803,
+"error": 0.0005842580595561215
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9940401250579168,
+"error": 0.0006457439201050344
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.10159654204591678
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0008037723849141901
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9950400056501141,
+"error": 0.0009490814161739655
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9999906330016392,
+"error": 0.0008414578505875861
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9940581733445759,
+"error": 0.0008420217696926409
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.12492366795415615
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0010001924501895011
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9950400056501141,
+"error": 0.0012646772508488344
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 1.0096607673857563,
+"error": 0.00125390841085724
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9940581753082074,
+"error": 0.001056948640209105
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.11483012647149608
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 11088574380.797312
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9950400056501141,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 1.1446773331059867,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9940581736698748,
+"error": null
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.1294522714941923
+},
+{
+"system": "circuit",
+"family": "hubs-2.1",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9933952315363654,
+"error": 0.0003350583567985425
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9935533193138001,
+"error": 0.0003333947336577106
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9932668600646073,
+"error": 0.0003346460206055202
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 64,
+"error": 0.008586854867888273
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0005227119936522569
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9933952315363654,
+"error": 0.0004201829972655532
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9936128425212234,
+"error": 0.00040963178315904606
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9933003640913166,
+"error": 0.00042213236738088876
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 256,
+"error": 0.007388103911806132
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0005604658560939685
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9933952315363654,
+"error": 0.0004117896042001194
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9935921186455218,
+"error": 0.00040755357633904144
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9932888368646215,
+"error": 0.00041463631482632746
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.006333183207886937
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.0005340825142155226
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9933952315363654,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.993585600335344,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9932851808531872,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.005770385460246541
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 0,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0005571514935906709
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9931454502404051,
+"error": 0.00038726705372019523
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9931568194994647,
+"error": 0.000400474924753467
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9930565602450611,
+"error": 0.0003671027693444605
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 64,
+"error": 0.005470939914259014
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0005262483936976287
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9931556055690202,
+"error": 0.00047520919863890815
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9931675576861206,
+"error": 0.000482183589994551
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9930675434264887,
+"error": 0.0004924357125030988
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 256,
+"error": 0.006689992135340706
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0007036920732332457
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9932165706530407,
+"error": 0.00047133787155052934
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9932713831195664,
+"error": 0.0004705167357943945
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9931804647501145,
+"error": 0.00048004460611172407
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.00654632864725533
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.000700595629860654
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9932053150110307,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9932206695074973,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9931231804726918,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.005383913403293524
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 1,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0007001827156087728
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9931254241131409,
+"error": 0.0003176830824604329
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9931248985170082,
+"error": 0.00030963266134358846
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9931620246114042,
+"error": 0.0003122898453892865
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 64,
+"error": 0.005572237213123159
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 64,
+"error": 0.00038124588526287575
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.993163408492474,
+"error": 0.0003229098705873146
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9931622154970858,
+"error": 0.0003291171228703144
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.993216847316066,
+"error": 0.00032607031796067756
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 256,
+"error": 0.006336139877979713
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 256,
+"error": 0.00039925368282416903
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9931882149883159,
+"error": 0.0005011134888067857
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9931863655992886,
+"error": 0.0004984538741338816
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9932557990148427,
+"error": 0.0004996635679194562
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.006770224787118501
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.0005502639408056928
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9932093607491839,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9932298263444241,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.9933396591561777,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.00581484918203924
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 2,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0005044706963442959
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9931832500539692,
+"error": 0.00040200315561748684
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9931501954453146,
+"error": 0.0003697529613734286
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9931199895263367,
+"error": 0.0004025758175102954
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 64,
+"error": 0.010562980937768864
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0007507128480617422
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9932581640086002,
+"error": 0.00032572924587152374
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9932009908040931,
+"error": 0.0003364547728122754
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9931751732009716,
+"error": 0.0003325474641003528
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 256,
+"error": 0.008075482258764229
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 256,
+"error": 0.0004329095134844475
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9933845811753479,
+"error": 0.000350013552531006
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9932760035981439,
+"error": 0.00035082169799727843
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9932592003111828,
+"error": 0.00035823155173487993
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.007721534886212958
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.000522927646375309
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9935771722048744,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9933657113111755,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.993365884098017,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.0075910656493793395
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 3,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0006062201468913104
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 64,
+"growth": 0.9934029376994465,
+"error": 0.00036096174018287796
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 64,
+"growth": 0.9931087517417592,
+"error": 0.0003640184778740431
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 64,
+"growth": 0.9932268062503993,
+"error": 0.0003752300196814567
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 64,
+"error": 0.009837838951120583
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 64,
+"error": 0.0006312694194789526
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 256,
+"growth": 0.9931275227734438,
+"error": 0.00044747140401321043
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 256,
+"growth": 0.9930257739551995,
+"error": 0.00045117362676650125
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 256,
+"growth": 0.9930874304681905,
+"error": 0.0004749094112563577
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 256,
+"error": 0.004720750269183286
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 256,
+"error": 0.000954947292271987
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 1024,
+"growth": 0.9934254072276846,
+"error": 0.0004954407765162119
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 1024,
+"growth": 0.9931423995315561,
+"error": 0.0004988336575487991
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 1024,
+"growth": 0.9933026020433222,
+"error": 0.0005236774592917222
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 1024,
+"error": 0.005786338804689454
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 1024,
+"error": 0.0009597516546590472
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "clamped",
+"nodes": 4096,
+"growth": 0.9934254072276846,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "rate, two hops",
+"nodes": 4096,
+"growth": 0.9931506361193327,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "dissipative, two hops",
+"nodes": 4096,
+"growth": 0.993325949029775,
+"error": null
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "normalized",
+"nodes": 4096,
+"error": 0.005585183552568157
+},
+{
+"system": "circuit",
+"family": "mesh",
+"seed": 4,
+"model": "with stars",
+"nodes": 4096,
+"error": 0.0009445443610566733
+}
+]

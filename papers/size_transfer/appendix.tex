@@ -1,0 +1,63 @@
+\appendix
+\section{The two dissipative forms}
+\label{app:forms}
+
+Let $M$ denote the constant matrix $J - S$ of the energy form and $W_k = J_k - S_k$ those of the flow form. For any skew-symmetric $J$ and positive semidefinite $S$, the symmetric part of $J - S$ is negative semidefinite.
+
+\begin{proposition}
+The linearized swing equation (Equation~\ref{eq:swing}) with $\kappa > 0$ and $\eta \ge 0$ does not have the flow form.
+\end{proposition}
+\begin{proof}
+Suppose $R_0 = W_0 Q$ and $R_1 = W_1 Q$. The kernel of $Q$ is contained in the kernels of $R_0$ and $R_1$, the intersection of which is $\{0\}$, so $Q$ is positive definite. Then $W_1 = R_1 Q^{-1}$ has the entries $(0, 0)$ in its first row and $-\kappa a$ in its lower left corner, where $a > 0$ is the upper left entry of $Q^{-1}$. The symmetric part of $W_1$ has a zero on the diagonal in a row with a nonzero entry and is thus indefinite, which is a contradiction.
+\end{proof}
+
+\begin{proposition}
+\label{prop:circuit}
+Let $R_0 = \bigl(\begin{smallmatrix} -a & -1 \\ \varepsilon & -r \end{smallmatrix}\bigr)$ and $R_1 = \mathrm{diag}(-g, 0)$ with $a, \varepsilon, r, g > 0$. This generator has the flow form, and it has the energy form only if $r^2 \ge \varepsilon$.
+\end{proposition}
+\begin{proof}
+With $Q = \mathrm{diag}(1, 1/\varepsilon)$, $W_0 = \bigl(\begin{smallmatrix} -a & -\varepsilon \\ \varepsilon & -\varepsilon r \end{smallmatrix}\bigr)$, and $W_1 = \mathrm{diag}(-g, 0)$, both symmetric parts are negative semidefinite, which proves the first statement. For the second, suppose $R_0 = M Q_0$ and $R_1 = M Q_1$. Since $\det R_0 = ar + \varepsilon > 0$, $M$ is invertible. The symmetric part of $N = M^{-1}$ is negative semidefinite as well, since $y^\top N y = z^\top M z$ with $z = Ny$, and $N R_0 = Q_0$ and $N R_1 = Q_1$ are symmetric and positive semidefinite. It remains to show that such a matrix $N$ is zero if $r^2 < \varepsilon$, which contradicts its invertibility. By the symmetry of $N R_1$, the lower left entry of $N$ is zero, so that $N = \bigl(\begin{smallmatrix} -n_1 & n_{12} \\ 0 & -n_2 \end{smallmatrix}\bigr)$ with $n_1, n_2 \ge 0$ and $4 n_1 n_2 \ge n_{12}^2$. The symmetry of $N R_0$ gives $n_1 - n_{12}\,r = -n_2\,\varepsilon$, or $n_{12} = (n_1 + n_2\varepsilon)/r$. Hence $4 n_1 n_2 r^2 \ge (n_1 + n_2 \varepsilon)^2 \ge 4 n_1 n_2 \varepsilon$, so that $n_1 n_2 = 0$ if $r^2 < \varepsilon$. Then $n_{12} = 0$ and thus $n_1 = n_2 = 0$.
+\end{proof}
+
+The first statement also holds for an upper right entry of $-b$ with $b > 0$, for which $Q = \mathrm{diag}(1, b/\varepsilon)$. The generator is that of the circuit system in Section~\ref{sec:setup} after linearization, with $\varepsilon = 0.1$ and $r = 0.05$, so that $r^2 < \varepsilon$. The two forms together do not cover all stable generators either:
+
+\begin{proposition}
+Consider a system with four channels, the generator of which consists of the generators of the two propositions above as diagonal blocks, with $r^2 < \varepsilon$. It has no growing mode for any $\lambda \ge 0$ but neither the energy form nor the flow form.
+\end{proposition}
+\begin{proof}
+The first statement holds for each block by Theorem~\ref{thm:dissipative}. Let $\mathrm{s}$ and $\mathrm{c}$ denote the channels of the two blocks. If $R_0 = W_0 Q$ and $R_1 = W_1 Q$, $Q$ is positive definite as in the first proof, and the block $(\mathrm{s}, \mathrm{s})$ of $W_1 = R_1 Q^{-1}$ is the product of the matrix $R_1$ of the swing equation and a positive definite matrix, which leads to the same contradiction. If $R_0 = M Q_0$ and $R_1 = M Q_1$, $M$ is invertible, since $R_0 + \lambda R_1$ is invertible for $\lambda > 0$. With $N = M^{-1}$ as before, the block $N_{\mathrm{cc}}$ satisfies the conditions of the second proof and is therefore zero. As the symmetric part of $N$ is negative semidefinite and its block $(\mathrm{c}, \mathrm{c})$ is zero, $N_{\mathrm{sc}} = -N_{\mathrm{cs}}^\top$. Likewise, the block $(\mathrm{c}, \mathrm{c})$ of the positive semidefinite matrix $Q_0 = N R_0$ is zero, and so is its block $(\mathrm{s}, \mathrm{c})$, which is the product of $N_{\mathrm{sc}}$ and an invertible matrix. Hence $N_{\mathrm{sc}}$ and $N_{\mathrm{cs}}$ are zero, in contradiction to the invertibility of $N$.
+\end{proof}
+
+This generator has the form of Equation~\ref{eq:dissipative} if both $S$ and $Q$ depend on $\lambda$ to first order, as the terms of second order vanish. Such a combination was not needed for the systems examined here.
+
+\section{Experimental details}
+\label{app:details}
+
+\paragraph{Random graphs.} For an exponent $\gamma$, node weights $w_i = u_i^{-1/(\gamma-1)}$ with $u_i$ uniform on $(0, 1]$ were scaled to a mean of 10 and cut off at $\sqrt{10\,n}$. A total of $5n$ pairs of nodes were drawn, with each end selected with a probability proportional to its weight. Each node that was not drawn was connected to one node drawn in the same way, and self-loops and duplicates were then removed. The resulting mean degree is 7.7-8.9 at 64 nodes and 9.4-10.0 at 4096 nodes, depending on $\gamma$. A few small components can remain, so that not all graphs are connected.
+
+\paragraph{Initial states.} Initial states were independent between nodes: standard normal for diffusion, uniform on $(-1.5, 1.5)$ for Kuramoto oscillators, uniform on $(0.2, 1.5)$ for radiative loss, normal with standard deviations of 0.2 (angle) and 0.6 (frequency) for swing and of 1 (voltage) and 0.3 (current) for circuit, and uniform on $(0, 1)$ for transport.
+
+\paragraph{Linear models.} Step models used a relative ridge weight of $10^{-8}$, the default of the software. The other models were initialized with a regression of the finite differences $(X_{t+1} - X_t)/\Delta t$ on the averages of consecutive snapshots. For each form of the dissipative rate model, the generators closest to the result of this regression were first determined from eight random initializations; the best three were improved with 40 iterations of the L-BFGS method, and the best of these with up to 500 iterations. In the local fit, each of the three was improved with up to 500 iterations. The shift-invariant model was started from the finite-difference estimate and from the results of both other rate models, and the unconstrained model with two hops also from that of the constrained one. The trial forecast in Section~\ref{sec:results} started from independent standard normal states. The maximum in Equation~\ref{eq:rule} was evaluated on a grid of 400 eigenvalues, and $\lambda_{\mathrm{c}}$ on a logarithmic grid of 6000 values between 0.1 and $10^6$.
+
+\paragraph{Pieces of real networks.} A random walk started from a random node and returned to it with a probability of 0.1 per step until 64 distinct nodes had been visited. The training graph consists of these nodes and all links among them. In the second setting of Section~\ref{sec:networks}, the eight pieces were recorded in a single simulation of the complete network, with independent noise in each piece for nodes that belong to several of them. In the clamped step for pieces, the factor for each graph mode is evaluated in the eigenbasis of the complete network. In the third setting, the walk may pass through the largest hub, but the hub is not recorded. Forecasts for which the generator is too large for the sparse exponential were computed in the eigenbasis of the graph. An implicit step for which the linear solver did not converge was counted as a failure.
+
+\paragraph{Neural simulators.} The transport system was integrated with ten Runge-Kutta steps per interval. The functions $f$ and $g$ had two hidden layers of 32 units with hyperbolic tangent activation. States were divided by the standard deviation of the training states. Each network was trained for 800 updates of the Adam method \citep{kingma2015adam} with a one-cycle schedule and a maximum learning rate of 0.01. An update used three random snapshots of all eight training graphs. Training noise had a standard deviation of 2\% of that of the states unless stated otherwise. The adapted solver used $\max(2, \lceil 2 d_{\max} \Delta t / 1.5 \rceil)$ steps of the classical Runge-Kutta method per interval.
+
+\paragraph{Real networks.} Table~\ref{tab:networks} lists the networks. The import graphs were extracted from the source files of the stated versions, and the largest connected component was kept.
+
+\begin{table}[h]
+  \centering
+  \caption{Real networks. The last column is the median over 25 fits (five systems, five seeds) of the largest Laplacian eigenvalue among the training graphs.}
+  \label{tab:networks}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    Network & Nodes & Links & Largest degree & $\lambda_{\max}$ & $\lambda_{\max}$, training \\
+    \midrule
+    torch 2.13.0 & 2147 & 11228 & 1393 & 1394 & 57 \\
+    sympy 1.14.0 & 1434 & 13105 & 568 & 569 & 47 \\
+    torch-geometric 2.8.0.post1 & 649 & 1919 & 256 & 257 & 45 \\
+    scipy 1.18.0 & 921 & 2762 & 200 & 201 & 33 \\
+    IEEE 118-bus & 118 & 179 & 9 & 10 & 10 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
