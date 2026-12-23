@@ -1,0 +1,1828 @@
+{
+"reference": [
+{
+"network": "torch 2.13.0",
+"system": "diffusion",
+"seed": 0,
+"error": 1.8233632975236352e-22,
+"hub": 2.9609201102010534e-21
+},
+{
+"network": "torch 2.13.0",
+"system": "diffusion",
+"seed": 1,
+"error": 1.316644838697992e-22,
+"hub": 4.4911104976281275e-23
+},
+{
+"network": "torch 2.13.0",
+"system": "diffusion",
+"seed": 2,
+"error": 2.4229991560885545e-22,
+"hub": 1.6947114139029102e-20
+},
+{
+"network": "torch 2.13.0",
+"system": "diffusion",
+"seed": 3,
+"error": 3.147268692628745e-22,
+"hub": 7.004584515629906e-22
+},
+{
+"network": "torch 2.13.0",
+"system": "diffusion",
+"seed": 4,
+"error": 2.335919990743836e-22,
+"hub": 7.368028764482911e-22
+},
+{
+"network": "torch 2.13.0",
+"system": "kuramoto",
+"seed": 0,
+"error": 1.5813347575552725e-15,
+"hub": 4.722440825321465e-15
+},
+{
+"network": "torch 2.13.0",
+"system": "kuramoto",
+"seed": 1,
+"error": 6.815186341154577e-16,
+"hub": 7.363582771297628e-16
+},
+{
+"network": "torch 2.13.0",
+"system": "kuramoto",
+"seed": 2,
+"error": 1.4273771313759768e-15,
+"hub": 1.1164565921572387e-13
+},
+{
+"network": "torch 2.13.0",
+"system": "kuramoto",
+"seed": 3,
+"error": 1.2271541166779668e-15,
+"hub": 6.858876209447284e-16
+},
+{
+"network": "torch 2.13.0",
+"system": "kuramoto",
+"seed": 4,
+"error": 1.8543560743879388e-19,
+"hub": 4.169348151516429e-17
+},
+{
+"network": "torch 2.13.0",
+"system": "radiation",
+"seed": 0,
+"error": 4.3619703459165084e-23,
+"hub": 1.383026737509534e-23
+},
+{
+"network": "torch 2.13.0",
+"system": "radiation",
+"seed": 1,
+"error": 3.413454185875553e-22,
+"hub": 1.0356045874354025e-20
+},
+{
+"network": "torch 2.13.0",
+"system": "radiation",
+"seed": 2,
+"error": 3.991348428142954e-23,
+"hub": 1.1386499070771846e-23
+},
+{
+"network": "torch 2.13.0",
+"system": "radiation",
+"seed": 3,
+"error": 5.487469782164919e-23,
+"hub": 5.148656184867038e-24
+},
+{
+"network": "torch 2.13.0",
+"system": "radiation",
+"seed": 4,
+"error": 3.5788702384820556e-23,
+"hub": 2.001137669725471e-22
+},
+{
+"network": "torch 2.13.0",
+"system": "swing",
+"seed": 0,
+"error": 1.6383325205081762e-10,
+"hub": 3.6016015796981117e-07
+},
+{
+"network": "torch 2.13.0",
+"system": "swing",
+"seed": 1,
+"error": 9.727740839079224e-09,
+"hub": 3.0140577152998334e-07
+},
+{
+"network": "torch 2.13.0",
+"system": "swing",
+"seed": 2,
+"error": 3.856361176020647e-09,
+"hub": 3.488856134694871e-07
+},
+{
+"network": "torch 2.13.0",
+"system": "swing",
+"seed": 3,
+"error": 1.4791714358948345e-09,
+"hub": 3.500606182997559e-07
+},
+{
+"network": "torch 2.13.0",
+"system": "swing",
+"seed": 4,
+"error": 9.872987754831112e-11,
+"hub": 3.6043804250884356e-07
+},
+{
+"network": "torch 2.13.0",
+"system": "circuit",
+"seed": 0,
+"error": 3.045905131087086e-24,
+"hub": 2.4049242528548498e-23
+},
+{
+"network": "torch 2.13.0",
+"system": "circuit",
+"seed": 1,
+"error": 5.040944206333679e-24,
+"hub": 1.2435400887788202e-19
+},
+{
+"network": "torch 2.13.0",
+"system": "circuit",
+"seed": 2,
+"error": 4.389608902591782e-24,
+"hub": 1.238021155752695e-22
+},
+{
+"network": "torch 2.13.0",
+"system": "circuit",
+"seed": 3,
+"error": 3.9637934675057424e-24,
+"hub": 1.5066222443367044e-22
+},
+{
+"network": "torch 2.13.0",
+"system": "circuit",
+"seed": 4,
+"error": 4.507593278870268e-24,
+"hub": 5.900392659452092e-24
+},
+{
+"network": "sympy 1.14.0",
+"system": "diffusion",
+"seed": 0,
+"error": 1.919746995660118e-18,
+"hub": 2.1815843997131005e-16
+},
+{
+"network": "sympy 1.14.0",
+"system": "diffusion",
+"seed": 1,
+"error": 1.467267441951734e-18,
+"hub": 1.7772386530501647e-16
+},
+{
+"network": "sympy 1.14.0",
+"system": "diffusion",
+"seed": 2,
+"error": 2.4355053024562457e-18,
+"hub": 9.118753386930967e-16
+},
+{
+"network": "sympy 1.14.0",
+"system": "diffusion",
+"seed": 3,
+"error": 1.6795560737156936e-18,
+"hub": 3.0201519147201327e-15
+},
+{
+"network": "sympy 1.14.0",
+"system": "diffusion",
+"seed": 4,
+"error": 1.4327246154421164e-18,
+"hub": 7.667971641836955e-18
+},
+{
+"network": "sympy 1.14.0",
+"system": "kuramoto",
+"seed": 0,
+"error": 6.468535879532011e-15,
+"hub": 1.808882805641512e-14
+},
+{
+"network": "sympy 1.14.0",
+"system": "kuramoto",
+"seed": 1,
+"error": 6.507662208715269e-15,
+"hub": 8.358061183699549e-14
+},
+{
+"network": "sympy 1.14.0",
+"system": "kuramoto",
+"seed": 2,
+"error": 4.128927210844672e-15,
+"hub": 6.809086012167161e-13
+},
+{
+"network": "sympy 1.14.0",
+"system": "kuramoto",
+"seed": 3,
+"error": 2.104752930907863e-15,
+"hub": 8.455096629136583e-15
+},
+{
+"network": "sympy 1.14.0",
+"system": "kuramoto",
+"seed": 4,
+"error": 8.135762188972275e-15,
+"hub": 1.7786664673473357e-15
+},
+{
+"network": "sympy 1.14.0",
+"system": "radiation",
+"seed": 0,
+"error": 9.496845969479841e-19,
+"hub": 5.9513665304927865e-18
+},
+{
+"network": "sympy 1.14.0",
+"system": "radiation",
+"seed": 1,
+"error": 8.045457622241937e-19,
+"hub": 1.768527974139527e-17
+},
+{
+"network": "sympy 1.14.0",
+"system": "radiation",
+"seed": 2,
+"error": 9.150430668922404e-19,
+"hub": 3.758818160577991e-17
+},
+{
+"network": "sympy 1.14.0",
+"system": "radiation",
+"seed": 3,
+"error": 6.747320174745597e-19,
+"hub": 4.638678796186701e-16
+},
+{
+"network": "sympy 1.14.0",
+"system": "radiation",
+"seed": 4,
+"error": 6.849157751105144e-19,
+"hub": 3.998286803121351e-18
+},
+{
+"network": "sympy 1.14.0",
+"system": "swing",
+"seed": 0,
+"error": 1.1220792952252433e-09,
+"hub": 1.6524087862264955e-07
+},
+{
+"network": "sympy 1.14.0",
+"system": "swing",
+"seed": 1,
+"error": 1.903882124490248e-09,
+"hub": 1.7607011657428123e-07
+},
+{
+"network": "sympy 1.14.0",
+"system": "swing",
+"seed": 2,
+"error": 1.5039576498162066e-09,
+"hub": 1.6807303886558038e-07
+},
+{
+"network": "sympy 1.14.0",
+"system": "swing",
+"seed": 3,
+"error": 1.4362560610444454e-09,
+"hub": 1.7664696862210914e-07
+},
+{
+"network": "sympy 1.14.0",
+"system": "swing",
+"seed": 4,
+"error": 7.143288880693475e-09,
+"hub": 1.5637770969001467e-07
+},
+{
+"network": "sympy 1.14.0",
+"system": "circuit",
+"seed": 0,
+"error": 9.937842958057907e-21,
+"hub": 1.0439242965285717e-20
+},
+{
+"network": "sympy 1.14.0",
+"system": "circuit",
+"seed": 1,
+"error": 1.2184864672407853e-20,
+"hub": 7.576555655213748e-19
+},
+{
+"network": "sympy 1.14.0",
+"system": "circuit",
+"seed": 2,
+"error": 2.1081711108765923e-20,
+"hub": 2.547949969524893e-17
+},
+{
+"network": "sympy 1.14.0",
+"system": "circuit",
+"seed": 3,
+"error": 1.1178740708203425e-20,
+"hub": 3.86252422359173e-19
+},
+{
+"network": "sympy 1.14.0",
+"system": "circuit",
+"seed": 4,
+"error": 4.25951667713485e-19,
+"hub": 2.784752633246039e-16
+}
+],
+"graphs": [
+{
+"family": "hubs-2.1",
+"nodes": 64,
+"graphs": 200,
+"mean_degree": 7.6584375,
+"connected": 195
+},
+{
+"family": "hubs-2.1",
+"nodes": 4096,
+"graphs": 25,
+"mean_degree": 9.4156640625,
+"connected": 4
+},
+{
+"family": "hubs-2.5",
+"nodes": 64,
+"graphs": 200,
+"mean_degree": 8.388125,
+"connected": 198
+},
+{
+"family": "hubs-2.5",
+"nodes": 4096,
+"graphs": 25,
+"mean_degree": 9.84443359375,
+"connected": 22
+},
+{
+"family": "hubs-3.0",
+"nodes": 64,
+"graphs": 200,
+"mean_degree": 8.6875,
+"connected": 199
+},
+{
+"family": "hubs-3.0",
+"nodes": 4096,
+"graphs": 25,
+"mean_degree": 9.9427734375,
+"connected": 24
+},
+{
+"family": "hubs-3.9",
+"nodes": 64,
+"graphs": 200,
+"mean_degree": 8.8875,
+"connected": 199
+},
+{
+"family": "hubs-3.9",
+"nodes": 4096,
+"graphs": 25,
+"mean_degree": 9.9748828125,
+"connected": 25
+},
+{
+"family": "mesh",
+"nodes": 64,
+"graphs": 200,
+"mean_degree": 6.07875,
+"connected": 200
+},
+{
+"family": "mesh",
+"nodes": 4096,
+"graphs": 25,
+"mean_degree": 5.96921875,
+"connected": 25
+}
+],
+"slopes": [
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 5,
+"slope": 0.9647444879669276,
+"largest_difference": 0.837453530324825
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 6,
+"slope": 0.9604983595988001,
+"largest_difference": 1.0167263620613498
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 7,
+"slope": 0.9597803169657613,
+"largest_difference": 1.1377022350222987
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 8,
+"slope": 0.9661644924496645,
+"largest_difference": 1.1182293988255485
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 9,
+"slope": 0.9438050456415606,
+"largest_difference": 1.3220057589671415
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 10,
+"slope": 0.954951786993832,
+"largest_difference": 1.3356410206050404
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 11,
+"slope": 0.9496213817149167,
+"largest_difference": 1.2498783242547722
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 12,
+"slope": 0.9589610787248538,
+"largest_difference": 1.275746285161311
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 13,
+"slope": 0.9524109923808691,
+"largest_difference": 1.3519001826736985
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 14,
+"slope": 0.9613723938608842,
+"largest_difference": 1.15607256389479
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 15,
+"slope": 0.9233988337161599,
+"largest_difference": 1.2766570700682203
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 16,
+"slope": 0.9514042865381618,
+"largest_difference": 1.0901888398366553
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 17,
+"slope": 0.9677297874666562,
+"largest_difference": 1.2471309003743971
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 18,
+"slope": 0.9578613211697088,
+"largest_difference": 1.1014119171355836
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 19,
+"slope": 0.924961143905577,
+"largest_difference": 1.6555528388936729
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 20,
+"slope": 0.9513400442826763,
+"largest_difference": 1.1234277225523326
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 21,
+"slope": 0.9540178675049216,
+"largest_difference": 1.237654962838363
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 22,
+"slope": 0.9537754000286804,
+"largest_difference": 1.2410152822933425
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 23,
+"slope": 0.9689578892995528,
+"largest_difference": 1.172113645896136
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 24,
+"slope": 0.9461371666277,
+"largest_difference": 1.4599456130692228
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 25,
+"slope": 0.9552412418276734,
+"largest_difference": 1.4061537970189226
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 26,
+"slope": 0.946419949030295,
+"largest_difference": 1.603876246191174
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 27,
+"slope": 0.9524578461158658,
+"largest_difference": 1.400820467393597
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 28,
+"slope": 0.9486866538349484,
+"largest_difference": 1.4523891373778757
+},
+{
+"network": "torch 2.13.0",
+"setting": "embedded",
+"seed": 29,
+"slope": 0.9492164981645346,
+"largest_difference": 1.2811715604086138
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 5,
+"slope": 0.9630901402435513,
+"largest_difference": 0.824159772957589
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 6,
+"slope": 0.9503624600623314,
+"largest_difference": 0.9597150022863699
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 7,
+"slope": 0.9449047954444234,
+"largest_difference": 1.1377022350222987
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 8,
+"slope": 0.9764343956907803,
+"largest_difference": 0.7278035773507363
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 9,
+"slope": 0.9336998416850787,
+"largest_difference": 1.3220057589671415
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 10,
+"slope": 0.9446751020299794,
+"largest_difference": 1.3356410206050404
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 11,
+"slope": 0.9413929189207608,
+"largest_difference": 1.2498783242547722
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 12,
+"slope": 0.9447850303010087,
+"largest_difference": 1.275746285161311
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 13,
+"slope": 0.9680778362263893,
+"largest_difference": 0.871067850073524
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 14,
+"slope": 0.9621025700940243,
+"largest_difference": 1.15607256389479
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 15,
+"slope": 0.9740060722539321,
+"largest_difference": 0.6587114878319892
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 16,
+"slope": 0.9586318964617311,
+"largest_difference": 1.0127924836979059
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 17,
+"slope": 0.9530611261306575,
+"largest_difference": 0.9955093089229717
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 18,
+"slope": 0.95730948635595,
+"largest_difference": 1.1014119171355836
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 19,
+"slope": 0.9045434854888168,
+"largest_difference": 1.6555528388936729
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 20,
+"slope": 0.9485887537628297,
+"largest_difference": 1.1234277225523326
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 21,
+"slope": 0.9493647517466476,
+"largest_difference": 1.1268110553860502
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 22,
+"slope": 0.9498269423396928,
+"largest_difference": 1.2410152822933425
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 23,
+"slope": 0.9615771554767727,
+"largest_difference": 1.172113645896136
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 24,
+"slope": 0.922272088065604,
+"largest_difference": 1.4599456130692228
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 25,
+"slope": 0.9516373990891184,
+"largest_difference": 1.1364851480245233
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 26,
+"slope": 0.9489101988842742,
+"largest_difference": 1.603876246191174
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 27,
+"slope": 0.961367457919016,
+"largest_difference": 0.9939164657960472
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 28,
+"slope": 0.9153286012973472,
+"largest_difference": 1.4523891373778757
+},
+{
+"network": "torch 2.13.0",
+"setting": "hidden hub",
+"seed": 29,
+"slope": 0.9355138774021114,
+"largest_difference": 1.2047328037537446
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 5,
+"slope": 0.8980377505421111,
+"largest_difference": 2.0630088380307168
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 6,
+"slope": 0.980820017405421,
+"largest_difference": 0.5903607036326651
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 7,
+"slope": 0.9675306295575227,
+"largest_difference": 1.0588078018285247
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 8,
+"slope": 0.9316352326240323,
+"largest_difference": 1.43519236857352
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 9,
+"slope": 0.9324381512203864,
+"largest_difference": 1.0698374232929169
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 10,
+"slope": 0.9134800048631906,
+"largest_difference": 1.1958645025066539
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 11,
+"slope": 0.9611608775637374,
+"largest_difference": 0.9726093521189099
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 12,
+"slope": 0.970454681201534,
+"largest_difference": 0.8299157255945173
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 13,
+"slope": 0.942760416339641,
+"largest_difference": 1.1685091403357708
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 14,
+"slope": 0.9679134121766774,
+"largest_difference": 0.7753183113830956
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 15,
+"slope": 0.9766931657565999,
+"largest_difference": 0.7885806320428167
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 16,
+"slope": 0.78300038446012,
+"largest_difference": 2.188358888664429
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 17,
+"slope": 0.9727396144181821,
+"largest_difference": 0.7012619724943282
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 18,
+"slope": 0.975485062337425,
+"largest_difference": 0.7109411209795524
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 19,
+"slope": 0.96949465183023,
+"largest_difference": 0.653838459677267
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 20,
+"slope": 0.9839518408896213,
+"largest_difference": 0.47780935703324146
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 21,
+"slope": 0.9683410583147161,
+"largest_difference": 0.8345197884605094
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 22,
+"slope": 0.9724582304248667,
+"largest_difference": 0.883050170336443
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 23,
+"slope": 0.9452903014643317,
+"largest_difference": 1.0826771148118843
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 24,
+"slope": 0.9458977565484957,
+"largest_difference": 1.1641472707727527
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 25,
+"slope": 0.9612697161811684,
+"largest_difference": 1.2670870855858216
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 26,
+"slope": 0.9603032931117335,
+"largest_difference": 1.0059145712606425
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 27,
+"slope": 0.9245198593231264,
+"largest_difference": 1.1893351467393756
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 28,
+"slope": 0.9300651174185056,
+"largest_difference": 1.2765759359172222
+},
+{
+"network": "sympy 1.14.0",
+"setting": "embedded",
+"seed": 29,
+"slope": 0.9627516845014468,
+"largest_difference": 1.0192003549022257
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 5,
+"slope": 0.9031862458429881,
+"largest_difference": 2.0630088380307168
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 6,
+"slope": 0.980820017405421,
+"largest_difference": 0.5903607036326651
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 7,
+"slope": 0.9580406875366987,
+"largest_difference": 1.0588078018285247
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 8,
+"slope": 0.9251047301734647,
+"largest_difference": 1.43519236857352
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 9,
+"slope": 0.9324381512203864,
+"largest_difference": 1.0698374232929169
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 10,
+"slope": 0.9134800048631906,
+"largest_difference": 1.1958645025066539
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 11,
+"slope": 0.9608339328331976,
+"largest_difference": 0.9726093521189099
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 12,
+"slope": 0.9693119546047927,
+"largest_difference": 0.8299157255945173
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 13,
+"slope": 0.942760416339641,
+"largest_difference": 1.1685091403357708
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 14,
+"slope": 0.9674678994407873,
+"largest_difference": 0.7753183113830956
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 15,
+"slope": 0.9766931657565999,
+"largest_difference": 0.7885806320428167
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 16,
+"slope": 0.78300038446012,
+"largest_difference": 2.188358888664429
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 17,
+"slope": 0.9754485877520302,
+"largest_difference": 0.6559101042615759
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 18,
+"slope": 0.975485062337425,
+"largest_difference": 0.7109411209795524
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 19,
+"slope": 0.96949465183023,
+"largest_difference": 0.653838459677267
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 20,
+"slope": 0.9831274814727303,
+"largest_difference": 0.47780935703324146
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 21,
+"slope": 0.9683410583147161,
+"largest_difference": 0.8345197884605094
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 22,
+"slope": 0.959423791043575,
+"largest_difference": 0.883050170336443
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 23,
+"slope": 0.9394799139907096,
+"largest_difference": 1.0826771148118843
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 24,
+"slope": 0.9458977565484957,
+"largest_difference": 1.1641472707727527
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 25,
+"slope": 0.9601349636586889,
+"largest_difference": 1.2670870855858216
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 26,
+"slope": 0.9603032931117335,
+"largest_difference": 1.0059145712606425
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 27,
+"slope": 0.9245198593231264,
+"largest_difference": 1.1893351467393756
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 28,
+"slope": 0.9241748008353029,
+"largest_difference": 1.2765759359172222
+},
+{
+"network": "sympy 1.14.0",
+"setting": "hidden hub",
+"seed": 29,
+"slope": 0.951385142659179,
+"largest_difference": 1.0192003549022257
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 5,
+"slope": 0.9401732059901772,
+"largest_difference": 1.4271975990373962
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 6,
+"slope": 0.9505388247008113,
+"largest_difference": 1.3548996133845137
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 7,
+"slope": 0.9592126874541028,
+"largest_difference": 1.2815447715444823
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 8,
+"slope": 0.9464110042351846,
+"largest_difference": 1.4477684112236007
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 9,
+"slope": 0.9397112901719339,
+"largest_difference": 1.618240518957939
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 10,
+"slope": 0.9395455950643966,
+"largest_difference": 1.5485393420441667
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 11,
+"slope": 0.9627509461910005,
+"largest_difference": 0.971770825389521
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 12,
+"slope": 0.9387662039673789,
+"largest_difference": 1.39159180888359
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 13,
+"slope": 0.9543537317443329,
+"largest_difference": 1.4082448187359797
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 14,
+"slope": 0.9519190728366169,
+"largest_difference": 1.2632177371434004
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 15,
+"slope": 0.956090645067411,
+"largest_difference": 1.544755350594472
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 16,
+"slope": 0.9521200474235316,
+"largest_difference": 1.097409294885652
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 17,
+"slope": 0.955637667076571,
+"largest_difference": 1.6475450698466816
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 18,
+"slope": 0.9511597708816703,
+"largest_difference": 1.6415558467438696
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 19,
+"slope": 0.957813228488884,
+"largest_difference": 1.4069753349899705
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 20,
+"slope": 0.9584003009061378,
+"largest_difference": 1.2562188771458938
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 21,
+"slope": 0.9462300393732227,
+"largest_difference": 1.449837475690205
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 22,
+"slope": 0.9605131763242016,
+"largest_difference": 1.5624811831594367
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 23,
+"slope": 0.9557578463455598,
+"largest_difference": 1.1838404218381104
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 24,
+"slope": 0.9321750041816015,
+"largest_difference": 1.5557533773840686
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 25,
+"slope": 0.9562276801251764,
+"largest_difference": 1.2527425093963753
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 26,
+"slope": 0.9565336325137387,
+"largest_difference": 1.6407152179132893
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 27,
+"slope": 0.9553397045480928,
+"largest_difference": 1.3294663964511917
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 28,
+"slope": 0.9487136053124174,
+"largest_difference": 1.5808775939362831
+},
+{
+"network": "scipy 1.18.0",
+"setting": "embedded",
+"seed": 29,
+"slope": 0.9515566916673431,
+"largest_difference": 1.4477002160290326
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 5,
+"slope": 0.9406479859708868,
+"largest_difference": 1.4271975990373962
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 6,
+"slope": 0.9450053953082652,
+"largest_difference": 1.3548996133845137
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 7,
+"slope": 0.9537353805195746,
+"largest_difference": 1.2815447715444823
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 8,
+"slope": 0.941167107173241,
+"largest_difference": 1.4477684112236007
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 9,
+"slope": 0.931971406987569,
+"largest_difference": 1.618240518957939
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 10,
+"slope": 0.9413971697499609,
+"largest_difference": 1.5485393420441667
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 11,
+"slope": 0.9626347178640626,
+"largest_difference": 0.971770825389521
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 12,
+"slope": 0.9363474485408941,
+"largest_difference": 1.39159180888359
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 13,
+"slope": 0.9498997114928732,
+"largest_difference": 1.4082448187359797
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 14,
+"slope": 0.9444385617422894,
+"largest_difference": 1.2632177371434004
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 15,
+"slope": 0.9557423370703726,
+"largest_difference": 1.544755350594472
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 16,
+"slope": 0.9485049777681074,
+"largest_difference": 1.097409294885652
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 17,
+"slope": 0.9543581009608195,
+"largest_difference": 1.6475450698466816
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 18,
+"slope": 0.9451879485880161,
+"largest_difference": 1.6415558467438696
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 19,
+"slope": 0.9568428192605497,
+"largest_difference": 1.4069753349899705
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 20,
+"slope": 0.9608803858626656,
+"largest_difference": 1.1486382761790288
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 21,
+"slope": 0.9443050755855756,
+"largest_difference": 1.449837475690205
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 22,
+"slope": 0.956744401361715,
+"largest_difference": 1.5624811831594367
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 23,
+"slope": 0.9536788469952626,
+"largest_difference": 1.1838404218381104
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 24,
+"slope": 0.9284228305435525,
+"largest_difference": 1.5557533773840686
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 25,
+"slope": 0.9593698342470965,
+"largest_difference": 1.096688231290493
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 26,
+"slope": 0.957301818975081,
+"largest_difference": 1.6407152179132893
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 27,
+"slope": 0.9551967592849738,
+"largest_difference": 1.3294663964511917
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 28,
+"slope": 0.9444072526387917,
+"largest_difference": 1.5808775939362831
+},
+{
+"network": "scipy 1.18.0",
+"setting": "hidden hub",
+"seed": 29,
+"slope": 0.9491819524221546,
+"largest_difference": 1.4477002160290326
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 5,
+"slope": 0.9467186561128602,
+"largest_difference": 1.5478390376012492
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 6,
+"slope": 0.9575760134738922,
+"largest_difference": 1.9117216658575036
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 7,
+"slope": 0.9545680035232366,
+"largest_difference": 1.545212197143134
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 8,
+"slope": 0.9606278094611759,
+"largest_difference": 1.1870809310370176
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 9,
+"slope": 0.9567918231381578,
+"largest_difference": 1.3789651393108493
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 10,
+"slope": 0.9605703870494586,
+"largest_difference": 1.320563282721063
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 11,
+"slope": 0.9499040408912544,
+"largest_difference": 1.8868867641720113
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 12,
+"slope": 0.9574686617794149,
+"largest_difference": 1.4023398801702647
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 13,
+"slope": 0.9571262491150307,
+"largest_difference": 1.4016836479641506
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 14,
+"slope": 0.9625888405951109,
+"largest_difference": 1.6606920591089216
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 15,
+"slope": 0.7797887272947059,
+"largest_difference": 5.62650067291317
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 16,
+"slope": 0.9521231005148061,
+"largest_difference": 1.564058809307267
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 17,
+"slope": 0.9647469378509015,
+"largest_difference": 1.2666550572266624
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 18,
+"slope": 0.9591071567979937,
+"largest_difference": 1.3218800673228925
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 19,
+"slope": 0.960004598538089,
+"largest_difference": 1.218694459562744
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 20,
+"slope": 0.9532540428315329,
+"largest_difference": 1.5266971194804242
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 21,
+"slope": 0.9518347938857001,
+"largest_difference": 1.449588428050153
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 22,
+"slope": 0.9547008313404242,
+"largest_difference": 1.3168320324353269
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 23,
+"slope": 0.9595561774905853,
+"largest_difference": 1.251009999272001
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 24,
+"slope": 0.9485781048748286,
+"largest_difference": 1.7159074492204263
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 25,
+"slope": 0.9541434607523677,
+"largest_difference": 1.4865986668233209
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 26,
+"slope": 0.9511796619934492,
+"largest_difference": 1.787248890002532
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 27,
+"slope": 0.9653583054142538,
+"largest_difference": 1.1792010702411388
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 28,
+"slope": 0.9602605103706775,
+"largest_difference": 1.079051412239515
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "embedded",
+"seed": 29,
+"slope": 0.9593038582787884,
+"largest_difference": 1.2929537535557099
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 5,
+"slope": 0.9401564918771336,
+"largest_difference": 1.5478390376012492
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 6,
+"slope": 0.9584663054033454,
+"largest_difference": 1.9117216658575036
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 7,
+"slope": 0.9628252378568917,
+"largest_difference": 1.2315292122990127
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 8,
+"slope": 0.9591857710372756,
+"largest_difference": 1.1870809310370176
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 9,
+"slope": 0.9577928066760785,
+"largest_difference": 1.3789651393108493
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 10,
+"slope": 0.9591254243358933,
+"largest_difference": 1.320563282721063
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 11,
+"slope": 0.9608072614170551,
+"largest_difference": 0.9823133710008293
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 12,
+"slope": 0.9663728006612878,
+"largest_difference": 1.1956810948620347
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 13,
+"slope": 0.9584970149411919,
+"largest_difference": 1.4016836479641506
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 14,
+"slope": 0.9598439716000522,
+"largest_difference": 1.6606920591089216
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 15,
+"slope": 0.5756176521451198,
+"largest_difference": 5.62650067291317
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 16,
+"slope": 0.9475120817130211,
+"largest_difference": 1.564058809307267
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 17,
+"slope": 0.9598939488420694,
+"largest_difference": 1.2666550572266624
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 18,
+"slope": 0.9406188048463142,
+"largest_difference": 1.3218800673228925
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 19,
+"slope": 0.9662422860116384,
+"largest_difference": 1.218694459562744
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 20,
+"slope": 0.9512850874459147,
+"largest_difference": 1.5266971194804242
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 21,
+"slope": 0.9511357633126313,
+"largest_difference": 1.6085967587938956
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 22,
+"slope": 0.954578893314152,
+"largest_difference": 1.3168320324353269
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 23,
+"slope": 0.9548607392512389,
+"largest_difference": 1.2500856940155902
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 24,
+"slope": 0.9470747132567953,
+"largest_difference": 1.7159074492204263
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 25,
+"slope": 0.9546785388822507,
+"largest_difference": 1.1139249809559948
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 26,
+"slope": 0.9387187482294431,
+"largest_difference": 1.787248890002532
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 27,
+"slope": 0.9749795286722641,
+"largest_difference": 0.9980313149245679
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 28,
+"slope": 0.9593510391178273,
+"largest_difference": 1.079051412239515
+},
+{
+"network": "torch-geometric 2.8.0.post1",
+"setting": "hidden hub",
+"seed": 29,
+"slope": 0.9526414262156248,
+"largest_difference": 1.2929537535557099
+}
+]
+}
