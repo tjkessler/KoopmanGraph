@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `koopman_graph.density` forecasts where many individuals are, from counts per cell.
+  You describe the motion of one individual with `Drift`, `Diffusion`, and `Switch` terms on
+  a `DensityGrid`, which may have hidden axes such as a heading. `DensityModel` learns the
+  coefficients with standard errors, estimates the effect of the grid, forecasts on other
+  maps, and answers questions about arrival, the long run, and slow modes. Counts may miss
+  individuals, cells, or categories, or come from one counter per room. The guide is
+  `docs/source/density.rst`, and notebook 58 follows 28,800 bath toys across a simulated
+  Pacific. `long_run`, `spectrum`, and `mean_arrival_time` need the new `density` extra
+  (SciPy).
+
 ## [0.17.1] - 2026-12-22
 
 ### Fixed

@@ -82,6 +82,16 @@ Forecasting
 
    .. container:: card
 
+      .. image:: _static/gallery/58.png
+         :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/58_lost_at_sea.ipynb
+         :alt: Figure from the tutorial: 28,800 bath toys, lost at sea
+
+      `28,800 bath toys, lost at sea <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/58_lost_at_sea.ipynb>`__
+
+      Counts per map cell, even of one toy in a hundred, teach a model how wind and currents carry a crowd. It forecasts five years from the accident, a second spill, and the best place for a ship.
+
+   .. container:: card
+
       .. image:: _static/gallery/06.png
          :target: https://github.com/tjkessler/KoopmanGraph/blob/main/examples/06_epidemic_ring.ipynb
          :alt: Figure from the tutorial: Forecast an epidemic wave

@@ -46,8 +46,10 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 ## Install
 
 ```bash
-pip install koopman-graph
+pip install git+https://github.com/tjkessler/KoopmanGraph.git
 ```
+
+This page describes the next release. Version 0.17.1 on PyPI (`pip install koopman-graph`) does not have `koopman_graph.density`; it has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
 
 **Upgrading from 0.16 or earlier?** Version 0.17 corrects results, so numbers change. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to retrain or recompute.
 
@@ -167,7 +169,7 @@ Settings, seeds, and records are in the [benchmark guide](https://koopmangraph.r
 | | |
 |---|---|
 | [Concepts](https://koopmangraph.readthedocs.io/en/latest/concepts.html) | Koopman operators on graphs in ten minutes, with pictures |
-| [Tutorials](https://koopmangraph.readthedocs.io/en/latest/tutorials.html) | 57 notebooks: grids, epidemics, traffic, reaction networks, control, uncertainty |
+| [Tutorials](https://koopmangraph.readthedocs.io/en/latest/tutorials.html) | 58 notebooks: grids, crowds, epidemics, traffic, reaction networks, control, uncertainty |
 | [What you can do](https://koopmangraph.readthedocs.io/en/latest/capabilities.html) | Operators, encoders, and tools by task |
 | [Scope and limitations](https://koopmangraph.readthedocs.io/en/latest/limitations.html) | Facts to know before you rely on a result |
 | [Changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) | Changes and migration notes |

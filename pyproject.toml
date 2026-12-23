@@ -118,6 +118,11 @@ msm = [
 reaction = [
     "scipy>=1.11.0",
 ]
+# Sparse solvers for koopman_graph.density: long_run, spectrum, mean_arrival_time.
+# Learning and forecasting densities work without this extra.
+density = [
+    "scipy>=1.12.0",
+]
 # Optional Cantera mechanisms / reactors for koopman_graph.datasets.reaction.
 # Mechanism files (e.g. h2o2.yaml) are read from the installed package, not
 # vendored; generated datasets record the Cantera version and file SHA-256.

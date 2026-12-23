@@ -487,6 +487,7 @@ def test_software_citation_matches_citation_cff() -> None:
 
 _GUIDE_PAGES = (
     "criticality",
+    "density",
     "graph_dynamics",
     "graphon",
     "identification",

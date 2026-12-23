@@ -23,6 +23,7 @@ _CLOSED_FORM = (0.02, 2e-3)
 _GUIDES = {
     "architecture": _CLOSED_FORM,
     "criticality": _CLOSED_FORM,
+    "density": (0.1, 2e-3),
     "graph_dynamics": (0.5, 0.05),
     "graphon": _CLOSED_FORM,
     "identification": _CLOSED_FORM,

@@ -55,6 +55,9 @@ From low to high level:
      - Loss terms; the objective, epochs, and the fit loop
    * - :mod:`koopman_graph.model`, :mod:`koopman_graph.serialization`
      - The model, its operator factory, and checkpoints
+   * - :mod:`koopman_graph.density`
+     - Densities of many individuals on a grid: terms, rates, propagation, and their fit. It uses
+       only the containers and the spectrum type
    * - :mod:`koopman_graph.baselines`, :mod:`koopman_graph.metrics`
      - Classical and neural baselines; forecast evaluation
    * - :mod:`koopman_graph.analysis`, :mod:`koopman_graph.statistics`

@@ -36,9 +36,12 @@ class UlamTransferOperatorBaseline(ClassicalBaseline):
     """Transfer operator that moves probability between boxes of the state space.
 
     Use it for low-dimensional states when you want invariant densities and slow
-    switching rather than trajectories. The bounding box of the training states is
-    divided into a regular grid with ``bins_per_dim`` bins along each coordinate. The
-    fitted row-stochastic matrix ``P`` satisfies ``ρ_{t+1} = ρ_t @ P``.
+    switching rather than trajectories. It learns from one trajectory. For counts of
+    many individuals, use :class:`~koopman_graph.density.DensityModel`.
+
+    The bounding box of the training states is divided into a regular grid with
+    ``bins_per_dim`` bins along each coordinate. The fitted row-stochastic matrix ``P``
+    satisfies ``ρ_{t+1} = ρ_t @ P``.
     :attr:`K` is ``P.T``, so densities follow the package row convention
     ``ρ_{t+1} = ρ_t @ K.T`` and :meth:`spectrum` returns Perron–Frobenius
     density modes that :meth:`KoopmanSpectrum.mode_amplitudes` can propagate.

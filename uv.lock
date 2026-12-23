@@ -2046,6 +2046,11 @@ control-lmi = [
 dask = [
     { name = "dask", extra = ["distributed"] },
 ]
+density = [
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
 dev = [
     { name = "build" },
     { name = "gymnasium" },
@@ -2172,6 +2177,7 @@ requires-dist = [
     { name = "ray", extras = ["train"], marker = "extra == 'ray'", specifier = ">=2.9.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.0" },
     { name = "safetensors", specifier = ">=0.4" },
+    { name = "scipy", marker = "extra == 'density'", specifier = ">=1.12.0" },
     { name = "scipy", marker = "extra == 'dev'", specifier = ">=1.11.0" },
     { name = "scipy", marker = "extra == 'examples'", specifier = ">=1.11.0" },
     { name = "scipy", marker = "extra == 'mpc'", specifier = ">=1.11.0" },
@@ -2183,7 +2189,7 @@ requires-dist = [
     { name = "torch-geometric", specifier = ">=2.6.1" },
     { name = "torchdiffeq", marker = "extra == 'baselines-ode'", specifier = ">=0.2.3" },
 ]
-provides-extras = ["examples", "cli", "explain", "dev", "docs", "rl", "symmetry", "mpc", "lightning", "ray", "dask", "md", "msm", "reaction", "cantera", "baselines-ode", "baselines-graphcast", "equivariance", "distributed", "tda", "tdl", "export", "federated", "sparse", "control-lmi", "probabilistic", "benchmark"]
+provides-extras = ["examples", "cli", "explain", "dev", "docs", "rl", "symmetry", "mpc", "lightning", "ray", "dask", "md", "msm", "reaction", "density", "cantera", "baselines-ode", "baselines-graphcast", "equivariance", "distributed", "tda", "tdl", "export", "federated", "sparse", "control-lmi", "probabilistic", "benchmark"]
 
 [[package]]
 name = "lightning"

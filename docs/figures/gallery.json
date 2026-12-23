@@ -51,6 +51,16 @@
     "title": "Forecasting",
     "entries": [
       {
+        "notebook": "58_lost_at_sea.ipynb",
+        "title": "28,800 bath toys, lost at sea",
+        "blurb": "Counts per map cell, even of one toy in a hundred, teach a model how wind and currents carry a crowd. It forecasts five years from the accident, a second spill, and the best place for a ship.",
+        "image": 2,
+        "span": [
+          0.3,
+          0.592
+        ]
+      },
+      {
         "notebook": "06_epidemic_ring.ipynb",
         "title": "Forecast an epidemic wave",
         "blurb": "An operator fitted to four outbreaks forecasts new ones ten days ahead with an error of 1.3 percentage points, against 22 for hold-last, and carries over to a new contact network.",

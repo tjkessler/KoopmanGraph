@@ -49,6 +49,16 @@ horizon. Always compare with holding the last value, which
      - You want a neural comparison
      - `42 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/42_traffic_teaching_baselines.ipynb>`__
 
+Forecast a crowd from counts
+----------------------------
+
+If your data say how many individuals are in each place, but not who is who, describe them by a
+density. You write down how one individual moves, and
+:class:`~koopman_graph.density.DensityModel` learns the coefficients from the counts, with
+standard errors. It forecasts on maps it has not seen and tells the chance to reach a goal from
+every place. Read :doc:`density`, and see it at work in `tutorial 58 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/58_lost_at_sea.ipynb>`_, which follows 28,800 bath
+toys across the Pacific.
+
 Choose the operator
 -------------------
 
