@@ -33,7 +33,7 @@ Prepare data
    :doc:`api/data`, :doc:`api/datasets`, :doc:`api/reaction`
 
 Fit without a network
-   :doc:`api/baselines`, :doc:`api/identification`
+   :doc:`api/baselines`, :doc:`api/density`, :doc:`api/identification`
 
 Train a model
    :doc:`api/model`, :doc:`api/encoders`, :doc:`api/operators`, :doc:`api/training`,
@@ -62,6 +62,7 @@ Record a benchmark, or build your own parts
    api/encoders
    api/operators
    api/baselines
+   api/density
    api/forecasters
    api/identification
    api/data

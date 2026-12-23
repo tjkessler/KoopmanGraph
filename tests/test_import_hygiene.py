@@ -20,6 +20,7 @@ _LAZY_ONLY = ("scipy", "cantera", "torchdiffeq")
     [
         "koopman_graph",
         "koopman_graph.datasets",
+        "koopman_graph.density",
         "koopman_graph.baselines.gnn",
         "koopman_graph.baselines.gnn.stgode",
     ],

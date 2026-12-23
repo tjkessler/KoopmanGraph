@@ -311,12 +311,12 @@ jobs:
                       ),
                   },
                   {
-                      "shard": "27-57",
+                      "shard": "27-58",
                       "pattern": (
                           "examples/2[7-9]_*.ipynb "
                           "examples/3[0-9]_*.ipynb "
                           "examples/4[0-9]_*.ipynb "
-                          "examples/5[0-7]_*.ipynb"
+                          "examples/5[0-8]_*.ipynb"
                       ),
                   },
               ]

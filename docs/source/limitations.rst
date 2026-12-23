@@ -146,6 +146,21 @@ leave a one-step error of 33 to 48%, however long you train.
 ``kind="gershgorin"`` proves stability if the margin is positive and proves nothing otherwise.
 ``kind="schur"`` computes the exact radius for :math:`Nd \le 4096`.
 
+Densities
+---------
+
+* **Individuals must not influence each other** in :mod:`koopman_graph.density`. The check with
+  a second recording may not notice weak interaction.
+* **The grid blurs steady motion.** Learned speeds and turning rates come out low on coarse grids,
+  by more than their standard errors. The report of a fit estimates by how much (:doc:`density`).
+* **The ends of an axis are walls**, and nobody enters. If individuals leave the place you watch,
+  make the grid longer than that place, or give them a category.
+* **Standard errors need the number of individuals** if some are overlooked. Without it they rely on
+  an estimate from the totals, which is rough with few snapshots.
+* **Totals are ignored** unless you say that everybody was counted (``complete=True``). Without that, a
+  fit cannot tell how fast individuals leave if they do so at the same rate everywhere.
+* **Three to four axes are practical.** The number of cells is the product over all axes.
+
 Diagnostics
 -----------
 
