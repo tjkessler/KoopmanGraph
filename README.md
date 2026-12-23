@@ -46,10 +46,8 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 ## Install
 
 ```bash
-pip install git+https://github.com/tjkessler/KoopmanGraph.git
+pip install koopman-graph
 ```
-
-This page describes the next release. Version 0.17.1 on PyPI (`pip install koopman-graph`) does not have `koopman_graph.density`; it has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
 
 **Upgrading from 0.16 or earlier?** Version 0.17 corrects results, so numbers change. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to retrain or recompute.
 
@@ -194,7 +192,7 @@ If KoopmanGraph helps your research, please cite it:
   publisher    = {Zenodo},
   doi          = {10.5281/zenodo.25542712},
   url          = {https://github.com/tjkessler/KoopmanGraph},
-  version      = {0.17.1},
+  version      = {0.18.0},
 }
 ```
 
