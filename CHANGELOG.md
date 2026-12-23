@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-23
+
 ### Added
 
 - `koopman_graph.density` forecasts where many individuals are, from counts per cell.
@@ -1810,6 +1812,7 @@ claimed wall-time percentages.
 - Built-in benchmarks: synthetic diffusion, 2D grid, IEEE 118-bus, and METR-LA traffic loaders
 - Sphinx documentation, Jupyter tutorials, pytest suite with CI, and Apache-2.0 packaging for PyPI
 
+[0.18.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.1...0.18.0
 [0.17.1]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.0...0.17.1
 [0.17.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.16.0...0.17.0
 [0.16.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.15.0...0.16.0
