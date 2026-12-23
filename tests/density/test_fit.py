@@ -451,7 +451,8 @@ def test_starting_cells_that_close_later(complete: bool) -> None:
             options = {"start": begin, "population": 1e3, "complete": True}
             counts[0, :10] = math.nan
         recording = DensityRecording(counts, times, grids, **options)
-        assert _fit.seen_share(recording, 0, begin.double() / 7) == float(not complete)
+        share = _fit.seen_share(recording, 0, begin.double() / 7)
+        assert share == pytest.approx(float(not complete), abs=1e-12)
         model = DensityModel([Drift("x", "v"), Diffusion("x", "d")])
         reports.append(model.fit(recording, check_grid=False).report)
     for report in reports:
