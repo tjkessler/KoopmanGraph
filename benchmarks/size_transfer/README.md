@@ -28,7 +28,8 @@ built-in dissipation, have no such limit, although they can still be wrong at th
 
 CPU time is summed over processes. All scripts use half of the cores; set `WORKERS` to
 change that. `common.py` holds the graphs, systems, and linear models. In the records,
-`null` marks an error too large for a floating-point number. Repeated runs agree to about
+`null` marks an error too large for a floating-point number, a solver that did not
+converge, or a value that was not computed (such as clamped factors at 4096 nodes). Repeated runs agree to about
 ten digits, because an eigenvalue solver starts from a random vector. In the code, the
 two dissipative forms are called `energy` and `loss`; the paper calls the second one the
 flow form. In `topology.py`, `local_...` marks fits at nodes with complete neighborhoods.
@@ -76,6 +77,7 @@ python papers/size_transfer/make_figures.py   # figures, tables, and quoted resu
   comes from the 1-5% of nodes with more than 50 links; for the other systems, little does.
 - A plain rate model is not always safe: it fails on the swing equation in some cases, and
   with two hops it can explode as well.
-- Neural simulators with a residual step degrade beyond the predicted degree.
+- Additive neural simulators with a residual step degrade beyond the predicted degree if
+  the coupling depends on the state of the receiving node, as in diffusion.
 - Not solved: if hubs reach states never seen in training, step and rate models both lose
   accuracy, and the check does not notice.
