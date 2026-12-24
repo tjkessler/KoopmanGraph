@@ -22,6 +22,11 @@ a tall matrix comes from its transpose, which does not need ``geqrf``, and singu
 vectors come from NumPy, which uses a newer interface of LAPACK. Pseudo-inverses and
 least-squares solutions are computed from them. Small matrices, other systems, and
 NVIDIA GPUs use PyTorch directly.
+
+``lstsq`` also avoids a fault of PyTorch on every system. Its default driver on the CPU,
+``gelsy``, reads from memory that was never set which columns to eliminate first. If the
+matrix does not have full rank, the solution can then be wrong, without an error, and
+change from call to call. The driver ``gelsd`` does not need this input.
 """
 
 from __future__ import annotations
@@ -391,11 +396,13 @@ def lstsq(matrix: Tensor, target: Tensor) -> Tensor:
     """
     if matrix.device.type == "mps":
         return lstsq(matrix.cpu(), target.cpu()).to(matrix.device)
-    if not _needs_safe_route(matrix):
+    if matrix.device.type != "cpu":
         return torch.linalg.lstsq(matrix, target).solution
     if not bool(torch.isfinite(matrix).all()):
-        # As LAPACK does; the decomposition would raise an error.
+        # The decompositions would raise an error.
         return target.new_full((matrix.shape[1], *target.shape[1:]), torch.nan)
+    if not _needs_safe_route(matrix):
+        return torch.linalg.lstsq(matrix, target, driver="gelsd").solution
     if matrix.requires_grad:
         # The gradient of singular vectors is undefined for equal singular values.
         return pinv(matrix) @ target

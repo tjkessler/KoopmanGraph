@@ -33,6 +33,9 @@ macOS 26.
 - Refit models if you fitted noise-free or low-rank data with more than about 150 nodes or
   latent coordinates on macOS 26, with `rank` set, with total least squares, or with
   `HAVOKBaseline`. The fit could be wrong without a warning.
+- Refit `DMDBaseline` and other least-squares models that were fitted on the CPU to data
+  without full rank, such as a node or channel that never changes, or two that are always
+  equal. The fit could be wrong without a warning, above all on Linux.
 - `predict` of a model with `delays > 1` warns if `history` is missing. Score such models
   with `evaluate_forecast(..., history_len=...)`; a single start without history can
   dominate the average.
@@ -86,6 +89,11 @@ macOS 26.
 - On the same systems, singular vectors could be wrong, without a warning, when a matrix with
   more than about 150 rows and columns does not have full rank. In a test with 240 x 240
   matrices of rank 150, about 2% were wrong.
+- Least-squares fits on the CPU could be wrong, without a warning, and differ between
+  identical calls when the data do not have full rank, for example with a node that never
+  changes. The default solver of PyTorch reads memory that it never sets, so the result
+  depends on what was there before. This was seen on Linux; on macOS, small blocks of memory
+  are usually zero, which is harmless. The library now uses another solver.
 
 ## [0.18.0] - 2026-12-23
 

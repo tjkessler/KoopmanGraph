@@ -162,6 +162,23 @@ def test_least_squares_and_pseudo_inverse(
     torch.testing.assert_close(_linalg.pinv(matrix), inverse, rtol=0.0, atol=tolerance)
 
 
+def test_least_squares_does_not_depend_on_leftover_memory() -> None:
+    """The default solver of PyTorch reads pivots from memory that it never sets."""
+    generator = torch.Generator().manual_seed(0)
+    noise = torch.randn(200, 4, dtype=torch.float64, generator=generator)
+    zero = torch.zeros_like(noise[:, :1])
+    # The second column repeats the first, so the smallest solution shares 0.8 equally.
+    matrix = torch.cat([noise[:, :1], noise[:, :1], zero, noise[:, 2:]], dim=1)
+    truth = torch.tensor([1.7, -0.9, 5.0, 0.3, 4.0], dtype=torch.float64)
+    smallest = torch.tensor([0.4, 0.4, 0.0, 0.3, 4.0], dtype=torch.float64)
+    for _ in range(20):
+        blocks = [torch.ones(5, dtype=torch.int32) for _ in range(100)]
+        del blocks
+        torch.testing.assert_close(
+            _linalg.lstsq(matrix, matrix @ truth), smallest, rtol=0.0, atol=1e-12
+        )
+
+
 @pytest.mark.parametrize("seed", [74, 80, 113, 176])
 def test_matrices_without_full_rank(seed: int) -> None:
     """PyTorch on macOS 26 reconstructs these matrices with errors above 20%."""
@@ -206,8 +223,12 @@ def test_gradients() -> None:
 
 def test_values_that_are_not_finite() -> None:
     matrix, _, _, _ = _known_svd(600, 250, 250, torch.float64)
+    small = matrix[:, :5].clone()
     matrix[3, 4] = torch.nan
     assert bool(_linalg.lstsq(matrix, matrix[:, 0]).isnan().all())
+    for value in (torch.nan, torch.inf):
+        small[3, 4] = value
+        assert bool(_linalg.lstsq(small, small[:, 0]).isnan().all())
     with pytest.raises(torch.linalg.LinAlgError):
         _linalg.svd(matrix)
 
