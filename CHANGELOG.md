@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-24
+
 This release is about the model that the documentation tells you to fit first. It is now
 easier to configure, to check, and to use with the other tools. It also fixes a crash on
-macOS 26.
+macOS 26, and least-squares fits that could be wrong without a warning, above all on Linux.
+Some models should be fitted again, as listed under Migration.
 
 ### Migration
 
@@ -1900,6 +1903,7 @@ claimed wall-time percentages.
 - Built-in benchmarks: synthetic diffusion, 2D grid, IEEE 118-bus, and METR-LA traffic loaders
 - Sphinx documentation, Jupyter tutorials, pytest suite with CI, and Apache-2.0 packaging for PyPI
 
+[0.19.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.18.0...0.19.0
 [0.18.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.1...0.18.0
 [0.17.1]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.0...0.17.1
 [0.17.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.16.0...0.17.0
