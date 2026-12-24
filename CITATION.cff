@@ -15,10 +15,10 @@ url: "https://koopmangraph.readthedocs.io/"
 license: Apache-2.0
 version: 0.19.0
 date-released: 2026-12-24
-doi: 10.5281/zenodo.25581907
+doi: 10.5281/zenodo.25615424
 identifiers:
   - type: doi
-    value: 10.5281/zenodo.25581907
+    value: 10.5281/zenodo.25615424
     description: "Archived software (version DOI)"
 keywords:
   - koopman-operator
