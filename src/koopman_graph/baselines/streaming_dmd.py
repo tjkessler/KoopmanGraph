@@ -13,6 +13,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     check_initial_graph,
@@ -122,7 +123,7 @@ class StreamingDMDBaseline(ClassicalBaseline):
         self._factor, self._cross = streaming_qr_update(
             self._factor, self._cross, sources, targets
         )
-        solution = torch.linalg.lstsq(self._factor, self._cross).solution
+        solution = _linalg.lstsq(self._factor, self._cross)
         self.K = solution.T.to(dtype=sources.dtype)
 
     def update(self, snapshot: Data) -> StreamingDMDBaseline:

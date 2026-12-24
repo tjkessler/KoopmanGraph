@@ -1,9 +1,10 @@
 What you can do
 ===============
 
-Find your task, then open the tutorial in the last column. Whatever the task, fit
-:class:`~koopman_graph.baselines.GraphDMDBaseline` first: it takes a second, and it tells you
-whether a neural model earns its cost. New to the ideas? Read :doc:`concepts`.
+Find your task, then open the tutorial in the last column. Whatever the task, start with
+:func:`~koopman_graph.baselines.select_graph_dmd`. It fits
+:class:`~koopman_graph.baselines.GraphDMDBaseline` with settings chosen on held-out data in a few
+seconds, and tells you whether a neural model earns its cost. New to the ideas? Read :doc:`concepts`.
 
 Forecast a network
 ------------------
@@ -24,6 +25,11 @@ horizon. Always compare with holding the last value, which
      - One least-squares operator shared by all nodes
      - First, always
      - `01 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/01_synthetic_graph.ipynb>`__
+   * - :func:`~koopman_graph.baselines.select_graph_dmd`
+     - Chooses coupling, hops, delays, and terms on recordings it holds out, and avoids settings
+       that explode on your target graph
+     - You do not know the right settings
+     - :doc:`identification`
    * - :class:`~koopman_graph.baselines.DMDBaseline`
      - One large matrix with a coefficient for every pair of nodes, without the graph
      - You recorded the network and need no other
@@ -159,8 +165,8 @@ Tutorials: `11 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/11_
 Find modes and check them
 -------------------------
 
-``model.spectrum(...)`` returns eigenvalues, growth rates, and frequencies. Before you
-interpret one, test its residual on held-out data: :doc:`spectral_diagnostics`.
+``model.spectrum(...)`` returns eigenvalues, growth rates, frequencies, and damping ratios, and
+``spectrum.participation(num_nodes)`` the share of each node in each mode. Before you interpret one, test its residual on held-out data: :doc:`spectral_diagnostics`.
 
 .. list-table::
    :header-rows: 1
@@ -191,8 +197,10 @@ interpret one, test its residual on held-out data: :doc:`spectral_diagnostics`.
 Control and estimate
 --------------------
 
-Set ``control_dim`` to add inputs, and ``control_mode="bilinear"`` if inputs change the
-dynamics rather than shift the state (`19 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/19_bilinear_control_koopman.ipynb>`__).
+``GraphDMDBaseline`` fits the inputs in your data by itself, and
+``model.state_space(graph)`` returns the matrices of the network for packages such as
+python-control. In a neural model, set ``control_dim`` to add inputs, and
+``control_mode="bilinear"`` if inputs change the dynamics rather than shift the state (`19 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/19_bilinear_control_koopman.ipynb>`__).
 Each node can have its own inputs. In continuous time they are integrated exactly over the
 interval, also through the network.
 

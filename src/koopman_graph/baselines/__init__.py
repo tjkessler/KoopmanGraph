@@ -40,11 +40,14 @@ from koopman_graph.baselines.gnn import (
 )
 from koopman_graph.baselines.graph_dmd import GraphDMDBaseline
 from koopman_graph.baselines.graph_vamp import GraphVAMPBaseline
+from koopman_graph.baselines.growth import GraphGrowthWarning, GrowthReport
 from koopman_graph.baselines.hankel_dmd import HankelDMDBaseline
 from koopman_graph.baselines.havok import HAVOKBaseline
 from koopman_graph.baselines.mpedmd import MpEDMDBaseline
 from koopman_graph.baselines.mrdmd import MRDMDBaseline
 from koopman_graph.baselines.optdmd import OptDMDBaseline
+from koopman_graph.baselines.selection import GraphDMDSelection, select_graph_dmd
+from koopman_graph.baselines.state_space import StateSpace
 from koopman_graph.baselines.streaming_dmd import StreamingDMDBaseline
 from koopman_graph.baselines.tlsdmd import TLSDMDBaseline
 from koopman_graph.baselines.transfer_operator import UlamTransferOperatorBaseline
@@ -61,8 +64,11 @@ __all__ = [
     "GEDMDBaseline",
     "GraphCastBaseline",
     "GraphDMDBaseline",
+    "GraphDMDSelection",
+    "GraphGrowthWarning",
     "GraphVAMPBaseline",
     "GraphWaveNetBaseline",
+    "GrowthReport",
     "HAVOKBaseline",
     "HankelDMDBaseline",
     "MRDMDBaseline",
@@ -71,9 +77,11 @@ __all__ = [
     "OptDMDBaseline",
     "STGCNBaseline",
     "STGODEBaseline",
+    "StateSpace",
     "StreamingDMDBaseline",
     "TLSDMDBaseline",
     "UlamTransferOperatorBaseline",
+    "select_graph_dmd",
     "vamp2_loss",
     "vamp2_score",
 ]

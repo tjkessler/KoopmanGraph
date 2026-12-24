@@ -824,7 +824,7 @@ class RecursiveKoopmanAdapter:
         )
         # QR of the stacked square roots avoids squaring the condition number.
         stacked = torch.cat([keep.sqrt().unsqueeze(1) * basis.T, phi @ factor], dim=0)
-        triangular = torch.linalg.qr(stacked, mode="r").R
+        _, triangular = _linalg.qr(stacked, mode="r")
         self._covariance_factor = torch.linalg.solve_triangular(
             triangular, factor, upper=True, left=False
         )
@@ -835,7 +835,7 @@ class RecursiveKoopmanAdapter:
 
     def _cap_covariance(self) -> None:
         """Limit the eigenvalues of ``P`` to :attr:`regularization`."""
-        left, singular, _ = torch.linalg.svd(self._covariance_factor)
+        left, singular, _ = _linalg.svd(self._covariance_factor)
         cap = self.regularization**0.5
         if bool(singular.max() > cap):
             self._covariance_factor = left * singular.clamp(max=cap)

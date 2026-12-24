@@ -239,3 +239,72 @@ def test_plot_spectrum_annotate_untrustworthy() -> None:
             )
     finally:
         plt.close(fig)
+
+
+def _named_recording():
+    import networkx as nx
+    import pandas as pd
+
+    from koopman_graph import GraphSnapshotSequence
+
+    rng = np.random.default_rng(0)
+    table = pd.DataFrame(rng.normal(size=(30, 4)).cumsum(axis=0), columns=list("abcd"))
+    table.iloc[27, 1] = np.nan
+    return GraphSnapshotSequence.from_frame(table, nx.path_graph(list("abcd")))
+
+
+def test_plot_forecast_draws_measured_and_predicted_values() -> None:
+    """Lines hold the data and the forecast of the chosen nodes, with their errors."""
+    from koopman_graph import GraphDMDBaseline
+    from koopman_graph.analysis import plot_forecast
+
+    recording = _named_recording()
+    model = GraphDMDBaseline(adjacency="laplacian", delays=2).fit(recording)
+    ax = plot_forecast(model, recording, steps=5, nodes=["b", 3], name="level (m)")
+    measured, forecast = ax.lines[0], ax.lines[1]
+    assert measured.get_xdata()[-1] == 29
+    assert np.isnan(measured.get_ydata()[-3])
+    history = [recording[23]]
+    predicted = model.predict(recording[24], 5, history=history)
+    np.testing.assert_allclose(
+        forecast.get_ydata()[1:], [float(g.x[1, 0]) for g in predicted], rtol=1e-6
+    )
+    assert forecast.get_ydata()[0] == float(recording[24].x[1, 0])
+    assert [text.get_text() for text in ax.get_legend().get_texts()] == ["b", "d"]
+    assert ax.get_ylabel() == "level (m)"
+    truth = np.array([recording[t].x[:, 0].numpy() for t in range(25, 30)])
+    truth[2, 1] = np.nan
+    steps = np.array([g.x[:, 0].numpy() for g in predicted])
+    error = np.sqrt(np.nanmean((steps - truth) ** 2))
+    assert f"RMSE {error:.3g}" in ax.get_title(loc="left")
+    # Without a choice, the nodes that move most.
+    chosen = plot_forecast(model, recording, steps=5)
+    assert len(chosen.get_legend().get_texts()) == 3
+    with pytest.raises(ValueError, match="does not fit into 30 snapshots"):
+        plot_forecast(model, recording, steps=5, start=26)
+    with pytest.raises(ValueError, match="no node 'z'"):
+        plot_forecast(model, recording, steps=5, nodes=["z"])
+
+
+def test_plot_forecast_reads_numbers_as_names_if_nodes_have_them() -> None:
+    """Positions and names are never mixed."""
+    import networkx as nx
+    import pandas as pd
+
+    from koopman_graph import GraphDMDBaseline, GraphSnapshotSequence
+    from koopman_graph.analysis import plot_forecast
+
+    def drawn(recording, nodes) -> list[str]:
+        model = GraphDMDBaseline(adjacency="laplacian").fit(recording)
+        ax = plot_forecast(model, recording, steps=5, nodes=nodes)
+        return [text.get_text() for text in ax.get_legend().get_texts()]
+
+    assert drawn(_named_recording(), np.array([2, 0])) == ["c", "a"]
+    assert drawn(_named_recording(), "b") == ["b"]
+    values = np.random.default_rng(0).normal(size=(30, 3)).cumsum(axis=0)
+    numbered = GraphSnapshotSequence.from_frame(
+        pd.DataFrame(values, columns=[3, 1, 2]), nx.path_graph([1, 2, 3])
+    )
+    assert drawn(numbered, [1, 3]) == ["1", "3"]
+    with pytest.raises(ValueError, match="no node 0"):
+        drawn(numbered, [0, 1])

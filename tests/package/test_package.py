@@ -30,6 +30,7 @@ _RETAINED_ROOT = frozenset(
         "GNNDecoder",
         "GNNEncoder",
         "GlobalLocalKoopmanOperator",
+        "GraphDMDBaseline",
         "GraphKoopmanModel",
         "GraphKoopmanOperator",
         "GraphSnapshotSequence",
@@ -53,6 +54,7 @@ _RETAINED_ROOT = frozenset(
         "SimplicialEncoder",
         "__version__",
         "compute_spectrum",
+        "select_graph_dmd",
     }
 )
 

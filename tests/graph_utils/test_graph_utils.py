@@ -435,6 +435,7 @@ _DOCUMENTED_GRAPH_UTILS_EXPORTS = (
     "resolve_edge_index",
     "resolve_edge_weight",
     "resolve_graph_inputs",
+    "scale_by_node",
     "snapshot_edge_weight",
     "snapshot_head_index",
     "snapshot_hyperedge_index",

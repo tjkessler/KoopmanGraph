@@ -79,6 +79,7 @@ from koopman_graph.analysis.memory import (
 from koopman_graph.analysis.plotting import (
     SpectrumLimits,
     plot_dispersion,
+    plot_forecast,
     plot_spectrum,
 )
 from koopman_graph.analysis.pseudospectra import (
@@ -197,6 +198,7 @@ __all__ = [
     "monitor_critical_transition",
     "persistence_diagram_0d",
     "plot_dispersion",
+    "plot_forecast",
     "plot_spectrum",
     "recover_synthetic_interventional_edges",
     "resdmd",

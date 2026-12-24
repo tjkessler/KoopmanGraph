@@ -335,7 +335,13 @@ def test_metr_la_load_sequence_rejects_invalid_speed_shape(tmp_path: Path) -> No
         },
         path,
     )
-    with pytest.raises(ValueError, match="Expected speeds shape"):
+    with (
+        patch(
+            "koopman_graph.datasets.metr_la.download_distances_csv",
+            return_value="from,to,cost\na,a,0.0\n",
+        ),
+        pytest.raises(ValueError, match="Expected speeds shape"),
+    ):
         MetrLaTrafficBenchmark.load_sequence(tmp_path)
 
 
@@ -353,7 +359,13 @@ def test_metr_la_load_sequence_rejects_wrong_sensor_count(tmp_path: Path) -> Non
         },
         path,
     )
-    with pytest.raises(ValueError, match=str(NUM_SENSORS)):
+    with (
+        patch(
+            "koopman_graph.datasets.metr_la.download_distances_csv",
+            return_value="from,to,cost\na,a,0.0\n",
+        ),
+        pytest.raises(ValueError, match=str(NUM_SENSORS)),
+    ):
         MetrLaTrafficBenchmark.load_sequence(tmp_path)
 
 

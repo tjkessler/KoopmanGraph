@@ -217,7 +217,7 @@ def resdmd(
     dtype = torch.complex128 if psi0.is_complex() else torch.float64
     left = psi0.to(dtype)
     right = psi1.to(dtype)
-    basis, singular_values, coefficients = torch.linalg.svd(left, full_matrices=False)
+    basis, singular_values, coefficients = _linalg.svd(left)
     peak = float(singular_values[0])
     if not math.isfinite(peak) or peak <= 0.0:
         msg = "psi0 must contain a finite, nonzero observable"

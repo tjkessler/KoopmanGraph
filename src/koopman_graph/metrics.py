@@ -998,7 +998,7 @@ def evaluate_forecast(
     ...     num_nodes=10, num_timesteps=60, seed=0
     ... )
     >>> split = temporal_split(sequence)
-    >>> model = GraphDMDBaseline().fit(split.train)
+    >>> model = GraphDMDBaseline(adjacency="symmetric").fit(split.train)
     >>> result = evaluate_forecast(model, split.test, horizons=(1, 3))
     >>> [metrics.horizon for metrics in result.horizons]
     [1, 3]

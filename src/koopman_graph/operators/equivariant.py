@@ -5,6 +5,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
 from koopman_graph.operators.contract import InitMode, Parameterization
 from koopman_graph.operators.discrete import KoopmanOperator
 from koopman_graph.operators.discrete_propagation import advance_step
@@ -249,7 +250,7 @@ class EquivariantKoopmanOperator(nn.Module):
         """
         del delta_t, control, edge_index, edge_weight
         if inverse_matrix is None:
-            inverse_matrix = torch.linalg.pinv(self.matrix)
+            inverse_matrix = _linalg.pinv(self.matrix)
         return z @ inverse_matrix.T
 
     def forward(self, z: Tensor) -> Tensor:

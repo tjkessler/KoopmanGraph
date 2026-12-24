@@ -175,7 +175,7 @@ def inverse_bilinear(
         try:
             inverse_k = torch.linalg.inv(k_eff)
         except RuntimeError:
-            inverse_k = torch.linalg.pinv(k_eff)
+            inverse_k = _linalg.pinv(k_eff)
         return adjusted @ inverse_k.T
 
     if control.ndim == 2:
@@ -195,7 +195,7 @@ def inverse_bilinear(
             try:
                 inverse_k = torch.linalg.inv(k_eff)
             except RuntimeError:
-                inverse_k = torch.linalg.pinv(k_eff)
+                inverse_k = _linalg.pinv(k_eff)
             recovered[..., node_idx, :] = adjusted[..., node_idx, :] @ inverse_k.T
         return recovered
 
@@ -297,7 +297,7 @@ def dense_inverse_or_pinv(matrix: Tensor) -> Tensor:
     try:
         return torch.linalg.inv(matrix)
     except RuntimeError:
-        return torch.linalg.pinv(matrix)
+        return _linalg.pinv(matrix)
 
 
 def inverse_odo_matrix(

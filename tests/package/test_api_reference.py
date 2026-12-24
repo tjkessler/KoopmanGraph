@@ -159,7 +159,7 @@ def test_every_documented_object_starts_with_a_sentence() -> None:
 
 
 def _objects_with_examples() -> dict[str, object]:
-    """Return the public classes and functions that have a doctest."""
+    """Return the public classes, their methods, and functions with a doctest."""
     found = {}
     for path in _documented():
         if path in _OPTIONAL:
@@ -168,6 +168,12 @@ def _objects_with_examples() -> dict[str, object]:
         obj = getattr(importlib.import_module(module), name)
         if callable(obj) and ">>>" in (inspect.getdoc(obj) or ""):
             found[path] = obj
+        if inspect.isclass(obj) and obj.__module__.startswith("koopman_graph"):
+            for method, value in vars(obj).items():
+                value = getattr(value, "__func__", value)
+                own = getattr(value, "__doc__", None) or ""
+                if not method.startswith("_") and ">>>" in own:
+                    found[f"{path}.{method}"] = value
     return found
 
 

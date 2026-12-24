@@ -341,7 +341,8 @@ Root exports
 
 ``koopman_graph.__all__`` holds exactly these names. Changing the list is a breaking change.
 
-* Model and data: ``GraphKoopmanModel``, ``GraphSnapshotSequence``, ``MultiTrajectory``
+* Models and data: ``GraphDMDBaseline``, ``select_graph_dmd``, ``GraphKoopmanModel``,
+  ``GraphSnapshotSequence``, ``MultiTrajectory``
 * Encoders: ``GNNEncoder``, ``GATEncoder``, ``SAGEEncoder``, ``DiffConvEncoder``,
   ``GraphTransformerEncoder``, ``HypergraphEncoder``, ``SimplicialEncoder``,
   ``SheafGNNEncoder``, ``CellComplexGNNEncoder``, ``InvariantGeometryEncoder``,

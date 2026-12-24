@@ -122,7 +122,8 @@ Fit by least squares first
 
 :class:`~koopman_graph.baselines.GraphDMDBaseline` uses the measurements
 themselves as observables and solves for ``K`` by least squares. This is dynamic
-mode decomposition (DMD) with one operator shared by all nodes. It takes
+mode decomposition (DMD) with one operator shared by all nodes. ``adjacency`` says
+how neighbors act; ``"random_walk"`` averages them, as in this system. The fit takes
 milliseconds and tells you what a more flexible model has to beat:
 
 .. code-block:: python
@@ -130,7 +131,9 @@ milliseconds and tells you what a more flexible model has to beat:
    from koopman_graph.baselines import GraphDMDBaseline
    from koopman_graph.metrics import evaluate_forecast
 
-   baseline = GraphDMDBaseline(time_step=0.1, dictionary="linear").fit(split.train)
+   baseline = GraphDMDBaseline(
+       time_step=0.1, dictionary="linear", adjacency="random_walk"
+   ).fit(split.train)
    result = evaluate_forecast(
        baseline, split.test, horizons=(1, 10, 30), scaler=split.scaler
    )
@@ -139,9 +142,9 @@ milliseconds and tells you what a more flexible model has to beat:
 .. code-block:: text
 
    horizon       MAE      RMSE      MAPE hold-last MAE MAE skill
-         1    0.0269    0.0421    0.1096        0.3568     0.925
-        10    0.1583    0.2168    1.0794        1.9047     0.917
-        30    0.3968    0.5359    3.1739        1.3830     0.713
+         1    0.0259    0.0386    0.1346        0.3568     0.927
+        10    0.1523    0.1990    1.2041        1.9047     0.920
+        30    0.3825    0.5149    3.3213        1.3830     0.723
 
 The evaluator forecasts from every possible starting snapshot in the test part.
 
@@ -154,7 +157,38 @@ The evaluator forecasts from every possible starting snapshot in the test part.
 * **MAPE**, the relative error, means little for signals that cross zero.
 
 This model is two 2-by-2 matrices: eight numbers for the whole network. The first
-ten training snapshots already give a skill of 0.78 at 30 steps.
+ten training snapshots already give a skill of 0.79 at 30 steps. Print the equations
+with ``print(baseline.summary(["angle", "velocity"]))``.
+
+If you do not know how neighbors act, or whether delays or other terms would help, let
+held-out data decide. :func:`~koopman_graph.baselines.select_graph_dmd` tries combinations on
+the training part and returns the best model:
+
+.. code-block:: python
+
+   from koopman_graph import select_graph_dmd
+
+   choice = select_graph_dmd(split.train, horizon=30, time_step=0.1)
+   print(choice)
+   result = evaluate_forecast(
+       choice.model,
+       split.test,
+       horizons=(1, 10, 30),
+       scaler=split.scaler,
+       history_len=choice.model.delays,
+   )
+   print([round(metrics.mae_skill, 3) for metrics in result.horizons])
+
+.. code-block:: text
+
+   chosen: adjacency='random_walk', filter_degree=3, delays=4, dictionary='affine', ridge=1e-08
+   held-out error over 30 steps: 0.031 of the squared error of repeating the last value (3 folds, 120 settings)
+   best without the graph: 0.08. A lower error with the graph helps forecasts, but does not show that nodes influence each other
+   [0.994, 0.948, 0.765]
+
+The search found the averaging by itself, and added delays and hops. The error falls by a factor
+of ten at one step and by a sixth at 30 steps. ``history_len`` gives the model the earlier
+snapshots that its delays need. The rest of this page keeps the simpler ``baseline``.
 
 Train learned observables
 -------------------------
@@ -270,12 +304,12 @@ minute.
 .. code-block:: text
 
    20 modes
-   frequency 0.421 to 0.616 Hz
-   growth    -0.0163 to -0.0093 per second
+   frequency 0.420 to 0.616 Hz
+   growth    -0.0182 to -0.0108 per second
 
 * A frequency ``f`` means a period of ``1 / f``: here 1.6 to 2.4 s.
 * A growth rate ``g`` means that the amplitude changes as ``exp(g t)``. At
-  -0.0093 per second it halves in ``log(2) / 0.0093``, about 75 s. A positive rate
+  -0.0108 per second it halves in ``log(2) / 0.0108``, about 64 s. A positive rate
   means growth.
 
 The simulation tells us the right answer for small swings: 0.477 to 0.646 Hz and
@@ -335,7 +369,7 @@ The training network has 20 nodes. This one has 60, with other edges:
 
 .. code-block:: text
 
-   least squares: skill [0.94, 0.93, 0.77]
+   least squares: skill [0.94, 0.94, 0.79]
    trained: skill [0.93, 0.95, 0.82]
 
 Both do as well as on the training network, with no refitting. This works when the

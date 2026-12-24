@@ -208,7 +208,7 @@ def _orthonormal_factor(rows: Tensor, *, eps: float) -> tuple[Tensor, Tensor]:
     ValueError
         If all singular values are below the cutoff.
     """
-    left, singular_values, vh = torch.linalg.svd(rows, full_matrices=False)
+    left, singular_values, vh = _linalg.svd(rows)
     peak = float(singular_values[0].item()) if singular_values.numel() else 0.0
     if not math.isfinite(peak) or peak <= 0.0:
         msg = "encoding basis is degenerate (no positive singular value)"
@@ -307,11 +307,9 @@ def subspace_invariance_report(
     # Unit vectors of span(Psi_1) are target_basis @ c with ||c|| = 1, so both
     # worst-case ratios are spectral norms.
     projected = source_basis @ (source_basis.mT @ target_basis)
-    leakage = torch.linalg.matrix_norm(target_basis - projected, ord=2)
+    leakage = _linalg.spectral_norm(target_basis - projected)
     mapped = source @ matrix.detach().T.to(source.device).to(source.dtype)
-    operator_error = torch.linalg.matrix_norm(
-        target_basis - mapped @ target_coefficients, ord=2
-    )
+    operator_error = _linalg.spectral_norm(target_basis - mapped @ target_coefficients)
     return SubspaceInvarianceReport(
         leakage=min(float(leakage.item()), 1.0),
         n_samples=n_samples,

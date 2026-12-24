@@ -63,8 +63,8 @@ Two coupled states are kicked by noise at every step while the slow decay rate d
             1400  0.09    0.07
             1800  0.02    0.03
 
-For a network, subtract the mean, fit ``GraphDMDBaseline(dictionary="linear")`` on each window,
-and pass its ``spectrum(edge_index, num_nodes)``. The default dictionary contains a constant,
+For a network, subtract the mean, fit ``GraphDMDBaseline(dictionary="linear", adjacency=...)``
+on each window, and pass its ``spectrum(edge_index, num_nodes)``. The default dictionary contains a constant,
 which adds eigenvalues equal to 1 and hides the margin.
 
 How to read the report

@@ -22,6 +22,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     RankSpec,
@@ -116,7 +117,7 @@ def _slow_projector(operator: Tensor, num_timesteps: int, max_cycles: float) -> 
     """
     eigenvalues, eigenvectors = torch.linalg.eig(operator.to(dtype=torch.complex128))
     slow = _slow_mode_mask(eigenvalues, num_timesteps, max_cycles)
-    dual = torch.linalg.pinv(eigenvectors)
+    dual = _linalg.pinv(eigenvectors)
     return eigenvectors[:, slow] @ dual[slow]
 
 
@@ -331,9 +332,9 @@ class MRDMDBaseline(ClassicalBaseline):
         rounding = (
             max(states.shape)
             * torch.finfo(states.dtype).eps
-            * torch.linalg.matrix_norm(states, ord=2)
+            * _linalg.spectral_norm(states)
         )
-        required = int((torch.linalg.svdvals(residual) > rounding).sum())
+        required = int((_linalg.svdvals(residual) > rounding).sum())
         if self.selected_rank is not None:
             required = min(required, self.selected_rank)
         if required == 0:

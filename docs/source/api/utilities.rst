@@ -40,6 +40,7 @@ A function ending in ``_matvec`` multiplies without forming the matrix.
    ~koopman_graph.graph_utils.degree_support_mask
    ~koopman_graph.graph_utils.symmetric_normalized_adjacency_edge_weights
    ~koopman_graph.graph_utils.graph_laplacian_matvec
+   ~koopman_graph.graph_utils.scale_by_node
    ~koopman_graph.graph_utils.symmetric_normalized_adjacency_matvec
    ~koopman_graph.graph_utils.symmetric_normalized_laplacian_matvec
    ~koopman_graph.graph_utils.dense_symmetric_normalized_adjacency

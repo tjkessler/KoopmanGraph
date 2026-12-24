@@ -44,7 +44,7 @@ dynamics are diffusion with a cubic loss, so no linear model is exact:
 
    torch.manual_seed(0)
    train = MultiTrajectory([simulate(20) for _ in range(8)])
-   model = GraphDMDBaseline(dictionary="linear").fit(train)
+   model = GraphDMDBaseline(dictionary="linear", adjacency="symmetric").fit(train)
 
    print("nodes  error  hold-last  slowest  next")
    for num_nodes in (20, 80, 320, 1280):

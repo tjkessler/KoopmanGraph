@@ -53,7 +53,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import torch
 from torch import Tensor
@@ -809,19 +809,19 @@ class ConformalKoopmanUQ:
         alpha: float = 0.1,
         controls: Sequence[Sequence[Tensor] | None] | None = None,
         future_topologies: Sequence[Sequence[SnapshotLike] | None] | None = None,
+        history_len: int = 1,
     ) -> ConformalKoopmanUQ:
         """Compute interval widths from forecast errors on held-out sequences.
 
         Parameters
         ----------
         calibration_sequences : sequence of trajectories
-            Sequences not used for training, each with at least ``steps + 1`` snapshots.
-            The forecast starts from the first snapshot and is compared with the next
-            ``steps``. Pass at least ``ceil((1 - alpha) / alpha)`` sequences, 9 for
-            ``alpha=0.1``. For ``method="adaptive"`` pass them in time order. They must
-            be complete: masks are ignored, with a warning. With ``n_delays > 1`` the
-            earlier snapshots are taken as zero, so the widths do not fit forecasts that
-            get ``history``.
+            Sequences not used for training, each with at least ``steps + history_len``
+            snapshots. The forecast starts from the first snapshot, or the last one of
+            the history, and is compared with the next ``steps``. Pass at least
+            ``ceil((1 - alpha) / alpha)`` sequences, 9 for ``alpha=0.1``. For
+            ``method="adaptive"`` pass them in time order. They must be complete: masks
+            are ignored, with a warning.
         steps : int
             Number of forecast steps to calibrate. Later intervals can cover up to this
             many.
@@ -832,6 +832,10 @@ class ConformalKoopmanUQ:
             For each sequence, one control per forecast step.
         future_topologies : sequence of topology schedules or None, optional
             For each sequence, the known graphs of the forecast steps.
+        history_len : int, optional
+            Number of snapshots that the model sees, the starting one included. Set it
+            to the number of delays of the model if your forecasts will get
+            ``history``. The widths are too large otherwise. Default is ``1``.
 
         Returns
         -------
@@ -855,6 +859,9 @@ class ConformalKoopmanUQ:
             raise ValueError(msg)
         if not 0.0 < alpha < 1.0:
             msg = f"alpha must lie in (0, 1), got {alpha}"
+            raise ValueError(msg)
+        if history_len < 1:
+            msg = f"history_len must be >= 1, got {history_len}"
             raise ValueError(msg)
         if self._coverage_spec is not None and float(alpha) != float(
             self._coverage_spec.alpha
@@ -899,10 +906,10 @@ class ConformalKoopmanUQ:
                 for seq in calibration_sequences
             ]
         for index, sequence in enumerate(resolved):
-            if sequence.num_timesteps < steps + 1:
+            if sequence.num_timesteps < steps + history_len:
                 msg = (
-                    f"calibration sequence {index} has "
-                    f"{sequence.num_timesteps} snapshots; need >= {steps + 1}"
+                    f"calibration sequence {index} has {sequence.num_timesteps} "
+                    f"snapshots; need >= {steps + history_len}"
                 )
                 raise ValueError(msg)
 
@@ -934,6 +941,7 @@ class ConformalKoopmanUQ:
             steps=steps,
             controls=controls,
             future_topologies=future_topologies,
+            history_len=history_len,
         )
         self._alpha = float(alpha)
         self._n_calibration = len(resolved)
@@ -1025,6 +1033,7 @@ class ConformalKoopmanUQ:
         steps: int,
         controls: Sequence[Sequence[Tensor] | None] | None,
         future_topologies: Sequence[Sequence[SnapshotLike] | None] | None,
+        history_len: int,
     ) -> tuple[Tensor, list[_PoolingGraph]]:
         """Forecast every calibration sequence and measure its errors.
 
@@ -1038,6 +1047,8 @@ class ConformalKoopmanUQ:
             Controls for each sequence.
         future_topologies : sequence or None
             Known graphs for each sequence.
+        history_len : int
+            Number of snapshots that the model sees.
 
         Returns
         -------
@@ -1064,7 +1075,8 @@ class ConformalKoopmanUQ:
                     controls=traj_controls,
                     steps=steps,
                 )
-            origin = sequence[0]
+            start = history_len - 1
+            origin = sequence[start]
             if (
                 self.score == "node_wise"
                 and int(self._stacked_features(origin).shape[0]) != num_nodes
@@ -1077,18 +1089,22 @@ class ConformalKoopmanUQ:
             graph = self._smoothing_graph(origin, num_nodes)
             if graph is not None:
                 graphs.append(graph)
+            past: dict[str, Any] = {}
+            if start:
+                past["history"] = [sequence[index] for index in range(start)]
             forecast = self.model.predict(
                 origin,
                 steps,
                 controls=traj_controls,
                 future_topologies=traj_future,
+                **past,
             )
             rows.append(
                 torch.stack(
                     [
                         self._score(
                             self._stacked_features(forecast[horizon]),
-                            self._stacked_features(sequence[horizon + 1]),
+                            self._stacked_features(sequence[start + horizon + 1]),
                         )
                         for horizon in range(steps)
                     ]

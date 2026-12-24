@@ -14,6 +14,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     RankSpec,
@@ -317,7 +318,7 @@ class EDMDBaseline(ClassicalBaseline):
         left = observables[:-1]
         self.selected_rank = resolve_fit_rank(left, self.rank)
         self.K = self._fit_observable_operator(left, observables[1:])
-        self.reconstruction_matrix = torch.linalg.lstsq(observables, states).solution.T
+        self.reconstruction_matrix = _linalg.lstsq(observables, states).T
         self.num_nodes = resolved.num_nodes
         self.in_channels = resolved.in_channels
         self.state_dim = states.shape[1]

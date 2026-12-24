@@ -23,6 +23,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.baselines.base import (
     check_initial_graph,
     check_training_data,
@@ -306,7 +307,7 @@ class GEDMDBaseline(EDMDBaseline):
             )
         self.selected_rank = resolve_fit_rank(observables, self.rank)
         self.K = fit_row_operator(observables, d_observables, self.selected_rank)
-        self.reconstruction_matrix = torch.linalg.lstsq(observables, states).solution.T
+        self.reconstruction_matrix = _linalg.lstsq(observables, states).T
         self.num_nodes = resolved.num_nodes
         self.in_channels = resolved.in_channels
         self.state_dim = states.shape[1]

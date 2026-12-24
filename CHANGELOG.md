@@ -7,6 +7,94 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This release is about the model that the documentation tells you to fit first. It is now
+easier to configure, to check, and to use with the other tools. It also fixes a crash on
+macOS 26.
+
+### Migration
+
+- `GraphDMDBaseline` uses the control inputs of its training data. It used to ignore them,
+  with a warning. A model fitted to data with inputs needs `controls=` in `predict`. To
+  ignore inputs, build the sequence without them.
+- `GraphDMDBaseline()` without `adjacency` still means `"symmetric"`, but warns if nodes
+  have different degrees, where this choice rarely fits a physical network. Pass
+  `adjacency`, or use `select_graph_dmd`. A later release will change the default to
+  `"random_walk"`.
+- Refit `GraphDMDBaseline` if the data had `observation_masks`: the values used to fill the
+  gaps entered the fit through the neighbors. With a fill far from the data, the coupling
+  could be wrong by any amount. The same holds for `presence_masks` at the step in which a
+  node returns.
+- Refit `GraphDMDBaseline` if the data are far from zero compared with their movement, such as
+  a frequency of 50 Hz +- 0.02, or if the nodes sit at very different levels, such as water
+  levels. The ridge penalty was relative to the size of the data and could make the
+  coefficients wrong. Results for other data change slightly.
+- Refit models that were pickled by an older version. They still forecast, but `summary`,
+  `save`, `growth`, and the growth check need to know the training data.
+- Refit models if you fitted noise-free or low-rank data with more than about 150 nodes or
+  latent coordinates on macOS 26, with `rank` set, with total least squares, or with
+  `HAVOKBaseline`. The fit could be wrong without a warning.
+- Refit `DMDBaseline` and other least-squares models that were fitted on the CPU to data
+  without full rank, such as a node or channel that never changes, or two that are always
+  equal. The fit could be wrong without a warning, above all on Linux.
+- `predict` of a model with `delays > 1` warns if `history` is missing. Score such models
+  with `evaluate_forecast(..., history_len=...)`; a single start without history can
+  dominate the average.
+
+### Added
+
+- `select_graph_dmd` chooses the coupling, hops, delays, dictionary, and ridge weight of
+  `GraphDMDBaseline` by forecasting recordings that it holds out. With `target=graph` it
+  passes over settings whose modes explode on that graph and did not in training.
+- `GraphDMDBaseline` warns with `GraphGrowthWarning` before it forecasts a graph on which
+  modes grow that did not grow in training. `growth(graph)` reports the numbers, and the
+  largest growth of a disturbance within the forecast, which can be large on graphs with
+  one-way edges although every mode decays.
+- `GraphDMDBaseline` fits control inputs per node or common to all nodes. `predict` accepts
+  `controls`, `future_topologies`, and `future_presence`.
+- `GraphDMDBaseline` works with `spectral_residuals`, `decode_mode_shapes`,
+  `koopman_spectral_clustering`, `ConformalKoopmanUQ`, `KoopmanObserver` (without delays),
+  and `export_inference_module` (without delays and inputs). It has `save` and `load`, a
+  `summary` with the fitted equations, `coefficients`, and `regression_table` for statistics
+  packages.
+- `GraphDMDBaseline.state_space` returns the matrices of the whole network for one graph,
+  for use in control and estimation packages.
+- `GraphSnapshotSequence.from_frame` builds a sequence from pandas tables and a NetworkX
+  graph or adjacency table, matched by node name. `snapshots_to_frame` turns a forecast
+  back into a table.
+- `KoopmanSpectrum.damping_ratios` and `KoopmanSpectrum.participation`.
+- `plot_forecast` draws a forecast over the measured values.
+- `scale_by_node` puts known constants of the nodes, such as inertia, into the edge weights.
+- `interpolate_missing` bridges gaps in time.
+- `ConformalKoopmanUQ.calibrate(history_len=...)` calibrates forecasts that start with a
+  history.
+- `GraphDMDBaseline` and `select_graph_dmd` can be imported from `koopman_graph`.
+
+### Fixed
+
+- `GraphDMDBaseline`: the fill of a missing reading or of an absent node no longer changes the
+  fit through the neighbors. Gaps are interpolated in time, rows that use such a value count
+  less if they fit worse, and rows are left out if a neighbor has no reading within 5 steps.
+- `GraphDMDBaseline`: with a constant in the dictionary (`"affine"`, `"quadratic"`), the fit no
+  longer depends on offsets of the data, and very different levels of the nodes no longer
+  distort it. Without one, `fit` warns if they do.
+- The documentation said that comparing with `filter_degree=0` shows whether the graph
+  matters. It now says what the comparison can and cannot show.
+- Fits to more than about 200 nodes or latent coordinates could crash Python on macOS 26,
+  often later and in unrelated code. Apple's LAPACK writes past the end of a buffer in the
+  QR, least-squares, and singular value routines of PyTorch, for example for a matrix of
+  600 x 300. This affected the classical baselines, `GraphDMDBaseline` with a few hundred
+  terms per node, `identify_operator` and the other closed-form fits,
+  `RecursiveKoopmanAdapter`, and several analysis functions. They now avoid the faulty
+  routines.
+- On the same systems, singular vectors could be wrong, without a warning, when a matrix with
+  more than about 150 rows and columns does not have full rank. In a test with 240 x 240
+  matrices of rank 150, about 2% were wrong.
+- Least-squares fits on the CPU could be wrong, without a warning, and differ between
+  identical calls when the data do not have full rank, for example with a node that never
+  changes. The default solver of PyTorch reads memory that it never sets, so the result
+  depends on what was there before. This was seen on Linux; on macOS, small blocks of memory
+  are usually zero, which is harmless. The library now uses another solver.
+
 ## [0.18.0] - 2026-12-23
 
 ### Added

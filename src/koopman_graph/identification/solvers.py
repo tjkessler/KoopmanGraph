@@ -120,7 +120,7 @@ def _fit_ridge_row_operator(left: Tensor, right: Tensor, ridge: float) -> Tensor
         )
         raise ValueError(msg)
     if ridge == 0.0:
-        return torch.linalg.lstsq(left, right).solution.T
+        return _linalg.lstsq(left, right).T
 
     sqrt_ridge = math.sqrt(ridge)
     identity = torch.eye(dim, dtype=left.dtype, device=left.device)
@@ -129,7 +129,7 @@ def _fit_ridge_row_operator(left: Tensor, right: Tensor, ridge: float) -> Tensor
         [right, torch.zeros(dim, right.shape[1], dtype=left.dtype, device=left.device)],
         dim=0,
     )
-    return torch.linalg.lstsq(stacked_left, stacked_right).solution.T
+    return _linalg.lstsq(stacked_left, stacked_right).T
 
 
 def _fit_tls_row_operator(left: Tensor, right: Tensor) -> Tensor:
@@ -218,7 +218,7 @@ def _fit_stable_row_operator(
     if float(eigenvalues.abs().max()) <= max_radius:
         return unconstrained
 
-    singular = torch.linalg.svdvals(basis)
+    singular = _linalg.svdvals(basis)
     if float(singular[-1]) <= 1e-8 * float(singular[0]):
         # The eigenvectors are nearly dependent: bound the norm of K itself instead.
         basis = torch.eye(basis.shape[0], dtype=basis.dtype, device=basis.device)
@@ -293,7 +293,7 @@ def _project_spectral_norm(matrix: Tensor, bound: float) -> Tensor:
     Tensor
         Closest matrix in the Frobenius norm that satisfies the bound.
     """
-    left, singular_values, right = torch.linalg.svd(matrix, full_matrices=False)
+    left, singular_values, right = _linalg.svd(matrix)
     return (left * singular_values.clamp(max=bound)) @ right
 
 

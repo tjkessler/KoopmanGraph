@@ -25,6 +25,8 @@ from typing import Literal
 import torch
 from torch import Tensor, nn
 
+from koopman_graph import _linalg
+
 WhitenessStatistic = Literal["innovations", "energy"]
 
 DEFAULT_MAX_LAG = 10
@@ -203,7 +205,7 @@ def _whitened_channels(centered: Tensor) -> Tensor:
         Orthogonal channels with unit variance, shape ``(T, kept)``.
     """
     n_timesteps = int(centered.shape[0])
-    basis, singular_values, _ = torch.linalg.svd(centered, full_matrices=False)
+    basis, singular_values, _ = _linalg.svd(centered)
     cutoff = (
         max(centered.shape)
         * torch.finfo(centered.dtype).eps

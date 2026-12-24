@@ -59,15 +59,20 @@ Data
   and pass presence masks (:doc:`graph_dynamics`). Matching identities between data sets is up
   to you.
 * **Missing readings count as zeros while a neural model trains**, which is the mean after
-  scaling, and losses skip them. Forecasts and scores start from the value you filled in. For
-  long gaps use :class:`~koopman_graph.adaptation.KoopmanObserver`. It does not support
+  scaling, and losses skip them. ``GraphDMDBaseline`` interpolates the gaps of neighbors in time.
+  If a neighbor has no reading within 5 steps, it leaves the row out. Frequent gaps still weaken
+  the coupling it finds. Forecasts and scores start from the value you filled in. For long gaps
+  use :class:`~koopman_graph.adaptation.KoopmanObserver`. It does not support
   ``n_delays`` above 1 or bilinear control. ``BayesianKoopmanUQ``, ``KoopmanMPC``, and
   ``GraphKoopmanEnv`` do not support delays either.
 * **Delay models need history.** Pass ``history=`` to ``predict``. Without it, neural, Hankel,
-  and HAVOK models assume zeros, and ``GraphDMDBaseline`` repeats the first reading.
-* **Least-squares baselines ignore control inputs**, with a warning. Use
-  :class:`~koopman_graph.baselines.DMDcBaseline`, which takes inputs common to all nodes, or a
-  model with ``control_dim``.
+  and HAVOK models assume zeros, and ``GraphDMDBaseline`` repeats the first reading and warns.
+  One such start can dominate an average error, so score with
+  ``evaluate_forecast(..., history_len=...)``.
+* **Few least-squares models use control inputs.** ``GraphDMDBaseline`` does, per node or common to
+  all nodes, and :class:`~koopman_graph.baselines.DMDcBaseline` takes common ones. The others warn
+  and ignore them. An input that follows from the state, as in feedback, cannot be separated from
+  it.
 
 Operators and spectra
 ---------------------
@@ -95,14 +100,25 @@ Operators and spectra
   quadratic dictionaries by 35 to 45% in mean absolute error at 10 steps over five seeds, and a
   cubic one beats it. Train a lift when you cannot guess the terms, and compare on held-out
   data.
-* **The graph does not always help.** Fit once with ``filter_degree=0`` to find out. On six weeks
+* **The graph does not always help.** Compare with ``filter_degree=0`` at the horizon you need, on
+  held-out data, and ask for a clear margin. A lower error with the graph is *not evidence that
+  nodes influence each other*: with noisy sensors and a common driver, such as the weather or the
+  time of day, unconnected nodes help to predict each other too. In our simulations of such nodes
+  the graph lowered the one-step error in most recordings, usually by less than 2%. Remove daily
+  and weekly patterns first (:doc:`time_conditioning`). On six weeks
   of PEMS07 traffic flow no coupling improved on the sensors' own history. On one day of METR-LA
   speeds, with twelve lags, the graph lowered the root mean square error by 2 to 4%. The graph
   matters most when coupling drives the dynamics, or when you change the network.
 * **The form of the coupling matters.** An average over neighbors and a sum of differences are
   different models on graphs with unequal degrees. In `tutorial 57
   <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb>`_
-  the wrong one raises the error from 0.005 to 0.37.
+  the wrong one raises the error from 0.005 to 0.37. Let
+  :func:`~koopman_graph.baselines.select_graph_dmd` choose it.
+* **Larger hubs can make a good model explode.** With ``adjacency="laplacian"`` or several hops, a
+  node with more links than any training node can turn a decaying mode into a growing one.
+  :class:`~koopman_graph.baselines.GraphDMDBaseline` warns before it forecasts, but it cannot see
+  forecasts that stay bounded and are wrong. Neural graph models have no such check; use
+  ``"stable"`` for them.
 * **Noise makes least-squares decay rates too fast.** More data do not help, but delay
   coordinates do (:doc:`spectral_diagnostics`).
 
@@ -216,6 +232,11 @@ are sparse and have no fixed limit. :doc:`matrix_free` gives alternatives.
        above :math:`Nd = 4096`. It warns when it is skipped
    * - ``stability_certificate``
      - :math:`Nd \le 4096` (``"schur"``), :math:`Nd \le 64` (``"lyapunov"``)
+   * - Growth check of ``GraphDMDBaseline``
+     - Exact if no more than 1024 nodes reach each other, so also on river-like graphs of any
+       size. For larger undirected graphs slightly too high. For larger one-way groups, and
+       ``"dual_random_walk"`` above :math:`Nd = 512`, an estimate. The growth of a disturbance is
+       always an estimate
    * - Backward loss, continuous graph operators
      - A dense :math:`Nd \times Nd` inverse or exponential
    * - ``DiffConv`` layers, hypergraph filters, ``learn_topology``

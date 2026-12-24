@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.protocols import SpectrumProvider
 from koopman_graph.spectrum_types import (
     KoopmanSpectrum,
@@ -497,7 +498,7 @@ def _subspace_angle_distance(vectors_a: Tensor, vectors_b: Tensor) -> Tensor:
         return torch.tensor(0.0, dtype=torch.float64)
 
     dtype = torch.complex128 if vectors_a.is_complex() else torch.float64
-    basis_a, _ = torch.linalg.qr(vectors_a.detach().cpu().to(dtype))
-    basis_b, _ = torch.linalg.qr(vectors_b.detach().cpu().to(dtype))
-    cosines = torch.linalg.svdvals(basis_a.conj().T @ basis_b).clamp(0.0, 1.0)
+    basis_a, _ = _linalg.qr(vectors_a.detach().cpu().to(dtype))
+    basis_b, _ = _linalg.qr(vectors_b.detach().cpu().to(dtype))
+    cosines = _linalg.svdvals(basis_a.conj().T @ basis_b).clamp(0.0, 1.0)
     return torch.arccos(cosines).mean().to(torch.float64)

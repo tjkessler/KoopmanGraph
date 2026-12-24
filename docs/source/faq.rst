@@ -11,7 +11,8 @@ Choosing a model
 Least squares or a neural network?
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Fit :class:`~koopman_graph.baselines.GraphDMDBaseline` first. It takes about a second
+Fit :class:`~koopman_graph.baselines.GraphDMDBaseline` first, best with
+:func:`~koopman_graph.baselines.select_graph_dmd`, which chooses its settings. It takes seconds
 and gives the error to beat. Then train a
 :class:`~koopman_graph.model.GraphKoopmanModel` and keep it only if it forecasts
 held-out data better.
@@ -143,7 +144,8 @@ Some readings are missing
 
 Fill the gaps and mark them in ``observation_masks``. Neural models,
 ``GraphDMDBaseline``, and the evaluator then skip them; the other baselines warn and use the
-fill. The :doc:`data page <data>` has the code.
+fill. The :doc:`data page <data>` has the code. With a pandas table,
+``GraphSnapshotSequence.from_frame`` does both.
 
 I can only measure part of the state
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -156,7 +158,9 @@ snapshot cannot say which way it is moving; two can:
    angles = GraphSnapshotSequence.from_arrays(features[:, :, :1], edge_index)
    angle_split = scaled_temporal_split(angles, per="channel")
    for delays in (1, 2):
-       fitted = GraphDMDBaseline(delays=delays, dictionary="linear")
+       fitted = GraphDMDBaseline(
+           delays=delays, dictionary="linear", adjacency="random_walk"
+       )
        fitted.fit(angle_split.train)
        result = evaluate_forecast(
            fitted, angle_split.test, horizons=(30,), history_len=2
@@ -306,6 +310,13 @@ What do the warnings mean?
    * - ``FeatureScaleWarning``
      - A measurement is far from mean 0 and standard deviation 1.
      - Use ``scaled_temporal_split``.
+   * - ``GraphGrowthWarning``
+     - Modes of the least-squares model grow on this graph and did not in training.
+     - Train on graphs with similar hubs, or pass the graph as ``target`` to
+       ``select_graph_dmd``. Ignore it if you expect growth.
+   * - ``FutureWarning`` about ``adjacency``
+     - You did not say how neighbors act, and it matters on your graph.
+     - Pass ``adjacency``, or use ``select_graph_dmd``.
    * - ``AsymmetricTopologyWarning``
      - One-way or learned edges with an operator that assumes undirected ones.
      - See :ref:`directed graphs <faq-directed>`.
@@ -343,8 +354,8 @@ Time grows in proportion to nodes times snapshots. On one CPU core, an epoch ove
 ``ImportError: cannot import name ... from 'koopman_graph'``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Only the model, encoders, decoders, operators, and sequence containers live at the top
-level. Everything else is in a submodule:
+Only the two models, ``select_graph_dmd``, encoders, decoders, operators, and sequence
+containers live at the top level. Everything else is in a submodule:
 
 .. code-block:: python
 

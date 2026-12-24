@@ -46,8 +46,10 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 ## Install
 
 ```bash
-pip install koopman-graph
+pip install git+https://github.com/tjkessler/KoopmanGraph.git
 ```
+
+This page describes the next release. Version 0.18.0 on PyPI (`pip install koopman-graph`) does not have `select_graph_dmd` or `from_frame`, and it can crash Python on macOS 26 when a model has more than about 200 nodes. It has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
 
 **Upgrading from 0.16 or earlier?** Version 0.17 corrects results, so numbers change. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to retrain or recompute.
 
@@ -58,8 +60,7 @@ Python 3.10, 3.11, or 3.12. PyTorch and PyTorch Geometric are installed with it;
 Learn from four outbreaks on small contact networks, then forecast an outbreak on a larger network the model has not seen:
 
 ```python
-from koopman_graph.baselines import GraphDMDBaseline
-from koopman_graph.data import MultiTrajectory
+from koopman_graph import GraphDMDBaseline, MultiTrajectory
 from koopman_graph.datasets import EpidemicNetworkBenchmark
 from koopman_graph.metrics import evaluate_forecast
 
@@ -82,14 +83,15 @@ test = outbreak(200, 0.15, seed=9)
 model = GraphDMDBaseline(dictionary="quadratic", adjacency="random_walk", delays=2)
 model.fit(train)
 
-for h in evaluate_forecast(model, test, horizons=(1, 5, 10)).horizons:
+result = evaluate_forecast(model, test, horizons=(1, 5, 10), history_len=2)
+for h in result.horizons:
     print(f"{h.horizon:2d} steps: RMSE {h.rmse:.4f}, last value held {h.hold_last_rmse:.4f}")
 ```
 
 ```text
- 1 steps: RMSE 0.0001, last value held 0.0158
- 5 steps: RMSE 0.0031, last value held 0.0904
-10 steps: RMSE 0.0339, last value held 0.2023
+ 1 steps: RMSE 0.0001, last value held 0.0163
+ 5 steps: RMSE 0.0029, last value held 0.0931
+10 steps: RMSE 0.0332, last value held 0.2079
 ```
 
 When you do not know which observables to use, graph neural networks can learn them around the same kind of operator:
@@ -110,19 +112,20 @@ neural = GraphKoopmanModel(
 )
 neural.fit(train, epochs=200, lr=3e-3)
 
-for h in evaluate_forecast(neural, test, horizons=(1, 5, 10)).horizons:
+result = evaluate_forecast(neural, test, horizons=(1, 5, 10), history_len=2)
+for h in result.horizons:
     print(f"{h.horizon:2d} steps: RMSE {h.rmse:.4f}, last value held {h.hold_last_rmse:.4f}")
 ```
 
 ```text
- 1 steps: RMSE 0.0269, last value held 0.0158
- 5 steps: RMSE 0.0567, last value held 0.0904
-10 steps: RMSE 0.1457, last value held 0.2023
+ 1 steps: RMSE 0.0269, last value held 0.0163
+ 5 steps: RMSE 0.0568, last value held 0.0931
+10 steps: RMSE 0.1448, last value held 0.2079
 ```
 
-On this epidemic the least-squares model is far more accurate, because quadratic terms are what infection needs. The neural model does not even beat holding the last value at one step. Compare both on held-out data, as the [quickstart guide](https://koopmangraph.readthedocs.io/en/latest/quickstart.html) shows, and keep the simpler one unless the other wins.
+`history_len=2` starts every forecast where both models have the two snapshots that `delays=2` needs. On this epidemic the least-squares model is far more accurate, because quadratic terms are what infection needs. The neural model does not even beat holding the last value at one step. Compare both on held-out data, as the [quickstart guide](https://koopmangraph.readthedocs.io/en/latest/quickstart.html) shows, and keep the simpler one unless the other wins.
 
-Your own data goes in as arrays: `GraphSnapshotSequence.from_arrays(x, edge_index)` with `x` of shape `(time, nodes, channels)`. The guide also covers scaling, splits, missing readings, and reading the spectrum.
+Your own data goes in as arrays, `GraphSnapshotSequence.from_arrays(x, edge_index)` with `x` of shape `(time, nodes, channels)`, or as a pandas table and a NetworkX graph matched by node names, `GraphSnapshotSequence.from_frame(table, graph)`. The guide also covers scaling, splits, missing readings, and reading the spectrum.
 
 ## What the operator tells you
 
@@ -158,7 +161,7 @@ Eigenvalues can also mislead, so the library helps you check them. [Residual dia
 
 - **Unseen networks.** On nonlinear Kuramoto oscillators, trained on 15 nodes and tested on 60, the stable neural operator and least squares with quadratic features do equally well. Without the stability constraint, long forecasts blow up. Transfer to new networks has been tested on simulations only.
 - **Real traffic.** On 50 PEMS07 sensors, least squares with twelve lags is hard to beat over the next hour: 29.6 to 29.9 vehicles per five minutes, with or without the graph. Our compact STGCN reaches 31.0, the neural Koopman model 33.4, the weekly average 34.9, and holding the last value 51.4. Neighboring sensors add nothing here that a sensor's own history does not already hold.
-- **What we suggest.** Fit `GraphDMDBaseline` first, once with the graph and once without (`filter_degree=0`). In our benchmarks a well-chosen dictionary matched or beat the neural models. Train one when you cannot guess the terms, or when you need what least squares does not offer: a stability guarantee, typed links, inputs per node, or uneven sampling.
+- **What we suggest.** Start with `select_graph_dmd`. It chooses the coupling, delays, and terms of the least-squares model on recordings that it holds out, with and without the graph, and avoids settings that explode on the graph you want to forecast. In our benchmarks a well-chosen dictionary matched or beat the neural models. Train one when you cannot guess the terms, or when you need what least squares does not offer: a stability guarantee, typed links, or uneven sampling.
 
 Settings, seeds, and records are in the [benchmark guide](https://koopmangraph.readthedocs.io/en/latest/benchmarks.html).
 

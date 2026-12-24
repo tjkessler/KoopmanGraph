@@ -24,6 +24,9 @@ ALIASING_ARG_ATOL = 1e-3
 #: :attr:`SpectralDiagnostics.eigenvector_condition`.
 CONDITION_WARN = 1e6
 
+# Distance from 1 up to which an eigenvalue belongs to a mode that stays where it is.
+_NEUTRAL = 1e-6
+
 _DEFECTIVE_V_MESSAGE = (
     "Eigenvector matrix is singular (defective or numerically "
     "non-diagonalizable). Do not invert V; use a Schur invariant "
@@ -263,6 +266,80 @@ class KoopmanSpectrum:
                     f"got {tuple(tensor.shape)} for latent_dim={latent_dim}"
                 )
                 raise ValueError(msg)
+
+    @property
+    def damping_ratios(self) -> Tensor:
+        """Damping ratio of every mode.
+
+        For a mode ``exp(s t)`` the ratio is ``-Re(s) / |s|``. A mode that rings for
+        ever has 0, one that dies out without swinging has 1, and a growing mode is
+        negative. A ratio of 0.05 means that the amplitude falls by about 27% per cycle.
+        A mode that neither moves nor decays, with an eigenvalue within ``1e-6`` of 1,
+        counts as 0.
+
+        Returns
+        -------
+        Tensor
+            Ratios between -1 and 1, one per mode, in the order of the eigenvalues.
+        """
+        angular = 2 * math.pi * self.frequencies
+        size = torch.hypot(self.growth_rates, angular)
+        ratios = -self.growth_rates / torch.where(size > 0, size, 1.0)
+        # Rounding must not decide how a mode that stays where it is gets classified.
+        neutral = (self.eigenvalues - 1).abs() <= _NEUTRAL
+        ratios = torch.where(neutral, 0.0, ratios)
+        # An eigenvalue of 0 vanishes in one step.
+        return torch.where(torch.isinf(self.growth_rates), 1.0, ratios)
+
+    def participation(self, num_nodes: int | None = None) -> Tensor:
+        """Return how much each node takes part in each mode.
+
+        The participation of state ``k`` in mode ``i`` is ``|v_ki w_ik|``, with the
+        right and left eigenvectors ``v`` and ``w``. Unlike the shape of a mode, it does
+        not depend on the units of the states. The shares of all states add up to 1 for
+        every mode, and those of the states of one node are summed.
+
+        Modes with equal eigenvalues, which occur on symmetric graphs, can be combined
+        in many ways. Read their participation only for the group as a whole.
+
+        Parameters
+        ----------
+        num_nodes : int or None, optional
+            Number of nodes of the network. ``None`` (default) returns the share of
+            every single state.
+
+        Returns
+        -------
+        Tensor
+            Shares with shape ``(num_nodes, num_modes)``, or one row per state.
+
+        Raises
+        ------
+        ValueError
+            If the spectrum holds only some of the modes, or the number of states is not
+            a multiple of ``num_nodes``.
+        DefectiveSpectrumError
+            If the eigenvectors are linearly dependent to working precision.
+        """
+        vectors = _linalg.on_solver_device(self.eigenvectors)
+        size, count = vectors.shape
+        if count != size:
+            msg = f"participation needs all {size} modes, but this spectrum has {count}"
+            raise ValueError(msg)
+        if num_nodes is not None and (num_nodes < 1 or size % num_nodes):
+            msg = f"{size} states cannot be divided among {num_nodes} nodes"
+            raise ValueError(msg)
+        if (
+            not _column_normalized_condition(vectors)
+            < 1 / torch.finfo(vectors.dtype).eps
+        ):
+            raise DefectiveSpectrumError(_DEFECTIVE_V_MESSAGE)
+        left = torch.linalg.inv(vectors)
+        shares = (vectors * left.T).abs()
+        shares = shares / shares.sum(dim=0, keepdim=True)
+        if num_nodes is not None:
+            shares = shares.reshape(num_nodes, size // num_nodes, count).sum(dim=1)
+        return shares.to(self.eigenvectors.device)
 
     def mode_amplitudes(self, latent_states: Tensor) -> Tensor:
         """Write latent states as combinations of the modes.

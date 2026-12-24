@@ -22,6 +22,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.baselines.base import (
     ClassicalBaseline,
     check_training_data,
@@ -149,10 +150,7 @@ class HAVOKBaseline(ClassicalBaseline):
             )
             raise ValueError(msg)
 
-        spatial, singular_values, time_factors = torch.linalg.svd(
-            hankel,
-            full_matrices=False,
-        )
+        spatial, singular_values, time_factors = _linalg.svd(hankel)
         rank = self.havok_rank
         modes = spatial[:, :rank] * singular_values[:rank].unsqueeze(0)
         coords = time_factors[:rank, :].T.contiguous()
@@ -160,7 +158,7 @@ class HAVOKBaseline(ClassicalBaseline):
         forcing = coords[:-1, -1:]
         targets = coords[1:, :-1]
         augmented = torch.cat([state_coords, forcing], dim=1)
-        solution = torch.linalg.lstsq(augmented, targets).solution
+        solution = _linalg.lstsq(augmented, targets)
         self.K = solution[:-1, :].T.contiguous()
         self.B = solution[-1:, :].T.contiguous()
         self._spatial_modes = modes
@@ -219,7 +217,7 @@ class HAVOKBaseline(ClassicalBaseline):
             in_channels=in_channels,
             state_dim=int(self.state_dim),
         )
-        coords = torch.linalg.lstsq(self._spatial_modes, delay.unsqueeze(1)).solution
+        coords = _linalg.lstsq(self._spatial_modes, delay.unsqueeze(1))
         state = coords[:-1, 0]
         topology = copy_topology(initial_graph)
         predictions: list[Data] = []

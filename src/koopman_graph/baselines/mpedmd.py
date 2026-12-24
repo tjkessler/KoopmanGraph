@@ -18,6 +18,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.analysis._galerkin import assemble_galerkin_grams
 from koopman_graph.baselines.edmd import EDMDBaseline
 
@@ -126,7 +127,7 @@ def fit_mpedmd_row_operator(
     grams = assemble_galerkin_grams(left, right)
     sqrt, inv_sqrt = _hermitian_sqrt_factors(grams.g00, rank=rank)
     whitened = inv_sqrt @ grams.g01 @ inv_sqrt
-    left_factors, _, right_factors = torch.linalg.svd(whitened, full_matrices=False)
+    left_factors, _, right_factors = _linalg.svd(whitened)
     polar = left_factors @ right_factors
     column_map = inv_sqrt @ polar @ sqrt
     return column_map.mT.real.to(dtype=left.dtype)
