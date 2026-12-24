@@ -49,7 +49,7 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 pip install git+https://github.com/tjkessler/KoopmanGraph.git
 ```
 
-This page describes the next release. Version 0.18.0 on PyPI (`pip install koopman-graph`) does not have `select_graph_dmd` or `from_frame`; it has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
+This page describes the next release. Version 0.18.0 on PyPI (`pip install koopman-graph`) does not have `select_graph_dmd` or `from_frame`, and it can crash Python on macOS 26 when a model has more than about 200 nodes. It has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
 
 **Upgrading from 0.16 or earlier?** Version 0.17 corrects results, so numbers change. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to retrain or recompute.
 

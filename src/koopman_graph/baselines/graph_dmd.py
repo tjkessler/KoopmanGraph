@@ -32,6 +32,7 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.baselines._graph_lift import (
     NAMED_DICTIONARIES,
     DictionaryLift,
@@ -1710,7 +1711,7 @@ def _warn_about_dependent_inputs(
         states = states - states.mean(dim=0)
         inputs = inputs - inputs.mean(dim=0)
     scale = states.norm(dim=0).clamp_min(torch.finfo(states.dtype).tiny)
-    solution = torch.linalg.lstsq(states / scale, inputs).solution
+    solution = _linalg.lstsq(states / scale, inputs)
     left = (inputs - states / scale @ solution).square().sum(dim=0)
     # Inputs at different levels are judged by their movement.
     moved = _typical_sizes(regressions)[1][-num_inputs:].square() * len(design)

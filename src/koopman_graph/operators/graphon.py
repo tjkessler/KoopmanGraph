@@ -28,6 +28,8 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
+
 __all__ = [
     "MAX_GRAPHON_NODES",
     "GraphonEstimate",
@@ -354,7 +356,7 @@ def estimate_graphon(
         if int(rank) < 1:
             raise ValueError(f"rank must be a positive int, got {rank}")
         fitted_rank = min(int(rank), num_nodes - 1)
-        left, values, right = torch.linalg.svd(mean_adj, full_matrices=False)
+        left, values, right = _linalg.svd(mean_adj)
         kept = left[:, :fitted_rank] * values[:fitted_rank]
         reconstructed = kept @ right[:fitted_rank]
         reconstructed = 0.5 * (reconstructed + reconstructed.T)

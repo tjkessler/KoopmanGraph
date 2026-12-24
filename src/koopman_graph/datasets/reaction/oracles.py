@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.datasets.reaction.integrate import (
     linear_rate_equations,
     mass_action_jacobian,
@@ -304,7 +305,7 @@ def equilibrium(
     f = residual(c)
     for _ in range(max_iter):
         jac = torch.cat([q.T @ mass_action_jacobian(system, c), w])
-        step = torch.linalg.lstsq(jac, -f.unsqueeze(-1)).solution.squeeze(-1)
+        step = _linalg.lstsq(jac, -f.unsqueeze(-1)).squeeze(-1)
         alpha = 1.0
         norm = float(f.norm())
         for _ in range(_MAX_BACKTRACKS):
@@ -539,7 +540,7 @@ def _svd_rank(matrix: Tensor) -> tuple[Tensor, Tensor, int]:
         ``(u, vh, rank)``, with the ``torch.linalg.matrix_rank`` default
         tolerance ``max(m, n) eps σ_max``.
     """
-    u, singular, vh = torch.linalg.svd(matrix, full_matrices=True)
+    u, singular, vh = _linalg.svd(matrix, full_matrices=True)
     eps = torch.finfo(matrix.dtype).eps
     cutoff = max(matrix.shape) * eps * float(singular.max())
     return u, vh, int((singular > cutoff).sum())
@@ -566,7 +567,7 @@ def _linear_equilibrium(system: ReactionSystem, c0: Tensor) -> Tensor:
         If the concentrations do not approach a steady state from ``c0``.
     """
     a, b = linear_rate_equations(system)
-    particular = torch.linalg.lstsq(a, -b.unsqueeze(-1)).solution.squeeze(-1)
+    particular = _linalg.lstsq(a, -b.unsqueeze(-1)).squeeze(-1)
     scale = 1.0 + max(float(b.abs().max()), float(c0.abs().max()))
     if float((a @ particular + b).abs().max()) > 1e-9 * scale:
         msg = (

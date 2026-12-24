@@ -45,6 +45,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.datasets.reaction.integrate import mass_action_jacobian
 from koopman_graph.datasets.reaction.system import (
     GAS_CONSTANT_J_PER_MOL_K,
@@ -233,7 +234,7 @@ class VanDeVusseCSTR:
         f = residual(c)
         for _ in range(max_iter):
             jac = mass_action_jacobian(at_t, c) - d * eye
-            step = torch.linalg.lstsq(jac, -f.unsqueeze(-1)).solution.squeeze(-1)
+            step = _linalg.lstsq(jac, -f.unsqueeze(-1)).squeeze(-1)
             alpha, norm = 1.0, float(f.norm())
             for _ in range(40):
                 candidate = (c + alpha * step).clamp(min=0)

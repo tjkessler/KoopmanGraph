@@ -551,9 +551,8 @@ class RowBlock:
         # The eigenvectors of the products make the columns orthogonal up to rounding.
         # The products of those hold the digits that the first ones have lost.
         #
-        # A QR decomposition would do the same, but that of macOS 26 writes out of
-        # bounds for some shapes and crashes, in PyTorch (qr, svd, and lstsq with gels
-        # or gelsd) and in NumPy.
+        # A QR decomposition would do the same, but that of macOS 26 is faulty for large
+        # matrices (see ``_linalg``).
         values, vectors = torch.linalg.eigh(basis.T @ basis)
         floor = width * torch.finfo(joint.dtype).eps * values[-1]
         root = values.clamp_min(floor).sqrt()
@@ -697,7 +696,7 @@ class RowBlock:
         # Solving the augmented system by QR avoids squaring the condition number.
         augmented = torch.cat([design / scale, strength * identity])
         padded = torch.cat([target, target.new_zeros(unknowns, width)])
-        solution = (torch.linalg.lstsq(augmented, padded).solution / scale[:, None]).T
+        solution = (_linalg.lstsq(augmented, padded) / scale[:, None]).T
         if self.constant is not None:
             solution[:, self.constant] = 0.0
             solution[:, self.constant] = middle - solution @ center

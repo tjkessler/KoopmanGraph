@@ -314,7 +314,7 @@ def skew_from_contraction(contraction: Tensor) -> Tensor:
         Skew-symmetric ``(2d, 2d)`` parameters.
     """
     width = contraction.shape[0]
-    left, values, right = torch.linalg.svd(contraction)
+    left, values, right = _linalg.svd(contraction)
     defect = torch.sqrt((1.0 - values**2).clamp_min(0.0))
     left_defect = (left * defect) @ left.T
     right_defect = (right.T * defect) @ right

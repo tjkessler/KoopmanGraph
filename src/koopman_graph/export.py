@@ -8,6 +8,7 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.graph_utils import snapshot_edge_weight
 from koopman_graph.model import GraphKoopmanModel
 from koopman_graph.model.validation import uses_hypergraph_modules
@@ -195,7 +196,7 @@ def compress_operator_svd(matrix: Tensor, rank: int) -> Tensor:
     """
     if rank < 1:
         raise ValueError(f"rank must be positive, got {rank}")
-    u, s, vh = torch.linalg.svd(matrix, full_matrices=False)
+    u, s, vh = _linalg.svd(matrix)
     k = min(int(rank), int(s.shape[0]))
     return (u[:, :k] * s[:k]) @ vh[:k]
 

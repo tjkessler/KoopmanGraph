@@ -13,6 +13,8 @@ from typing import Literal
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
+
 
 @dataclass(frozen=True)
 class CausalInfluenceReport:
@@ -130,5 +132,5 @@ def _residual_energy(design: Tensor, response: Tensor) -> Tensor:
     Tensor
         Scalar residual energy.
     """
-    fitted = design @ torch.linalg.lstsq(design, response).solution
+    fitted = design @ _linalg.lstsq(design, response)
     return (response - fitted).square().sum()

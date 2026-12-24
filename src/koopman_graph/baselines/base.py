@@ -15,6 +15,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.data import GraphSnapshotSequence
 from koopman_graph.data.validation import (
     check_finite_features,
@@ -229,7 +230,7 @@ def resolve_fit_rank(left: Tensor, rank: RankSpec) -> int | None:
         if left.ndim != 2:
             msg = f"left must be 2-D for rank='auto', got shape {tuple(left.shape)}"
             raise ValueError(msg)
-        singular_values = torch.linalg.svdvals(left)
+        singular_values = _linalg.svdvals(left)
         selected = optimal_hard_threshold_rank(
             singular_values,
             num_rows=int(left.shape[0]),
@@ -290,10 +291,10 @@ def fit_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
     """
     resolved = resolve_fit_rank(left, rank)
     if resolved is None:
-        solution = torch.linalg.lstsq(left, right).solution
+        solution = _linalg.lstsq(left, right)
         return solution.T
 
-    u, singular_values, vh = torch.linalg.svd(left, full_matrices=False)
+    u, singular_values, vh = _linalg.svd(left)
     u_r = u[:, :resolved]
     s_r = singular_values[:resolved]
     vh_r = vh[:resolved, :]
@@ -349,7 +350,7 @@ def _pod_basis(left: Tensor, rank: int | None) -> Tensor:
     Tensor
         Orthonormal basis with shape ``(state_dim, r)``.
     """
-    _, singular_values, vh = torch.linalg.svd(left, full_matrices=False)
+    _, singular_values, vh = _linalg.svd(left)
     kept = _numerical_rank(singular_values, max(left.shape))
     if rank is not None:
         kept = min(kept, rank)
@@ -496,18 +497,18 @@ def fit_tls_row_operator(left: Tensor, right: Tensor, rank: RankSpec) -> Tensor:
         msg = f"TLS DMD truncation rank must be >= 1, got {truncated_rank}"
         raise ValueError(msg)
 
-    u, joint_values, _ = torch.linalg.svd(stacked, full_matrices=False)
+    u, joint_values, _ = _linalg.svd(stacked)
     numerical_rank = max(1, _numerical_rank(joint_values, max(stacked.shape)))
     truncated_rank = min(truncated_rank, numerical_rank)
     if resolved is None:
         truncated_rank = _solvable_tls_rank(
-            torch.linalg.svdvals(left), joint_values, truncated_rank
+            _linalg.svdvals(left), joint_values, truncated_rank
         )
     u_r = u[:, :truncated_rank]
     u_x = u_r[:state_dim, :]
     u_y = u_r[state_dim:, :]
     try:
-        return u_y @ torch.linalg.pinv(u_x)
+        return u_y @ _linalg.pinv(u_x)
     except RuntimeError as exc:
         msg = "TLS DMD failed: truncated U_x block is rank-deficient"
         raise ValueError(msg) from exc
@@ -615,7 +616,7 @@ def fit_opt_row_operator(
     data = torch.cat([left[:1], right], dim=0).to(dtype=torch.complex128)
     eigenvalues, amplitudes = _variable_projection(data, initial, max_iter=max_iter)
     modes = amplitudes.T
-    operator = (modes * eigenvalues) @ torch.linalg.pinv(modes)
+    operator = (modes * eigenvalues) @ _linalg.pinv(modes)
     return operator.real.to(dtype=left.dtype)
 
 
@@ -647,7 +648,7 @@ def _exponential_fit(
     # Shift each column so growing modes cannot overflow; the span is unchanged.
     columns = torch.exp(phase - phase.real.amax(dim=0))
     columns = columns / torch.linalg.vector_norm(columns, dim=0)
-    basis, singular_values, vh = torch.linalg.svd(columns, full_matrices=False)
+    basis, singular_values, vh = _linalg.svd(columns)
     kept = max(1, _numerical_rank(singular_values, max(columns.shape)))
     basis = basis[:, :kept]
     projected = basis.mH @ data
@@ -695,7 +696,7 @@ def _variable_projection(
     compressed = data
     if data.shape[1] > num_times:
         # Right-orthogonal compression leaves every residual norm unchanged.
-        left, singular_values, _ = torch.linalg.svd(data, full_matrices=False)
+        left, singular_values, _ = _linalg.svd(data)
         compressed = left * singular_values
     floor = (torch.finfo(torch.float64).eps ** 2) * float(data.abs().square().sum())
     # A fast-growing exponential is a spike on the last snapshots and can
@@ -826,7 +827,7 @@ def streaming_gram_solve(gram: Tensor, cross: Tensor) -> Tensor:
     Tensor
         Operator ``K`` with shape ``(state_dim, state_dim)``.
     """
-    operator_t = torch.linalg.lstsq(gram, cross).solution
+    operator_t = _linalg.lstsq(gram, cross)
     return operator_t.T
 
 
@@ -861,7 +862,7 @@ def streaming_qr_update(
     """
     stacked_sources = torch.cat([factor, sources.to(factor)], dim=0)
     stacked_targets = torch.cat([cross, targets.to(cross)], dim=0)
-    orthogonal, updated = torch.linalg.qr(stacked_sources)
+    orthogonal, updated = _linalg.qr(stacked_sources)
     return updated, orthogonal.T @ stacked_targets
 
 

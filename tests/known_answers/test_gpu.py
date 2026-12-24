@@ -17,6 +17,7 @@ from koopman_graph import (
     GraphKoopmanModel,
     HypergraphDecoder,
     HypergraphEncoder,
+    _linalg,
 )
 from koopman_graph.adaptation import JointStateTopologyObserver, KoopmanObserver
 from koopman_graph.analysis import (
@@ -344,3 +345,28 @@ def test_state_estimates_with_a_graph_operator() -> None:
     for model in (on_cpu, on_gpu):
         JointStateTopologyObserver(model, em_iterations=2).filter_and_adapt(DATA)
     close(on_cpu.koopman.K_nbr, on_gpu.koopman.K_nbr, 1e-3)
+
+
+def test_factorizations_of_large_matrices() -> None:
+    """Apple GPUs hand these to the CPU, where some sizes would crash Python."""
+    generator = torch.Generator().manual_seed(0)
+    matrix = torch.randn(1058, 389, generator=generator)
+    target = torch.randn(1058, 3, generator=generator)
+    on_gpu = matrix.to(GPU)
+    left, values, right = _linalg.svd(on_gpu)
+    orthogonal, triangular = _linalg.qr(on_gpu)
+    results = {
+        "svd": ((left * values) @ right, matrix),
+        "qr": (orthogonal @ triangular, matrix),
+        "svdvals": (_linalg.svdvals(on_gpu), _linalg.svdvals(matrix)),
+        "pinv": (_linalg.pinv(on_gpu), _linalg.pinv(matrix)),
+        "lstsq": (
+            _linalg.lstsq(on_gpu, target.to(GPU)),
+            _linalg.lstsq(matrix, target),
+        ),
+    }
+    for name, (actual, expected) in results.items():
+        assert actual.device.type == GPU, name
+        torch.testing.assert_close(
+            actual.cpu(), expected, rtol=1e-4, atol=1e-4, msg=name
+        )

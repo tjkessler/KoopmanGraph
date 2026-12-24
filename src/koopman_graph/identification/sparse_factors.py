@@ -358,14 +358,14 @@ def _refit_on_support(
         active = support[:, 0]
         if not bool(active.any().item()):
             return solution
-        fitted = torch.linalg.lstsq(design[:, active], target).solution
+        fitted = _linalg.lstsq(design[:, active], target)
         solution[active] = fitted
         return solution
     for col in range(latent_dim):
         active = support[:, col]
         if not bool(active.any().item()):
             continue
-        fitted = torch.linalg.lstsq(design[:, active], target[:, col]).solution
+        fitted = _linalg.lstsq(design[:, active], target[:, col])
         solution[active, col] = fitted
     return solution
 
@@ -396,7 +396,7 @@ def _stlsq_factors(
     Tensor
         Sparse solution with shape ``(2d, d)``.
     """
-    solution = torch.linalg.lstsq(design, target).solution
+    solution = _linalg.lstsq(design, target)
     for _ in range(max_iter):
         previous = solution.clone()
         solution = _threshold_groups(solution, masks, threshold)
@@ -469,7 +469,7 @@ def _ista_group_lasso(
     gram = design.T @ design
     lipschitz = _linalg.eigvalsh(gram).amax()
     step = 1.0 / float(lipschitz.clamp(min=1e-12).item())
-    solution = torch.linalg.lstsq(design, target).solution
+    solution = _linalg.lstsq(design, target)
     for _ in range(max_iter):
         previous = solution.clone()
         residual = design @ solution - target

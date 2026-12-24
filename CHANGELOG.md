@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 This release is about the model that the documentation tells you to fit first. It is now
-easier to configure, to check, and to use with the other tools.
+easier to configure, to check, and to use with the other tools. It also fixes a crash on
+macOS 26.
 
 ### Migration
 
@@ -29,6 +30,9 @@ easier to configure, to check, and to use with the other tools.
   coefficients wrong. Results for other data change slightly.
 - Refit models that were pickled by an older version. They still forecast, but `summary`,
   `save`, `growth`, and the growth check need to know the training data.
+- Refit models if you fitted noise-free or low-rank data with more than about 150 nodes or
+  latent coordinates on macOS 26, with `rank` set, with total least squares, or with
+  `HAVOKBaseline`. The fit could be wrong without a warning.
 - `predict` of a model with `delays > 1` warns if `history` is missing. Score such models
   with `evaluate_forecast(..., history_len=...)`; a single start without history can
   dominate the average.
@@ -72,6 +76,16 @@ easier to configure, to check, and to use with the other tools.
   distort it. Without one, `fit` warns if they do.
 - The documentation said that comparing with `filter_degree=0` shows whether the graph
   matters. It now says what the comparison can and cannot show.
+- Fits to more than about 200 nodes or latent coordinates could crash Python on macOS 26,
+  often later and in unrelated code. Apple's LAPACK writes past the end of a buffer in the
+  QR, least-squares, and singular value routines of PyTorch, for example for a matrix of
+  600 x 300. This affected the classical baselines, `GraphDMDBaseline` with a few hundred
+  terms per node, `identify_operator` and the other closed-form fits,
+  `RecursiveKoopmanAdapter`, and several analysis functions. They now avoid the faulty
+  routines.
+- On the same systems, singular vectors could be wrong, without a warning, when a matrix with
+  more than about 150 rows and columns does not have full rank. In a test with 240 x 240
+  matrices of rank 150, about 2% were wrong.
 
 ## [0.18.0] - 2026-12-23
 

@@ -21,6 +21,7 @@ import torch
 from torch import Tensor
 from torch_geometric.data import Data
 
+from koopman_graph import _linalg
 from koopman_graph.analysis.similarity import SpectrumSource, resolve_spectrum
 from koopman_graph.analysis.spectrum import decode_mode_shapes
 from koopman_graph.spectrum_types import KoopmanSpectrum
@@ -183,7 +184,7 @@ def _embedding_from_node_blocks(blocks: Tensor) -> Tensor:
     Tensor
         Real node coordinates with shape ``(N, n_modes)`` and fixed signs.
     """
-    left, singular_values, _ = torch.linalg.svd(blocks.detach(), full_matrices=False)
+    left, singular_values, _ = _linalg.svd(blocks.detach())
     profiles = left[..., 0] * singular_values[..., :1]
     if not profiles.is_complex():
         return _canonicalize_columns(profiles.T.contiguous())

@@ -9,6 +9,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
+from koopman_graph import _linalg
 from koopman_graph.graph_utils.topology import (
     hyperedge_normalized_adjacency_matvec,
     random_walk_normalized_adjacency_matvec,
@@ -33,7 +34,7 @@ def _invert_square(matrix: Tensor) -> Tensor:
     try:
         return torch.linalg.inv(matrix)
     except RuntimeError:
-        return torch.linalg.pinv(matrix)
+        return _linalg.pinv(matrix)
 
 
 def apply_self_inverse(
