@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fits to more than about 200 nodes or latent coordinates could crash Python on macOS 26,
+  often later and in unrelated code. Apple's LAPACK writes past the end of a buffer in the
+  QR, least-squares, and singular value routines of PyTorch, for example for a matrix of
+  600 x 300. This affected the classical baselines, `identify_operator` and the other
+  closed-form fits, `RecursiveKoopmanAdapter`, and several analysis functions. They now
+  avoid the faulty routines.
+- On the same systems, fits that need singular vectors could be wrong, without a warning,
+  when a matrix with more than about 150 rows and columns does not have full rank. In a
+  test with 240 x 240 matrices of rank 150, about 2% were wrong. If you fitted noise-free or low-rank data on
+  a Mac with `rank` set, with total least squares, or with `HAVOKBaseline`, fit again.
+
 ## [0.18.0] - 2026-12-23
 
 ### Added

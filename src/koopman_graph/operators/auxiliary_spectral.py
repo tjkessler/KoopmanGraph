@@ -552,7 +552,7 @@ def _invert_van_loan_step(
     try:
         inverse_phi = torch.linalg.inv(phi11)
     except RuntimeError:
-        inverse_phi = torch.linalg.pinv(phi11)
+        inverse_phi = _linalg.pinv(phi11)
     return adjusted @ inverse_phi.T
 
 

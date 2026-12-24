@@ -487,7 +487,7 @@ def inverse_advance_bilinear(
         try:
             inverse_phi = torch.linalg.inv(phi11)
         except RuntimeError:
-            inverse_phi = torch.linalg.pinv(phi11)
+            inverse_phi = _linalg.pinv(phi11)
         return adjusted @ inverse_phi.T
 
     if control.ndim == 1:

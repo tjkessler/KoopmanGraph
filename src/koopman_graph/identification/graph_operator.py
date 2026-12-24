@@ -304,7 +304,7 @@ def identify_graph_operator(
     # Solving the augmented system by QR avoids squaring the condition number.
     augmented = torch.cat([design, strength * identity])
     padded = torch.cat([target, target.new_zeros(unknowns, width)])
-    solution = (torch.linalg.lstsq(augmented, padded).solution / scale[:, None]).T
+    solution = (_linalg.lstsq(augmented, padded) / scale[:, None]).T
     return [
         solution[:, start : start + width].to(like)
         for start in range(0, unknowns, width)

@@ -34,7 +34,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-import torch
 from torch import Tensor
 
 from koopman_graph import _linalg
@@ -235,7 +234,7 @@ def _right_singular_basis(rows: Tensor) -> Tensor:
     ValueError
         If all singular values are below the cutoff.
     """
-    _, singular_values, vh = torch.linalg.svd(rows, full_matrices=False)
+    _, singular_values, vh = _linalg.svd(rows)
     peak = float(singular_values[0].item()) if singular_values.numel() else 0.0
     if not math.isfinite(peak) or peak <= 0.0:
         msg = "encoding basis is degenerate (no positive singular value)"

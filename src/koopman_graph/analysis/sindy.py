@@ -289,7 +289,7 @@ def _stlsq(
         raise ValueError(msg)
 
     latent_dim = target.shape[1]
-    coefficients = torch.linalg.lstsq(theta, target, rcond=None).solution
+    coefficients = _linalg.lstsq(theta, target)
     if coefficients.ndim == 1:
         coefficients = coefficients.unsqueeze(-1)
     history: list[float] = []
@@ -303,11 +303,10 @@ def _stlsq(
             active = coefficients[:, col].abs() > 0
             if not torch.any(active):
                 continue
-            sol = torch.linalg.lstsq(
+            sol = _linalg.lstsq(
                 theta[:, active],
                 target[:, col],
-                rcond=None,
-            ).solution
+            )
             coefficients[:, col] = 0
             coefficients[active, col] = sol
             small = coefficients[:, col].abs() < threshold

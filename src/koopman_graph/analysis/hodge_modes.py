@@ -97,7 +97,7 @@ def _project_image(basis: Tensor, vectors: Tensor) -> Tensor:
     """
     if int(basis.shape[1]) == 0:
         return torch.zeros_like(vectors)
-    coefficients = torch.linalg.lstsq(basis, vectors).solution
+    coefficients = _linalg.lstsq(basis, vectors)
     return basis @ coefficients
 
 
