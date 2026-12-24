@@ -1,0 +1,194 @@
+[
+{
+"pattern": "waves",
+"strength": 0.1,
+"lag": 0.25,
+"critical": 941549.5250924812,
+"visible": 334.29242810563096,
+"visible_slow": 2289.3554336877837
+},
+{
+"pattern": "waves",
+"strength": 0.1,
+"lag": 0.5,
+"critical": 210664.63591006908,
+"visible": 74.79554718024772,
+"visible_slow": 512.2269545188203
+},
+{
+"pattern": "waves",
+"strength": 0.1,
+"lag": 1.0,
+"critical": 37123.44728257198,
+"visible": 13.180515766500168,
+"visible_slow": 90.26493828291576
+},
+{
+"pattern": "waves",
+"strength": 0.1,
+"lag": 2.0,
+"critical": 7239.768470161209,
+"visible": 2.570447774971779,
+"visible_slow": 17.603355883613858
+},
+{
+"pattern": "waves",
+"strength": 0.1,
+"lag": 4.0,
+"critical": 1733.6454045523024,
+"visible": 0.6155231332449254,
+"visible_slow": 4.2153250008070895
+},
+{
+"pattern": "waves",
+"strength": 0.1,
+"lag": 8.0,
+"critical": 577.4722989225994,
+"visible": 0.20502898566317385,
+"visible_slow": 1.404112636026943
+},
+{
+"pattern": "waves",
+"strength": 0.3,
+"lag": 0.25,
+"critical": 94239.07741338277,
+"visible": 300.08340857000377,
+"visible_slow": 1989.472632780156
+},
+{
+"pattern": "waves",
+"strength": 0.3,
+"lag": 0.5,
+"critical": 21175.32449481117,
+"visible": 67.42922263009183,
+"visible_slow": 447.03757007576
+},
+{
+"pattern": "waves",
+"strength": 0.3,
+"lag": 1.0,
+"critical": 3772.973227385507,
+"visible": 12.014393259482198,
+"visible_slow": 79.65218863700031
+},
+{
+"pattern": "waves",
+"strength": 0.3,
+"lag": 2.0,
+"critical": 751.3234310647695,
+"visible": 2.3924620244811163,
+"visible_slow": 15.861378295605522
+},
+{
+"pattern": "waves",
+"strength": 0.3,
+"lag": 4.0,
+"critical": 185.48687252995202,
+"visible": 0.5906514827293109,
+"visible_slow": 3.9158601108670847
+},
+{
+"pattern": "waves",
+"strength": 0.3,
+"lag": 8.0,
+"critical": 63.88821806601031,
+"visible": 0.2034411935191213,
+"visible_slow": 1.3487602721786678
+},
+{
+"pattern": "center",
+"strength": 1.5,
+"lag": 0.25,
+"critical": 3245.9340238632717,
+"visible": 17.82188152785285,
+"visible_slow": 53.00112039201087
+},
+{
+"pattern": "center",
+"strength": 1.5,
+"lag": 0.5,
+"critical": 964.029061006647,
+"visible": 5.293145613112676,
+"visible_slow": 15.741689440364873
+},
+{
+"pattern": "center",
+"strength": 1.5,
+"lag": 1.0,
+"critical": 270.6465695645943,
+"visible": 1.4860254345691288,
+"visible_slow": 4.4194043807647905
+},
+{
+"pattern": "center",
+"strength": 1.5,
+"lag": 2.0,
+"critical": 106.10917662176472,
+"visible": 0.5826082907860215,
+"visible_slow": 1.7326632321849604
+},
+{
+"pattern": "center",
+"strength": 1.5,
+"lag": 4.0,
+"critical": 66.03845631889133,
+"visible": 0.36259401294990723,
+"visible_slow": 1.0783459905815838
+},
+{
+"pattern": "center",
+"strength": 1.5,
+"lag": 8.0,
+"critical": 61.52300783035916,
+"visible": 0.33780126825249107,
+"visible_slow": 1.0046129561542667
+},
+{
+"pattern": "center",
+"strength": 3.0,
+"lag": 0.25,
+"critical": 169.6507921257687,
+"visible": 9.579434674877215,
+"visible_slow": 20.650474880998
+},
+{
+"pattern": "center",
+"strength": 3.0,
+"lag": 0.5,
+"critical": 57.60342807543322,
+"visible": 3.252761384533406,
+"visible_slow": 7.012132331381621
+},
+{
+"pattern": "center",
+"strength": 3.0,
+"lag": 1.0,
+"critical": 19.36474441163684,
+"visible": 1.0934920918150177,
+"visible_slow": 2.3572928828795128
+},
+{
+"pattern": "center",
+"strength": 3.0,
+"lag": 2.0,
+"critical": 9.144025854649202,
+"visible": 0.5163466011667186,
+"visible_slow": 1.1131129133353008
+},
+{
+"pattern": "center",
+"strength": 3.0,
+"lag": 4.0,
+"critical": 6.633988249936914,
+"visible": 0.37460931754618876,
+"visible_slow": 0.8075631133703343
+},
+{
+"pattern": "center",
+"strength": 3.0,
+"lag": 8.0,
+"critical": 7.204933184269343,
+"visible": 0.4068495453169769,
+"visible_slow": 0.8770649049565372
+}
+]
