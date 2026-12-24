@@ -1124,6 +1124,60 @@ def graph_laplacian_matvec(
     return torch.zeros_like(x).index_add_(0, source, difference)
 
 
+def scale_by_node(
+    edge_index: Tensor, node_scale: Tensor, edge_weight: Tensor | None = None
+) -> Tensor:
+    """Return edge weights that include a known constant of each node.
+
+    Use it when nodes react to their neighbors with known, unequal strength. In the
+    swing equation, for example, a machine with twice the inertia reacts half as much,
+    so its scale is ``1 / inertia``. With ``adjacency="laplacian"`` the coupling of node
+    ``i`` is then ``s_i Σ_j w_ij (x_i - x_j)``, and the matrices of the model stay
+    common to all nodes. ``"random_walk"`` divides by the sum of the weights, which
+    removes the scale again.
+
+    Inputs are not scaled. Divide them yourself if the constant applies to them too.
+
+    Parameters
+    ----------
+    edge_index : Tensor
+        Edge index with shape ``(2, num_edges)``, each edge from a node to one that it
+        depends on.
+    node_scale : Tensor
+        Positive numbers with shape ``(num_nodes,)``.
+    edge_weight : Tensor or None, optional
+        Weights to multiply, with shape ``(num_edges,)``. Default is one.
+
+    Returns
+    -------
+    Tensor
+        Weights with shape ``(num_edges,)``. The two directions of an edge differ unless
+        the scales are equal.
+
+    Raises
+    ------
+    ValueError
+        If a scale is not positive and finite, or there are too few.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph.graph_utils import scale_by_node
+    >>> path = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+    >>> scale_by_node(path, 1 / torch.tensor([1.0, 2.0, 4.0]))
+    tensor([1.0000, 0.5000, 0.5000, 0.2500])
+    """
+    scale = torch.as_tensor(node_scale)
+    if scale.ndim != 1 or not bool((torch.isfinite(scale) & (scale > 0)).all()):
+        msg = "node_scale must be one positive, finite number per node"
+        raise ValueError(msg)
+    if edge_index.numel() and int(edge_index.max()) >= len(scale):
+        msg = f"node_scale has {len(scale)} entries, too few for the nodes of the graph"
+        raise ValueError(msg)
+    weights = scale[edge_index[0].to(scale.device)]
+    return weights if edge_weight is None else weights * edge_weight.to(weights)
+
+
 def dense_graph_laplacian(
     edge_index: Tensor,
     num_nodes: int,

@@ -145,8 +145,8 @@ Limits
 * The held-last graph is a strong reference when edges change slowly. Compare with it.
 * Topology heads work for homogeneous graphs only, not for typed graphs or hypergraphs, and
   cannot be combined with ``learn_topology="self_adaptive"``, which learns one fixed graph.
-* :class:`~koopman_graph.baselines.GraphDMDBaseline` trains on changing edges but holds the
-  last graph in its forecasts.
+* :class:`~koopman_graph.baselines.GraphDMDBaseline` trains on changing edges and accepts known
+  future ones, but it cannot predict edges.
 
 Tutorials: `18 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/18_networked_koopman_dynamic_topology.ipynb>`__ (known future edges), `50 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/50_graph_state_closure.ipynb>`__ (predicted edges), `41 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/41_node_churn_presence_masks.ipynb>`__ (nodes that come and
 go), `28 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/28_adaptive_topology_learning.ipynb>`__ (learning one fixed graph). API: :class:`~koopman_graph.data.GraphDynamicsConfig`.

@@ -474,7 +474,9 @@ def build_graph_dmd(task: Task, seed: int) -> GraphDMDBaseline:
     sequence = GraphSnapshotSequence.from_arrays(
         frames[..., None], train.edge_index, edge_weight=train.edge_weight
     )
-    return GraphDMDBaseline(delays=task.history_len, ridge=1e-4).fit(sequence)
+    return GraphDMDBaseline(
+        adjacency="symmetric", delays=task.history_len, ridge=1e-4
+    ).fit(sequence)
 
 
 @register("shared_autoregression")

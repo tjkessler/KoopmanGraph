@@ -39,15 +39,16 @@ every node uses the same two. :math:`\hat{A}` says how neighbors act:
      - diffusion, circuits, power grids
    * - ``"symmetric"``
      - a sum weighted by both degrees
-     - a neutral default for undirected graphs
+     - few physical ones: with unequal degrees, equal values do not stay equal
    * - ``"dual_random_walk"``
      - upstream and downstream averages, separately
      - transport, food webs
 
 On a network with unequal degrees this choice can decide everything. If you are not sure,
-let a held-out recording choose, as `tutorial 57
+let :func:`~koopman_graph.baselines.select_graph_dmd` choose on recordings that it holds out
+(:doc:`identification`). `Tutorial 57
 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb>`_
-does. ``"laplacian"`` is available for least-squares fits. For a neural model on an undirected
+does it by hand. ``"laplacian"`` is available for least-squares fits. For a neural model on an undirected
 graph, use ``koopman="hodge"``, which is the same coupling with one hop.
 
 Stack all nodes and the whole network obeys one linear map,
@@ -125,6 +126,12 @@ oscillates, grows, or decays. With :math:`\Delta t` between snapshots,
    * - Magnitude per step (below 1: stable)
      - :math:`|\lambda|`
      - ``magnitudes``
+   * - Damping ratio (0: rings for ever, 1: no swing)
+     - :math:`-\operatorname{Re} s / |s|` with :math:`s = \ln\lambda / \Delta t`
+     - ``damping_ratios``
+   * - Share of each node in each mode
+     - :math:`|v_{ki} w_{ik}|`, summed per node
+     - ``participation(num_nodes)``
 
 .. figure:: _static/figures/physics.png
    :alt: Top: learned oscillation frequencies and growth rates lie close to the exact curves for an unseen 300-node grid. Bottom: the shapes of three slow modes with learned and exact periods.

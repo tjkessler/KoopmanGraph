@@ -1,4 +1,4 @@
-"""Plots of Koopman spectra and dispersion relations.
+"""Plots of forecasts, Koopman spectra, and dispersion relations.
 
 Plotting needs Matplotlib (``pip install matplotlib``). Without it the functions raise
 ``ImportError`` when called.
@@ -19,10 +19,12 @@ if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.collections import PathCollection
 
+    from koopman_graph.data import GraphSnapshotSequence
+
 SpectrumLimits = Literal["unit_disk", "data"]
 
 _MATPLOTLIB_IMPORT_ERROR = (
-    "Matplotlib is required for plot_spectrum. "
+    "Matplotlib is required for plots. "
     "Install with: pip install matplotlib  (or pip install 'koopman-graph[dev]')"
 )
 
@@ -303,4 +305,163 @@ def plot_dispersion(relation, ax=None):
     )
     ax.set_xlabel("graph-Fourier wavenumber")
     ax.set_ylabel("temporal growth rate")
+    return ax
+
+
+def _node_positions(nodes: Sequence[int | str], labels: list[object]) -> list[int]:
+    """Return the positions of nodes that are given by name or position.
+
+    Parameters
+    ----------
+    nodes : sequence of int or str
+        The nodes. A single one also works.
+    labels : list
+        Names of all nodes.
+
+    Returns
+    -------
+    list of int
+        The positions.
+
+    Raises
+    ------
+    ValueError
+        If a node does not exist.
+    """
+    if isinstance(nodes, str) or not hasattr(nodes, "__iter__"):
+        nodes = [nodes]  # type: ignore[list-item]
+    numbers_are_names = any(isinstance(label, (int, np.integer)) for label in labels)
+    found = []
+    for node in nodes:
+        if node in labels:
+            found.append(labels.index(node))
+        elif (
+            isinstance(node, (int, np.integer))
+            and not numbers_are_names
+            and 0 <= node < len(labels)
+        ):
+            found.append(int(node))
+        else:
+            msg = f"there is no node {node!r}; the first names are {labels[:5]}"
+            raise ValueError(msg)
+    return found
+
+
+def plot_forecast(
+    model: object,
+    sequence: GraphSnapshotSequence,
+    *,
+    steps: int,
+    start: int | None = None,
+    nodes: Sequence[int | str] | None = None,
+    channel: int = 0,
+    name: str | None = None,
+    ax: Axes | None = None,
+) -> Axes:
+    """Plot a forecast over the measured values, node by node.
+
+    Use a recording that the model was not fitted to. The title compares the error over
+    all nodes with that of repeating the last value.
+
+    Parameters
+    ----------
+    model : object
+        Any fitted model with ``predict``.
+    sequence : GraphSnapshotSequence
+        Recording. Its control inputs and changing graphs are given to the model.
+    steps : int
+        Number of steps to forecast.
+    start : int or None, optional
+        Position of the snapshot from which the forecast starts. Default is the last one
+        that leaves room for ``steps`` measured values.
+    nodes : sequence of int or str, or None, optional
+        Nodes to draw, by position or by their name in ``entity_ids``. If names are
+        numbers, use the names. Default is the three nodes whose values vary most during
+        the forecast.
+    channel : int, optional
+        Position of the channel. Default is ``0``.
+    name : str or None, optional
+        Label of the vertical axis.
+    ax : matplotlib.axes.Axes or None, optional
+        Axes to draw on. ``None`` creates a figure.
+
+    Returns
+    -------
+    matplotlib.axes.Axes
+        Axes with measured values as solid and forecasts as dashed lines.
+
+    Raises
+    ------
+    ImportError
+        If Matplotlib is not installed.
+    ValueError
+        If ``steps`` or ``start`` does not fit the recording, or a node does not exist.
+    """
+    from koopman_graph.data import resolve_sequence
+    from koopman_graph.data.scaling import stack_loss_masks
+    from koopman_graph.metrics import _model_lookback, _predict_origin
+
+    plt = _require_pyplot()
+    sequence = resolve_sequence(sequence)
+    last = len(sequence) - 1 - steps
+    start = last if start is None else start
+    if steps < 1 or not 0 <= start <= last:
+        msg = (
+            f"a forecast of {steps} steps from snapshot {start} does not fit into "
+            f"{len(sequence)} snapshots"
+        )
+        raise ValueError(msg)
+    forecast = _predict_origin(
+        model,
+        sequence,
+        start,
+        steps=steps,
+        lookback=_model_lookback(model, None),
+        topology_policy="auto",
+    )[..., channel].numpy()
+    values = np.stack([snapshot.x[:, channel].cpu().numpy() for snapshot in sequence])
+    values = values.astype(np.float64)
+    known = values[start].copy()
+    mask = stack_loss_masks(sequence)
+    if mask is not None:
+        values[~mask.cpu().numpy().astype(bool)] = np.nan
+    future = values[start + 1 : start + 1 + steps]
+    error = np.sqrt(np.nanmean((forecast - future) ** 2))
+    repeated = np.sqrt(np.nanmean((known - future) ** 2))
+    labels = list(sequence.entity_ids or range(sequence.num_nodes))
+    if nodes is None:
+        spread = np.nan_to_num(np.nanstd(np.where(np.isnan(future), known, future), 0))
+        chosen = sorted(np.argsort(-spread, kind="stable")[:3].tolist())
+    else:
+        chosen = _node_positions(nodes, labels)
+    if ax is None:
+        _, ax = plt.subplots(figsize=(8.0, 3.6))
+    shown = max(0, start - steps)
+    times = np.arange(len(values))
+    for position, node in enumerate(chosen):
+        color = f"C{position}"
+        ax.plot(
+            times[shown : start + steps + 1],
+            values[shown : start + steps + 1, node],
+            color=color,
+            linewidth=1.6,
+            label=f"{labels[node]}",
+        )
+        ax.plot(
+            times[start : start + steps + 1],
+            np.concatenate([known[node : node + 1], forecast[:, node]]),
+            color=color,
+            linestyle="--",
+            linewidth=1.6,
+        )
+    ax.axvline(start, color="0.6", linewidth=1.0)
+    ax.set_xlabel("snapshot")
+    ax.set_ylabel(name or f"channel {channel}")
+    ax.set_title(
+        f"solid: measured, dashed: forecast. RMSE {error:.3g}, "
+        f"last value repeated {repeated:.3g}",
+        fontsize="medium",
+        loc="left",
+    )
+    ax.legend(title="node", frameon=False, loc="upper left", bbox_to_anchor=(1.0, 1.0))
     return ax

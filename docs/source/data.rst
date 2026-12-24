@@ -35,6 +35,41 @@ continue one another.
 number of snapshots, and ``sequence.slice(start, stop)`` cuts out a period. If you
 already have a list of ``Data`` objects, pass it to ``GraphSnapshotSequence``.
 
+Tables with named nodes
+~~~~~~~~~~~~~~~~~~~~~~~
+
+A table and a graph usually list the nodes in different orders, and with plain arrays nothing
+can notice that. The fit then finds almost no coupling, while the one-step error hardly
+changes. ``from_frame`` matches both by name and raises an error that lists the difference if
+they do not fit together. It needs pandas, and takes a NetworkX graph or a table with the
+adjacency matrix:
+
+.. code-block:: python
+
+   import networkx as nx
+   import pandas as pd
+
+   levels = pd.DataFrame(
+       {"harbor": [2.0, 2.1, 2.3], "bridge": [1.0, None, 1.2], "weir": [3.0, 2.9, 2.7]},
+       index=pd.date_range("2026-01-01", periods=3, freq="15min"),
+   )
+   river = nx.DiGraph([("weir", "bridge"), ("bridge", "harbor")])
+   named = GraphSnapshotSequence.from_frame(
+       levels, river, edge_meaning="influences", time_unit="min"
+   )
+   print(named.entity_ids, named.timestamps.tolist())
+   print(named.observation_masks[1].tolist())
+
+.. code-block:: text
+
+   ('harbor', 'bridge', 'weir') [0.0, 15.0, 30.0]
+   [True, False, True]
+
+For one-way edges say what they mean: ``"influences"`` if an edge from ``u`` to ``v`` says that
+``u`` influences ``v``, or ``"depends_on"``. Several channels are a dictionary of tables, known
+inputs are passed as ``inputs=``, and missing values become ``observation_masks``.
+:func:`~koopman_graph.data.snapshots_to_frame` turns a forecast back into a table.
+
 Edges
 ~~~~~
 
@@ -53,7 +88,9 @@ matrix, take the nonzero entries, and pass their values as ``edge_weight``:
    )
 
 Weights are strengths, not distances: a larger weight couples two nodes more.
-Convert distances first, for example with ``exp(-(d / s) ** 2)``. For one-way
+Convert distances first, for example with ``exp(-(d / s) ** 2)``. If nodes react to their
+neighbors with *known* unequal strength, such as machines with different inertia, include it
+with :func:`~koopman_graph.graph_utils.scale_by_node` and use ``adjacency="laplacian"``. For one-way
 edges, see :ref:`directed graphs <faq-directed>`.
 
 Missing readings
@@ -82,10 +119,15 @@ time and node, and fill the gaps:
 
 Training, scaling, and scoring skip the masked readings. The classical baselines, such
 as :class:`~koopman_graph.baselines.DMDBaseline`, and the calibration of prediction
-intervals do not: they use the filled values and warn. In least-squares fits and
-in every forecast, the neighbors of a masked node still see its filled value, so the fill
-matters. Neural training uses zeros instead. A gap at the very start has no
-earlier reading; fill it yourself, for example with the node's mean.
+intervals do not: they use the filled values and warn.
+
+The neighbors of a masked node need its value too.
+:class:`~koopman_graph.baselines.GraphDMDBaseline` ignores the fill and interpolates between
+the readings before and after the gap. Rows that use such a value count less if they fit
+worse. A row is left out if a neighbor has no reading within 5 steps, or is absent. Neural
+training uses zeros instead. Every *forecast* starts from the fill, so it matters there. Only
+:func:`~koopman_graph.baselines.select_graph_dmd` replaces it, with the last reading. A gap at
+the very start has no earlier reading; fill it yourself, for example with the node's mean.
 
 Fill every NaN before training. ``fit`` raises if one is left, because a single NaN would
 spread to every weight.
@@ -114,7 +156,7 @@ Give one edge array per snapshot. The nodes must stay the same:
 When forecasting, a :class:`~koopman_graph.model.GraphKoopmanModel` keeps the graph
 of the starting snapshot unless you pass the later ones as ``future_topologies``;
 its ``evaluate`` takes them from the sequence.
-:class:`~koopman_graph.baselines.GraphDMDBaseline` always keeps the starting graph.
+:class:`~koopman_graph.baselines.GraphDMDBaseline` accepts them in the same way.
 To predict the graph itself, see :doc:`graph_dynamics`.
 
 Nodes that come and go
@@ -140,8 +182,10 @@ Known inputs
 
 Pass what you applied to the system as ``control_inputs``, with shape ``(T, C)``
 for inputs shared by all nodes or ``(T, N, C)`` for one set per node. Row ``t`` acts
-between snapshots ``t`` and ``t + 1``. The model must know how many inputs to expect
-(``control_dim=C``).
+between snapshots ``t`` and ``t + 1``.
+:class:`~koopman_graph.baselines.GraphDMDBaseline` fits their effect whenever they are there.
+A neural model must know how many inputs to expect (``control_dim=C``). Both then need the
+future inputs to forecast: ``predict(..., controls=[...])``.
 
 Time of day is an input too.
 :func:`~koopman_graph.data.diurnal_control_features` turns times into sine and cosine
@@ -200,7 +244,7 @@ for operators that transfer, their graphs may differ:
            GraphSnapshotSequence.from_arrays(readings[:50, :6], path),
        ]
    )
-   fitted = GraphDMDBaseline().fit(runs)
+   fitted = GraphDMDBaseline(adjacency="random_walk").fit(runs)
 
 Do not join separate runs into one long sequence. The jump between them would look
 like dynamics.

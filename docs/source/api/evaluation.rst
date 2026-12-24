@@ -25,6 +25,7 @@ Forecast error
 
    ~koopman_graph.metrics.evaluate_forecast
    ~koopman_graph.metrics.reference_forecasts
+   ~koopman_graph.analysis.plot_forecast
    ~koopman_graph.metrics.EvaluationResult
    ~koopman_graph.metrics.HorizonMetrics
    ~koopman_graph.metrics.mae

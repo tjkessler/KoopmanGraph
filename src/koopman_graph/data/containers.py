@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
 import torch
 from torch import Tensor
@@ -39,6 +40,9 @@ from koopman_graph.graph_utils import (
     snapshot_hyperedge_index,
     snapshot_hyperedge_weight,
 )
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 class GraphSnapshotSequence:
@@ -298,6 +302,96 @@ class GraphSnapshotSequence:
             presence_masks=built.presence_masks,
             entity_ids=entity_ids,
             allow_node_churn=allow_node_churn,
+        )
+
+    @classmethod
+    def from_frame(
+        cls,
+        frame: pd.DataFrame | Mapping[str, pd.DataFrame],
+        graph: Any,
+        *,
+        inputs: pd.DataFrame | Mapping[str, pd.DataFrame] | None = None,
+        weight: str | None = "weight",
+        edge_meaning: Literal["influences", "depends_on"] | None = None,
+        node_scale: Mapping[Any, float] | pd.Series | None = None,
+        time_unit: str = "s",
+        dtype: torch.dtype = torch.float32,
+    ) -> GraphSnapshotSequence:
+        """Build a sequence from a table and a graph, matched by node names.
+
+        The order of the nodes does not matter. If the table and the graph do not have
+        the same names, an error lists the difference. Needs pandas.
+
+        Parameters
+        ----------
+        frame : pandas.DataFrame or mapping of str to pandas.DataFrame
+            Table with one row per time and one column per node. For several channels
+            pass one table per channel, such as ``{"angle": angles, "speed": speeds}``.
+            Missing values become ``observation_masks``. They are filled with the last
+            reading of the node, or before its first reading with the mean of the nodes
+            measured at that time.
+        graph : networkx.Graph, networkx.DiGraph, or pandas.DataFrame
+            Graph with the same node names, or its adjacency matrix with the names on
+            both axes and 0 for no edge.
+        inputs : pandas.DataFrame or mapping of str to pandas.DataFrame, optional
+            Known inputs at each node, in the same form as ``frame``. Row ``t`` acts
+            between ``t`` and ``t + 1``.
+        weight : str or None, optional
+            Edge attribute with the weights, used if the edges have it. Default is
+            ``"weight"``. ``None`` ignores weights. Entries of a matrix are always
+            weights.
+        edge_meaning : {"influences", "depends_on"} or None, optional
+            What an edge from ``u`` to ``v`` says about ``u``. Required for one-way
+            edges, because both readings are common.
+        node_scale : mapping or pandas.Series, optional
+            Known positive number per node that multiplies the influence of its
+            neighbors, such as 1 / inertia. See
+            :func:`~koopman_graph.graph_utils.scale_by_node`.
+        time_unit : str, optional
+            Unit of ``timestamps`` if the rows are dates, such as ``"s"``, ``"min"``, or
+            ``"h"``. Default is ``"s"``.
+        dtype : torch.dtype, optional
+            Type of the features, weights, and inputs. Default is ``torch.float32``.
+
+        Returns
+        -------
+        :class:`~koopman_graph.data.GraphSnapshotSequence`
+            Sequence with the column names as ``entity_ids``. It has ``timestamps``
+            unless the rows are just numbered.
+
+        Raises
+        ------
+        ValueError
+            If names, rows, or weights do not fit together, rows are not in time order,
+            or ``edge_meaning`` is missing for one-way edges.
+        TypeError
+            If ``frame`` or ``graph`` has an unsupported type.
+
+        Examples
+        --------
+        >>> import networkx as nx
+        >>> import pandas as pd
+        >>> from koopman_graph import GraphSnapshotSequence
+        >>> table = pd.DataFrame({"b": [1.0, 2.0], "a": [3.0, None], "c": [5.0, 6.0]})
+        >>> graph = nx.Graph([("a", "b"), ("b", "c")])
+        >>> sequence = GraphSnapshotSequence.from_frame(table, graph)
+        >>> sequence.entity_ids
+        ('b', 'a', 'c')
+        >>> sequence.observation_masks[1]
+        tensor([ True, False,  True])
+        """
+        from koopman_graph.data._frames import sequence_from_frame
+
+        return sequence_from_frame(
+            cls,
+            frame,
+            graph,
+            inputs=inputs,
+            weight=weight,
+            edge_meaning=edge_meaning,
+            node_scale=node_scale,
+            time_unit=time_unit,
+            dtype=dtype,
         )
 
     @classmethod

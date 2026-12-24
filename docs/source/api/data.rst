@@ -25,6 +25,7 @@ Sequences
    ~koopman_graph.data.resolve_sequence
    ~koopman_graph.data.resolve_hetero_sequence
    ~koopman_graph.data.resolve_pair_delta_t
+   ~koopman_graph.data.snapshots_to_frame
 
 .. constants:: koopman_graph.data
 
@@ -60,6 +61,7 @@ Missing readings
    ~koopman_graph.data.missing_value_mask
    ~koopman_graph.data.detect_network_outage
    ~koopman_graph.data.forward_fill
+   ~koopman_graph.data.interpolate_missing
 
 Time of day and other known inputs
 ----------------------------------

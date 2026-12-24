@@ -10,7 +10,12 @@ import torch
 
 from koopman_graph import GNNDecoder, GNNEncoder, GraphKoopmanModel
 from koopman_graph.analysis import monitor_critical_transition
-from koopman_graph.baselines import DMDBaseline, DMDcBaseline, GraphDMDBaseline
+from koopman_graph.baselines import (
+    DMDBaseline,
+    DMDcBaseline,
+    EDMDBaseline,
+    GraphDMDBaseline,
+)
 from koopman_graph.cli.train import run_train
 from koopman_graph.data import GraphSnapshotSequence, MultiTrajectory
 from koopman_graph.identification import IdentificationConfig
@@ -77,7 +82,7 @@ def test_non_finite_features_are_rejected_by_position(value: float) -> None:
 
 def test_baselines_warn_when_they_ignore_inputs() -> None:
     data = recording(control_inputs=np.ones((20, 1)))
-    for baseline in (GraphDMDBaseline(), DMDBaseline()):
+    for baseline in (EDMDBaseline(), DMDBaseline()):
         with pytest.warns(UserWarning, match="ignores control_inputs"):
             baseline.fit(data)
     with warnings.catch_warnings():

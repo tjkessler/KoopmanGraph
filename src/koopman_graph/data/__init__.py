@@ -8,6 +8,7 @@ standardizes it with statistics from the training part.
 :class:`~koopman_graph.data.MultiTrajectory` holds several recordings.
 """
 
+from koopman_graph.data._frames import snapshots_to_frame
 from koopman_graph.data.batching import (
     BatchedGraphTrajectory,
     collate_graph_trajectories,
@@ -45,6 +46,7 @@ from koopman_graph.data.hetero_layout import (
 from koopman_graph.data.missing import (
     detect_network_outage,
     forward_fill,
+    interpolate_missing,
     missing_value_mask,
 )
 from koopman_graph.data.partition import (
@@ -109,6 +111,7 @@ __all__ = [
     "diurnal_control_features",
     "diurnal_phase_index",
     "forward_fill",
+    "interpolate_missing",
     "induced_cluster_subgraph",
     "iter_cluster_subgraphs",
     "missing_value_mask",
@@ -129,6 +132,7 @@ __all__ = [
     "resolve_window_sampler",
     "scaled_temporal_split",
     "snapshot_num_nodes_dict",
+    "snapshots_to_frame",
     "stack_typed_features",
     "stacked_latent_numel",
     "temporal_split",

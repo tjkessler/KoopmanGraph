@@ -133,9 +133,11 @@ METHODS: dict[str, Callable[..., object]] = {
     "GraphKoopman (stable graph K)": neural("graph", parameterization="stable"),
     "GraphKoopman (per-node K)": neural("pernode"),
     "GraphKoopman (one-step loss only)": neural("graph", loss_weights=LossWeights()),
-    "GraphDMD (linear)": lambda data, seed, epochs: GraphDMDBaseline().fit(data),
+    "GraphDMD (linear)": lambda data, seed, epochs: GraphDMDBaseline(
+        adjacency="symmetric"
+    ).fit(data),
     "GraphDMD (quadratic)": lambda data, seed, epochs: GraphDMDBaseline(
-        dictionary="quadratic"
+        adjacency="symmetric", dictionary="quadratic"
     ).fit(data),
 }
 
@@ -172,12 +174,14 @@ def same_network_errors(
     split = settings["train_snapshots"]
     models: dict[str, Callable[[GraphSnapshotSequence], object]] = {
         "plain DMD": lambda own: DMDBaseline().fit(own),
-        "GraphDMD (linear)": lambda own: GraphDMDBaseline().fit(own),
+        "GraphDMD (linear)": lambda own: GraphDMDBaseline(
+            adjacency="symmetric"
+        ).fit(own),
         "GraphDMD (quadratic)": lambda own: GraphDMDBaseline(
-            dictionary="quadratic"
+            adjacency="symmetric", dictionary="quadratic"
         ).fit(own),
         "GraphDMD (quadratic), fitted on other networks": lambda own: GraphDMDBaseline(
-            dictionary="quadratic"
+            adjacency="symmetric", dictionary="quadratic"
         ).fit(transferred),
     }
     errors: dict[str, list[float]] = {name: [] for name in models}

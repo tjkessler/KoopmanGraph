@@ -149,4 +149,88 @@ def forward_fill(values: Tensor, mask: Tensor) -> Tensor:
     return torch.gather(values, 0, index.unsqueeze(-1).expand_as(values))
 
 
-__all__ = ["detect_network_outage", "forward_fill", "missing_value_mask"]
+def steps_to_nearest_reading(mask: Tensor) -> Tensor:
+    """Return how far each entry of a series is from a reading of the same node.
+
+    Parameters
+    ----------
+    mask : Tensor
+        Boolean observation mask ``(num_timesteps, num_nodes)``.
+
+    Returns
+    -------
+    Tensor
+        Number of time steps, ``0`` at a reading, with the shape of ``mask``. For a node
+        without any reading it is at least ``num_timesteps``.
+    """
+    count = mask.shape[0]
+    observed = mask.to(dtype=torch.bool)
+    steps = torch.arange(count, device=mask.device).unsqueeze(1).expand(mask.shape)
+    before = torch.where(observed, steps, -2 * count).cummax(dim=0).values
+    after = torch.where(observed, steps, 3 * count).flip(0).cummin(dim=0).values.flip(0)
+    return torch.minimum(steps - before, after - steps)
+
+
+def interpolate_missing(values: Tensor, mask: Tensor) -> Tensor:
+    """Bridge missing readings by a straight line between their neighbors in time.
+
+    A gap at the start or the end takes the nearest reading. A node without any reading
+    keeps its input entries. The fill uses later readings, so apply it to training data
+    only; to start a forecast use :func:`~koopman_graph.data.forward_fill`.
+
+    Parameters
+    ----------
+    values : Tensor
+        Series with shape ``(num_timesteps, num_nodes, channels)``.
+    mask : Tensor
+        Boolean observation mask ``(num_timesteps, num_nodes)``.
+
+    Returns
+    -------
+    Tensor
+        Filled copy with the shape of ``values``.
+
+    Raises
+    ------
+    ValueError
+        If ``mask`` does not match the leading dimensions of ``values``.
+
+    Examples
+    --------
+    >>> import torch
+    >>> from koopman_graph.data import interpolate_missing
+    >>> readings = torch.tensor([[1.0], [0.0], [0.0], [4.0], [0.0]])
+    >>> measured = torch.tensor([[True], [False], [False], [True], [False]])
+    >>> interpolate_missing(readings[..., None], measured).flatten()
+    tensor([1., 2., 3., 4., 4.])
+    """
+    if values.ndim != 3 or mask.shape != values.shape[:2]:
+        msg = (
+            "expected values (T, N, C) and mask (T, N), got "
+            f"{tuple(values.shape)} and {tuple(mask.shape)}"
+        )
+        raise ValueError(msg)
+    count = values.shape[0]
+    observed = mask.to(device=values.device, dtype=torch.bool)
+    steps = torch.arange(count, device=values.device).unsqueeze(1).expand(mask.shape)
+    before = torch.where(observed, steps, -1).cummax(dim=0).values
+    after = torch.where(observed, steps, count).flip(0).cummin(dim=0).values.flip(0)
+    never = ~observed.any(dim=0)
+    left = torch.where(before < 0, after, before)
+    right = torch.where(after == count, before, after)
+    left = torch.where(never, steps, left)
+    right = torch.where(never, steps, right)
+    span = (right - left).clamp_min(1).to(values.dtype)
+    share = ((steps - left).to(values.dtype) / span).unsqueeze(-1)
+    start = torch.gather(values, 0, left.unsqueeze(-1).expand_as(values))
+    end = torch.gather(values, 0, right.unsqueeze(-1).expand_as(values))
+    filled = start + share * (end - start)
+    return torch.where((observed | never).unsqueeze(-1), values, filled)
+
+
+__all__ = [
+    "detect_network_outage",
+    "forward_fill",
+    "interpolate_missing",
+    "missing_value_mask",
+]

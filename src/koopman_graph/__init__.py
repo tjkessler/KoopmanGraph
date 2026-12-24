@@ -10,7 +10,9 @@ Start with these names:
   of PyTorch Geometric ``Data`` objects, one per time step. Several
   experiments go into a :class:`~koopman_graph.data.MultiTrajectory`.
 * :class:`~koopman_graph.baselines.GraphDMDBaseline` fits the operator by
-  least squares in about a second. Fit it first.
+  least squares in about a second, and
+  :func:`~koopman_graph.baselines.select_graph_dmd` chooses its settings on
+  recordings that it holds out. Start with them.
 * :class:`~koopman_graph.model.GraphKoopmanModel` uses graph neural networks
   to learn coordinates in which the dynamics are linear. Use it if it beats
   the baseline on held-out data.
@@ -23,6 +25,7 @@ has example systems.
 """
 
 from koopman_graph.analysis import KoopmanSpectrum, compute_spectrum
+from koopman_graph.baselines import GraphDMDBaseline, select_graph_dmd
 from koopman_graph.data import GraphSnapshotSequence, MultiTrajectory
 from koopman_graph.model import GraphKoopmanModel
 from koopman_graph.nn import (
@@ -75,6 +78,7 @@ __all__ = [
     "GNNDecoder",
     "GNNEncoder",
     "GlobalLocalKoopmanOperator",
+    "GraphDMDBaseline",
     "GraphKoopmanModel",
     "GraphKoopmanOperator",
     "GraphSnapshotSequence",
@@ -98,5 +102,6 @@ __all__ = [
     "SimplicialEncoder",
     "__version__",
     "compute_spectrum",
+    "select_graph_dmd",
 ]
 __version__ = "0.18.0"
