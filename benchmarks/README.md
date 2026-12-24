@@ -7,6 +7,7 @@ number quoted in the README or the documentation.
 |---|---|---|
 | `network_transfer/` | Does a model trained on small graphs forecast larger, unseen ones? | about 10 min, one CPU core |
 | `size_transfer/` | Why do forecasts explode on larger networks with hubs, and can that be predicted? | see its README |
+| `anonymous_crowds/` | Why does a fit to anonymous counts of a crowd get worse with more people, and what helps? | see its README |
 | `pems07/` | How do the models compare on real traffic, against simple references? | see below |
 | `v0.15/`, `v0.16/` | Protocol manifests and payload checks. They verify data and settings; they do not train or rank models. | seconds |
 

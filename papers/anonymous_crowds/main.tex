@@ -1,0 +1,500 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,graphicx,microtype}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\newtheorem{proposition}{Proposition}
+\usepackage{caption}
+\usepackage{placeins}
+\renewcommand{\topfraction}{0.95}
+\renewcommand{\textfraction}{0.05}
+\renewcommand{\floatpagefraction}{0.8}
+\setcounter{topnumber}{2}
+\captionsetup[table]{skip=6pt}
+\setlength{\parskip}{3pt}
+\setlength{\emergencystretch}{4em}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\cov}{Cov}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\KL}{\mathrm{KL}}
+
+\title{More people, more wrong:\\learning the movement of a crowd from anonymous counts}
+\author{Travis Kessler\\\small Independent Researcher, United States\\\small ORCID 0000-0002-7363-4050}
+\date{\small Draft, December 2026. Not peer reviewed.}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Many sensors count individuals without identifying them, and models of movement can be fitted to such anonymous counts. It seems evident that the fit improves if more people are counted. The present work shows that this does not hold for two counts of a crowd in its steady state. The information about the pace of movement in such a crowd does not grow with its size, while an error in the steady density of the model pulls the estimated pace toward zero with a force proportional to the number of individuals. For 100,000 simulated people whose density varied by a factor of 3.2, the density model of the KoopmanGraph library, fitted with a rule that ignores this variation, estimated 48\% of the true pace with a reported standard error of 5\% of the true pace. A law without fitted quantities predicted 47\%. For exact densities in the limit of short intervals, two counts are compatible with every pace if the steady density is unknown, while it is proven that three determine the pace unless the crowd is in balance. If the steady density of the model is wrong, a third count can still fail, depending on where the crowd is out of balance; in the worst case that was simulated, the pace was eight times too fast. Based on these results, an estimator is proposed that obtains the pace and the steady density from three counts and allows for people who are overlooked at random. In 30 simulated settings with an uneven, unbalanced crowd of three million people, its median was within 3\% of the true pace, compared to at most 50\% of the true pace for two counts and an assumed flat density. It fails if most of the crowd is far from balance and is biased if people leave and are replaced. For one crowd in perfect balance, the pace remains uncertain at any size. All crowds in the present work are simulated.
+\end{abstract}
+
+\section{Introduction}
+
+Turnstiles, cameras, and radio receivers report how many people or vehicles are in a zone, and microscopes and radars report how many particles are in a part of an image, without identifying any of them. Anonymous counts are inexpensive, and they are often the only data that may be stored. They are used to learn how individuals move, as a model of movement can answer questions that the counts cannot, such as how long it takes to reach an exit or what changes if a door is closed. Flows of people were estimated from the populations of areas at successive times \citep{akagi2018fast} and from counts of those who enter and leave each location \citep{tanaka2018estimating}. Collective graphical models \citep{sheldon2011collective} and density models, such as those of the KoopmanGraph library \citep{kessler2026koopmangraph}, are fitted to counts of the same crowd at two or more times. In the latter, the movement of one individual is described by a few coefficients, which determine the linear operator that moves the density of the crowd. This is the Perron-Frobenius operator, the adjoint of the Koopman operator \citep{klus2016numerical}.
+
+It seems evident that such a fit improves if more people are counted. Figure~\ref{fig:overview} shows an example in which it does not. A crowd of 100,000 people in balance was counted twice, and a model in which people spread at an unknown pace was fitted. As the model does not include that people gather in one place, it can explain the unchanged pattern only by a lack of movement: the estimated pace is 19\% of the true pace, and the forecast time to reach the exit is 5.5 times too long. For larger crowds, the estimated pace is even lower (Figure~\ref{fig:overview}b).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/overview.pdf}
+  \caption{More people can lead to a worse model of their movement (simulated crowds). (a) Paths of 420 people during one unit of time from a separate simulation in continuous space, with two paths of typical length highlighted, and two counts of a crowd of 100,000 people in balance, one time unit apart, in a hall with a wall and a door. The density in the center on the right is four times higher than elsewhere. (b) Pace fitted to two such counts by a model with a flat steady density: medians and 90\% of the fits for 40 crowds per size. The open marker shows fits that ended at the limit of the search. (c) Forecasts for a group that starts in the lower left corner (dashed line). The solid line encloses 90\% of the group. (d) Mean time to reach the exit, and the steady density that each model assumes or estimates. The model fitted to three counts (Section~\ref{sec:joint}) obtains the pace and the steady density from the counts. As the crowd is in balance, this pace is uncertain (Section~\ref{sec:limits}). Darker shades show higher densities on a square-root scale.}
+  \label{fig:overview}
+\end{figure}
+
+The present work examines when and why larger crowds mislead, and how the pace can be obtained. Specifically, it makes the following contributions: (1) laws without fitted quantities for the pace that is obtained if the assumed steady density is wrong, for two and for three counts, and for the size of the crowd at which this error dominates (Sections~\ref{sec:trap} and~\ref{sec:contrast}); (2) a short proof that, in the limit of short lags, three exact counts determine the pace of a crowd out of balance if the steady density is unknown, with an explicit formula, in contrast to two counts, which are compatible with every pace (Section~\ref{sec:identify}); (3) an estimator for a single crowd that is counted three times, which uses the fluctuations of the counts, and thus also crowds in balance, to obtain the pace without knowledge of the steady density or of the departure from balance (Section~\ref{sec:joint}); and (4) a method to predict from tracks of individuals what an anonymous fit returns, even if the fitted rule of movement is wrong, which was tested with simulated tracks (Section~\ref{sec:tracks}).
+
+\paragraph{Related work.} That a crowd in balance contains a limited amount of information is known. If two samples of paired observations lose their links, the information about their correlation was found not to increase with the size of the sample for uncorrelated data \citep{degroot1980estimation}. It was later proven that the correlation cannot be estimated consistently \citep{bai2005broken}, and the conditions under which it can be detected were expressed by the singular values of an operator \citep{jiao2025broken}. For counts of a Markov chain, estimation and information were studied by \citet{kalbfleisch1983estimation} and \citet{lawless1984information}, and \citet{bernstein2016consistently} estimated transition probabilities from the covariance between successive counts of many crowds or of a long series, with an error that hardly depends on the number of individuals. The precision of fluorescence correlation spectroscopy does not depend on the number of molecules at high concentration \citep{koppel1974statistical}. The estimation of diffusion coefficients from counts has a long history \citep{bingham1997estimating}. Diffusion coefficients were obtained from fluctuations of counts of colloidal particles \citep{mackay2024countoscope}, a method that was extended in theory to self-propelled particles \citep{cerdin2026countoscope}, and from pairs of images of indistinguishable particles \citep{chertkov2010inference}. The joint distribution of counts of independent individuals at several times was derived with Gaussian and pairwise approximations of its likelihood \citep{carrizo2025evolving}. If pairs of observations are lost within batches, the joint distribution can be estimated from many batches \citep{beier2025transfer}, with a rate of convergence in the number of batches that holds for any size of the batches \citep{bi2026density}. These studies do not consider an error in the assumed steady density.
+
+The failure described here has relatives in other fields. In particle image velocimetry, static parts of an image bias displacements toward zero, which can be avoided by subtracting two images \citep{honkanen2005background}; differential dynamic microscopy is based on such differences \citep{cerbino2008differential}. In panel data, unknown effects of each unit bias the estimated persistence \citep{nickell1981biases}, and at least three periods are required to remove them \citep{anderson1981estimation,arellano1991some}. A crowd is a panel in this sense: each Koopman mode of the map is a unit, the error in the steady density is its unknown effect, and the departure from balance is its initial condition. In surveys, small biases dominate large samples \citep{meng2018statistical}. For exact densities, it is known that any evolution of a density can be explained by a potential for every given diffusivity \citep{neklyudov2023action}, so that the diffusivity cannot be learned from the instantaneous change of a density. Both can be identified if and only if the population is not in equilibrium, and three densities at random times are sufficient within a countable set of candidates \citep{guan2025gradient}. A Gaussian example, in which two densities are compatible with infinitely many pairs of drift and diffusion and a third one resolves this, was given by \citet{terpin2024learning}, who described the conditions for a unique solution as an open question. Both of these studies also proposed methods that estimate the potential and the diffusivity together from samples of a population at several times. If the diffusivity is known, three densities identify the potential in one dimension, and a third density decides between finitely many candidates that agree at two times \citep{hashimoto2016learning}. Related results exist for other classes of dynamics \citep{guan2026identifying,nguyen2026beyond,yu2026identifiability}. The error of such estimates was related to the number of samples or particles, including a remaining error due to the finite time step that more particles do not reduce \citep{nguyen2026beyond,li2026learning}. \citet{li2026learning} also considered the same particles at two times without their identities, and showed that the noise of an estimated displacement is of the same order as if the particles had been tracked. The present work differs from these studies in that the pace is estimated also from the fluctuations of a crowd in balance, in which no density changes, that the steady density is unknown or wrong, and that the size of the crowd is determined at which an error in the assumed steady density dominates, together with the pace that is then obtained.
+
+\section{Theory}
+
+\subsection{Movement and counts}
+
+A map is divided into $S$ connected cells. Each of $N$ individuals moves independently between neighboring cells at the rates
+\begin{equation}
+  q_{ij} = u\, D_{ij}\, B(\log w_i - \log w_j), \qquad B(z) = \frac{z}{e^z - 1},
+  \label{eq:rates}
+\end{equation}
+in which $D_{ij} = D_{ji} > 0$ is known, $u$ is the pace, and $w$ is the steady density. These are the rates of diffusion with a drift toward places where $w$ is high, discretized by exponential fitting \citep{scharfetter1969large} as in the library. Densities are row vectors. With the matrix $Q_w$ of the rates for $u = 1$, a density $n$ changes according to $\dot n = u\, n\, Q_w$, and $w Q_w = 0$. The operator $P = e^{u \tau Q_w}$ moves the density over the time $\tau$ between two counts. Its right eigenvectors are eigenfunctions of the Koopman operator and are referred to as the Koopman modes of the map; a mode with decay rate $r_i$ retains the fraction $s_i = e^{-u r_i \tau}$ from one count to the next. The counts are denoted by $n_0, n_1, n_2$, and $\tau$ is referred to as the lag. A crowd is in balance if its expected density is $w$. The question of interest is what the counts reveal about $u$.
+
+\subsection{Two counts: why larger crowds mislead}
+\label{sec:trap}
+
+Let a model with parameters $\theta$ and operator $P_\theta$ be fitted to two counts. The common likelihood, also used by the library, treats the second count as multinomial with the probabilities $n_0 P_\theta / N$.
+
+\begin{proposition}
+\label{prop:trap}
+Let the crowd be in balance with the steady density $w > 0$ under the true operator $P$, let $\Theta$ be compact, and let $P_\theta$ be continuous in $\theta$ with $w P_\theta > 0$. As $N \to \infty$, every limit point of the maximum likelihood estimates minimizes $\KL(w \,\|\, w P_\theta)$. If $\theta$ is the pace, $\Theta$ contains zero, and $w P_\theta \neq w$ for all other $\theta \in \Theta$, the estimated pace converges to zero. For every $\theta$ for which all entries of $P_\theta$ are positive, up to terms that do not depend on $\theta$ and terms that vanish as $N \to \infty$, the expected log-likelihood is
+\begin{equation}
+  -N\,\KL(w \,\|\, w P_\theta) + F(\theta), \qquad
+  F(\theta) = \sum_j \left[\frac{(P^\top W P_\theta)_{jj}}{(w P_\theta)_j} - \frac{w_j\,(P_\theta^\top W P_\theta)_{jj}}{2\,(w P_\theta)_j^2}\right],
+  \label{eq:law}
+\end{equation}
+with $W = \diag(w)$.
+\end{proposition}
+
+The proofs are given in Appendix~\ref{sec:proofs}. The first statement is an instance of the known behavior of maximum likelihood under a wrong model \citep{white1982maximum}; the dependence on $N$ in (\ref{eq:law}) is specific to the counts. The second term contains all information about the pace and does not depend on $N$. The first term is an error of the model multiplied by $N$. The maximum of (\ref{eq:law}) predicts the fitted pace for a given size of the crowd, which is referred to as the first law. It holds for any operators $P$ and $P_\theta$, including those with currents. Figures~\ref{fig:mechanism}a and~\ref{fig:mechanism}b show both terms and the resulting likelihood for an example: as the number of people increases, the likelihood becomes narrower, and its maximum moves away from the true pace.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/mechanism.pdf}
+  \caption{Information that does not grow with the crowd competes with an error that does. The model assumes a flat density. (a) Both terms of (\ref{eq:law}) for a density with one wave of $\pm 0.6$ along each side of the hall and a lag of 1: the information $F$ (dashed) and the error $-N\,\KL$ for four numbers of people, each relative to its maximum. (b) Likelihood from the sum of both terms, scaled to the same height. The numbers on the left are the paces at the maximum. (c) Critical size $N^*$ from (\ref{eq:critical}) for a wave of $\pm 0.2$. Above the dashed and the dotted line, a chi-square test of the first count against the flat density is expected to show an excess of more than two standard deviations if it includes all cells and the eight slowest modes, respectively. In the dark areas, the bias exceeds the noise, although the first test or both tests show nothing unusual.}
+  \label{fig:mechanism}
+\end{figure}
+
+If the density varies only slightly, the size at which bias and noise are equal can be written in closed form. For a model with a flat steady density, let $x_i = u r_i \tau$, and let $a_i = \sum_j w_j \varphi_{ij}$ be the amplitude of $w$ in the mode $\varphi_i$, which is scaled such that the mean of $\varphi_{ij}^2$ over the cells is 1. Then
+\begin{equation}
+  N^* = \frac{\left[\sum_i x_i^2 s_i^2 \left(1 - s_i^2\right)\right]^{1/2}}{\sum_i a_i^2\, x_i s_i \left(1 - s_i\right)} .
+  \label{eq:critical}
+\end{equation}
+$N^*$ decreases with the square of the error in the density. Table~\ref{tab:sizes} lists values for the hall that is used below. For a density that varies by $\pm 0.2$ on a logarithmic scale, the bias reaches the noise at 37,000 people for a lag of 1, and at 1700 people for a lag of 4. The table also shows whether the error could be noticed. At short lags, the first count is obviously not flat at the critical size. At a lag close to the relaxation time of the pattern, the bias is already as large as the noise when a chi-square test of the count against the assumed density shows nothing unusual. A test that is restricted to the eight slowest modes is more sensitive: for the density of $\pm 0.2$, the excess is 4.2 standard deviations instead of 0.6 at a lag of 4, but still only 1.4 at a lag of 8 (Figure~\ref{fig:mechanism}c).
+
+\begin{table}[t]
+  \centering
+  \caption{Critical size of the crowd $N^*$ from (\ref{eq:critical}) for a density with one wave along each side of the hall, $\log w = a \left[\cos(2 \pi x / 10) + \cos(2 \pi y / 10)\right] + \text{const}$ with $a = 0.1$ and $0.3$, and visibility of the error at this size: excess of a chi-square test of the first count against the assumed flat density, in standard deviations.}
+  \label{tab:sizes}
+  \begin{tabular}{llrrrrrr}
+    \toprule
+    Variation of & & \multicolumn{6}{c}{Time between the counts} \\
+    log density & & 0.25 & 0.5 & 1 & 2 & 4 & 8 \\
+    \midrule
+\input{table_sizes}
+  \end{tabular}
+\end{table}
+
+\subsection{Why two counts are insufficient and three are not}
+\label{sec:identify}
+
+The failure could be attributed to the assumed steady density, which might be estimated instead. For two counts, this does not solve the problem. In continuous space, a density and its rate of change can be explained by a gradient flow for every given diffusivity \citep{neklyudov2023action}. The following is the counterpart for the cells and rates used here.
+
+\begin{proposition}
+\label{prop:two}
+Let $n > 0$ be a density on the cells, and let $\dot n$ be a rate of change with $\sum_i \dot n_i = 0$. For every pace $u > 0$, there is exactly one steady density $w > 0$ with $\dot n = u\, n\, Q_w$.
+\end{proposition}
+
+Two exact counts at a short lag provide $n$ and $\dot n$, and hence do not constrain the pace at all. The statement includes a crowd in balance, for which the solution is $w = n$ for every pace. A third count provides $\ddot n$, for which the situation differs. The following is stated for continuous space, in which the density obeys $\partial_t n = u D\, \nabla\!\cdot\!(\nabla n - n \nabla \log w)$ without flux through the walls.
+
+\begin{proposition}
+\label{prop:three}
+Let $n > 0$ and $w > 0$ be smooth on a bounded, connected domain, up to its piecewise smooth boundary, and let $y = \partial_t n$. (a) If two pairs $(u, w)$ and $(u', w')$ lead to the same $n$, $\partial_t n$, and $\partial_t^2 n$ at a given time, and $y$ does not vanish identically, then $u = u'$, and $w$ and $w'$ are proportional. (b) If, in addition, zero is a regular value of $y$,
+\begin{equation}
+  u D = -\,\frac{\frac{d}{dt} \int \max(y, 0)\, dx}{\int_{\{y = 0\}} |\nabla y| \, dS} .
+  \label{eq:nodal}
+\end{equation}
+\end{proposition}
+
+The right-hand side of (\ref{eq:nodal}) depends only on the density and its first two derivatives in time. The reason is that $y$ obeys the same linear equation as $n$. Its positive part can change only by flow across the lines on which $y$ is zero, and the drift does not contribute there. In the limit of short lags, the pace is thus determined by three exact counts unless the crowd is in balance. Compared to Corollary 3.3 of \citet{guan2025gradient}, no countable set of candidates is required, while the statement is limited to positive densities and short lags. For cells and finite lags, no proof is available. Figure~\ref{fig:identify} shows a numerical example for a corridor. Steady densities were found for 17 paces between one quarter and four times the true pace that reproduce the second count to within $2 \times 10^{-16}$. The third count was reproduced only with the true pace; for paces that were wrong by a factor of two or more, 0.5-1.1\% of the crowd was misplaced. Evaluated on a grid of 400 cells for the same corridor, (\ref{eq:nodal}) yielded a diffusivity of 0.2499, compared to the true value of 0.25.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/identify.pdf}
+  \caption{Two exact counts are compatible with every pace, and a third one decides (simulated corridor). (a) Share of the crowd in each cell for three counts at a lag of 1. (b) Steady densities that explain the first two counts exactly for 17 assumed paces between one quarter and four times the true pace (black). (c) Rate of change of the share of the crowd in each cell at the first count, per unit of time. On the dotted lines, the density does not change. The gain in the blue areas can only decrease by flow across these lines (arrows), which determines the pace according to (\ref{eq:nodal}). (d) Share of the crowd that is misplaced by the forecasts with the densities in (b), for the second count (open markers) and for the third count (filled markers).}
+  \label{fig:identify}
+\end{figure}
+
+\subsection{Three counts of a finite crowd}
+\label{sec:contrast}
+
+Exact densities do not reveal the pace in balance, but finite crowds do, due to their fluctuations. Both sources of information are contained in the contrast
+\begin{equation}
+  c = (n_2 - n_1 P_0) - (n_1 - n_0 P_0),
+  \label{eq:contrast}
+\end{equation}
+in which $P_0$ is the operator of the model.
+
+\begin{proposition}
+\label{prop:contrast}
+(a) If the expected counts are $b + d P_0^k$ for $k = 0, 1, 2$ with any static pattern $b$ and any departure $d$, the mean of $c$ is zero. (b) If the individuals move by $P$ instead, and $b P = b$, the mean is $d\,(P - I)(P - P_0)$. (c) Let $P_0 = P$, and let $\bar n_k$ be the expected counts. The covariance of $c$ is $V = V_1 + V_2$ with
+\begin{equation}
+  V_k = \diag(\bar n_{k-1} P) - P^\top \diag(\bar n_{k-1})\, P .
+  \label{eq:covariance}
+\end{equation}
+Let $P_\theta$ and $V_\theta$ be differentiable, and let $V_\theta$ be equal to $V$ at the true parameters and invertible on the vectors with zero sum, to which it is restricted. The derivative of $-\frac{1}{2} \log\det V - \frac{1}{2}\, c\, V^{-1} c^\top$ with respect to a parameter then has the mean $-\tr(V^{-1} V_1\, \partial P)$ at the true parameters. In balance, $V_1 = V_2 = N (W - P^\top W P)$, this mean is $-\frac{1}{2} \tr \partial P$, and the function
+\begin{equation}
+  \ell(\theta) = -\tfrac{1}{2} \log\det V_\theta - \tfrac{1}{2}\, c_\theta V_\theta^{-1} c_\theta^\top + \tfrac{1}{2} \tr P_\theta
+  \label{eq:likelihood}
+\end{equation}
+has a derivative with mean zero at the true parameters.
+\end{proposition}
+
+The last term in (\ref{eq:likelihood}) is required as the contrast contains the unknown pace. Mode by mode, it is the correction derived by \citet{lancaster2002orthogonal} for short panels, and similar corrections are known for spatial panels \citep{yang2018unified}. The contrast itself is a parity relation, as used for the detection of faults \citep{chow1984analytical}. The covariance in balance is known from \citet{bernstein2016consistently}. Notably, it is tied to the operator that is to be learned, so that the size of $c$ is informative in balance, and its mean is informative otherwise. In the latter case, larger crowds improve the estimate.
+
+For the estimation, the logarithm of the determinant and the quadratic form are evaluated mode by mode, that is, only the variances of the modes are used and not the covariances between them, which are zero in balance. If the steady density of the model is correct, the derivative with respect to the pace still has the mean zero at the true pace, as in other composite likelihoods. As this does not exclude further maxima, the pace is searched on a grid over the entire range. Let $\varphi_i$ be the modes of the model and $q_{k} = \sum_j n_{kj}\, \varphi_{ij}^2 / N$ the mean square of mode $i$ over the counted people, which is 1 in balance. With $n_k$ in place of its expectation, the variance of $c$ in this mode, divided by $N$, is
+\begin{equation}
+  v = q_1 + q_2 - s_i^2 \left(q_0 + q_1\right),
+  \label{eq:variance}
+\end{equation}
+and the correction is the sum over the modes of a function with the derivative $(q_1 - s_i^2 q_0) / v$ with respect to $s_i$. It is equal to $\frac{1}{2}$ in balance, in agreement with (\ref{eq:likelihood}). In this form, the noise of the contrast is described for any departure from balance, which does not need to be known, if the steady density of the model is correct.
+
+Part (b) shows what a third count achieves if the steady density of the model is still wrong. The mean of $c$ contains the departure from balance and the error of the operator. If either of them is zero, no error grows with the size of the crowd. If both are present, the mean is multiplied by $N$, and the estimate can fail again. The size of this effect depends on where the two overlap: the product is small if the people out of balance are far from the places at which the operator is wrong. The maximum of the expected value of the corrected likelihood, which requires only the first and second moments of the counts, predicts the result and is referred to as the second law.
+
+\subsection{Joint estimation of pace and steady density}
+\label{sec:joint}
+
+To avoid the second failure, the steady density is obtained from the same three counts. A model with the operator $P$ makes two errors of prediction, $e_1 = n_1 - n_0 P$ and $e_2 = n_2 - n_1 P$. In balance, they are uncorrelated and have the same covariance, so that their difference and their sum are uncorrelated as well. They contain different information. The difference is the contrast $c$, in which any static pattern cancels, and which therefore reveals the pace but hardly the steady density. The mean of the sum $f = e_1 + e_2$ is $2\,(b - b P)$ for the static pattern $b$, and is zero only if $b$ is the steady density of the model.
+
+The estimator, which is referred to as the joint fit, uses each part for one of the unknowns. (1) For a given steady density, the pace is the maximum of the corrected likelihood of $c$ with the variances (\ref{eq:variance}). It is evaluated for 260 values between 0.08 and 32 times the true pace, and the maximum is refined by a parabola. (2) For a given pace, the static part of the counts that is not explained by $w$ is $\frac{1}{2} f (I - P)^{-1}$. The logarithm of $w$, which is represented by the 60 slowest modes of a flat hall, is moved toward it, in which only modes are considered whose static part exceeds its standard error. A step is accepted only if the Gaussian likelihood of $f$ increases, and the two parts are repeated until no step is accepted. Details are given in Appendix~\ref{sec:details}. The contrast is not used for the steady density, as static patterns cancel in it. Figure~\ref{fig:contrast} illustrates both parts for the crowd of Figure~\ref{fig:overview}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/contrast.pdf}
+  \caption{The difference of two errors of prediction reveals the pace, and their sum the steady density. (a) Three counts of the simulated crowd of Figure~\ref{fig:overview}. (b) Second and third count minus their forecasts from the preceding count, for a model with a flat density and the true pace, in standard deviations of a cell. The center, which the model does not contain, appears in both errors. (c) In their difference, which is the contrast (\ref{eq:contrast}), the center cancels, and only noise remains. In their sum, it remains. Both are divided by $\sqrt{2}$. The scale ends at 8 standard deviations; the largest errors are 13 in (b) and 19 in the sum. (d) Mean square of the contrast for modes of the recovered density, divided by the value that is expected if the pace is one quarter of, equal to, or four times the true pace. Markers show groups of 10-233 modes with one standard error, and lines the expected ratio. Of these three paces, only the true one is compatible with the noise of both wide and fine patterns. (e) Steady density recovered by the joint fit, and the true one.}
+  \label{fig:contrast}
+\end{figure}
+
+Counters overlook people. If they do so at random, so that only a share $\alpha$ of the counted people is counted again, the covariance between different counts is multiplied by $\alpha$. The variance of the contrast in a mode that retains the fraction $s$ is then
+\begin{equation}
+  v = q_2 + (1 + s)^2 q_1 + s^2 q_0 - 2 \alpha \left[s\,(1 + s)\, q_1 + s^2 q_0\right],
+  \label{eq:share}
+\end{equation}
+which is (\ref{eq:variance}) for $\alpha = 1$, and the derivative of the correction is $\left[(1 + s)\, q_1 + s\, q_0 - \alpha\,(s\, q_1 + (s + s^2)\, q_0)\right] / v$. The share is the largest of ten values between 1 and 0.5 for which the derivative of the likelihood without the correction with respect to $\alpha$, the mean of which is zero at the true share, is not negative, or 0.5 if there is none. It is a nuisance parameter that protects the pace, and is not intended as a result. Counts in which each individual is observed with a certain probability were treated by \citet{bernstein2016consistently}, who also used the covariance of successive counts. The case in which people leave and are replaced by others is not covered, as the departure from balance then decays faster than the model describes.
+
+\subsection{Hidden states}
+\label{sec:hidden}
+
+Individuals may have states that the counters do not distinguish, such as taxis that drive or stand. Let $h$ be the number of these states. If the movement in every state has the same modes and the rates of change between the states do not depend on the place, the expected counts consist, for each mode of the map, of one static part and $h$ parts that decay, which are combined by an $h \times h$ matrix $E$ from one count to the next. For $M$ crowds counted $T$ times under the same rule, $M(T - h) - 1$ combinations per mode are free of unknown quantities if all crowds share the static pattern, and $M(T - h - 1)$ if they do not. This assumes that all $h$ decaying parts are visible in the total count. To obtain information that grows with the size of the crowd, a single crowd therefore requires $h + 2$ counts, while two crowds with the same static pattern require $h + 1$. The corresponding contrast has the coefficients of the polynomial $(z - 1)\det(zI - E)$, which is (\ref{eq:contrast}) for $h = 1$. The noise of this contrast depends on how the crowd is divided between the states, which must be close to balance or known.
+
+\section{Simulations}
+\label{sec:simulations}
+
+\paragraph{Hall.} The hall is a square with a side of 10, divided into 20 by 20 cells, with a wall of 16 cells at $x = 5$-$5.5$ and a door between $y = 4$ and $y = 6$ (Figure~\ref{fig:overview}). People spread with a diffusivity of $D = 0.25$, so that an individual moves a distance of 1 (root mean square) in one unit of time. Two kinds of steady density were used in most experiments. In the first, $\log w$ has one wave along each side, as given in Table~\ref{tab:sizes}, and varies by $\pm 0.2$ or $\pm 0.6$. In the second, people gather in a center at $(7.5, 5)$, with $\log w = A \exp(-r^2 / 2) + \text{const}$ at the distance $r$ from the center. With $A = 1.5$ and $A = 3$, the highest density is four and 16 times the lowest, which is referred to as a 4-fold and a 16-fold center. Finer patterns were used to test the resolution (Section~\ref{sec:limits}).
+
+\paragraph{Imbalance.} Out of balance, a share of 5-30\% of the crowd is moved from the steady crowd to a zone, and is referred to as extra people. Their density is proportional to $w \exp(-r^2 / 2)$ at the distance $r$ from the zone, so that they are concentrated on the side of the zone that is closer to the center. Unless stated otherwise, the zone is at $(7.5, 3.5)$, next to the center. As shown in Section~\ref{sec:zones}, this position is among the least favorable ones for a fit with a wrong steady density.
+
+\paragraph{Counts.} Unless stated otherwise, crowds were drawn from the motion between cells, which was obtained from the operators of the library. This excludes the blur of the grid, by which the position within a cell is forgotten. To test the library itself, and to quantify this blur, walkers were simulated in continuous space with at least 40 time steps per unit of time.
+
+\paragraph{Estimators.} The joint fit was compared to six alternatives: (1) the likelihood of the library for two counts with a flat steady density; (2) the same with a steady density that is estimated from the mean of the two counts; (3) the likelihood of only the change of each mode between two counts, for which any static pattern cancels but balance is assumed; (4) the contrast of three counts with a flat steady density; (5) a multinomial likelihood of each count given the preceding one, applied to two or three counts, with a free steady density of 60 or 120 modes; and (6) the same for three counts with a Gaussian likelihood that has the exact covariances. For two counts, (5) is the likelihood of the library, which forecasts further counts from the first one instead. Unless stated otherwise, the joint fit includes the free share $\alpha$, although everybody was counted again in most simulations. All paces are given relative to the true pace. Values at the ends of the search, 0.08 and 32 (12 for hidden states), indicate that no maximum was found inside.
+
+\paragraph{Taxis.} In the experiments with hidden states, taxis move in the hall with a 4-fold center. They drive with a diffusivity of 0.5 or stand, and change between these states at a rate of 0.5 in each direction, so that half of them drive in balance. The lag is 1. Extra taxis are driving at the first count.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/trap.pdf}
+  \caption{Larger crowds yield narrower error bars that exclude the true pace, as predicted (simulated crowds). (a) Pace obtained by the library from two counts of walkers in continuous space for a density with waves of $\pm 0.6$. Error bars show two reported standard errors for 40 crowds per size in the order of their pace. Colored ones exclude the true pace, and the numbers count those that contain it. The dashed lines are the first law, and the dotted lines are medians for a flat density. (b) The joint fit (Section~\ref{sec:joint}) to three counts of crowds with a 16-fold center, 10\% extra people, and a lag of 6, with standard errors of the logarithm of the pace obtained by simulation (Section~\ref{sec:limits}). Arrows mark three error bars that extend beyond the axis. (c) Median fits to two counts for two waves and two centers (colors as in d) and three lags. The lines are the first law, and the lower part shows the ratio of the fit to the law. (d) The same fits against the number of people divided by the critical size from (\ref{eq:critical}). (e) Median fits to three counts with an assumed flat density, and the second law. In (c)-(e), markers show the 134 settings with at least ten people expected in the emptiest cell and a prediction inside the search, 40 crowds each.}
+  \label{fig:trap}
+\end{figure}
+
+\paragraph{Repetitions.} Each setting was repeated with independent crowds: 40 for the library, the laws, and the dependence on the size of the crowd; 64 for the dependence on lag and imbalance; 16 for imbalance in a large part of the hall, for imperfect counters, for turnover, for fine patterns, and for hidden states; 24 for the Gaussian likelihood; 12 for the common likelihood with a free steady density, for walkers in continuous space with three counts, and for the predictions from tracks; 24-200 for the crowds in balance in Section~\ref{sec:limits}; and 40 for the standard errors. The largest crowds were selected to reach the limits that the theory predicts. For people, such numbers arise if the counts of many days are added, which is equivalent to counting one larger crowd if the days are alike. As single fits can end at the limits of the search, medians are reported. Scatter refers to the standard deviation of the fits.
+
+\section{Results and discussion}
+
+\subsection{The library fails as predicted}
+
+Figure~\ref{fig:trap}a shows the pace obtained with \texttt{DensityModel.fit} from two counts of walkers in continuous space. The fitted model lets people spread only. This is not a restriction of the library, which can include an attraction, but the simplest model that a user might select. If the density is flat, as the model assumes, the median is between 1.13 and 1.37 for all sizes of the crowd, and the scatter does not decrease from 300 people (0.34) to 100,000 (0.40). The offset is due to the blur of the grid. If the logarithm of the density varies by $\pm 0.6$, the pace decreases with the number of people to a median of 0.48 for 100,000. The reported standard error decreases as well, from 0.36 to 0.05, as it assumes that the model is correct. The first law predicts 0.81, 0.64, and 0.47 for 10,000, 30,000, and 100,000 people, compared to medians of 0.83, 0.64, and 0.48. This prediction contains no fitted quantity; the movement between cells, including the blur, was measured with separate walkers. As a result, the true pace was within two reported standard errors for 39 of 40 crowds of 3000 people and for 29 of 40 crowds of 10,000 people, but for none of the crowds of 30,000 or 100,000 people.
+
+A careful user can notice the problem in this example. The goodness of fit reported by the library, for which 1 is ideal, had medians of 1.2, 1.5, and 2.0 for 10,000, 30,000, and 100,000 people. It exceeded 1.40, the 95\% quantile for crowds with a flat density, in 20\%, 73\%, and 98\% of the fits. Comparing the first count to the steady density of the model is more sensitive: the deviation was 3 standard deviations for 1000 people and 9 for 3000. According to Table~\ref{tab:sizes}, however, this test shows nothing unusual at the critical size if the lag is close to the relaxation time of the pattern.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/growth.pdf}
+  \caption{With the joint fit, larger crowds are beneficial again, unless they are in balance (simulated crowds). (a, b) Estimated pace against the size of a crowd with 10\% extra people, 40 crowds per size. Lines connect medians, and shaded areas contain the middle half of the fits. The repaired fits to two counts use a steady density estimated from the counts (solid gray) or only the change of the counts (dashed gray). The dashed black line is the second law. Gray areas mark the limits of the search. In (a), both fits to three counts nearly coincide. (c) Scatter of the joint fit for the same crowds (dark), and for single crowds in balance (light). (d) Scatter of the joint fit if several crowds in balance are fitted together. The line styles are the same in (c) and (d).}
+  \label{fig:growth}
+\end{figure}
+
+Both laws were tested for 180 combinations of pattern, lag, imbalance, and size of the crowd. For the 134 settings with at least ten people in the emptiest cell and a prediction inside the search range, the median fit differed from the prediction by at most 6\% for the first law and 25\% for the second, with median differences of 1.6\% and 0.9\% (Figures~\ref{fig:trap}c and~\ref{fig:trap}e). For the second law, the largest differences occurred for crowds with fewer than 20 people in the emptiest cell and where the prediction jumps between two maxima of the likelihood. The critical size (\ref{eq:critical}) indicates where the bias of two counts sets in, although it was derived for a nearly flat density: the medians were 0.91-1.02 for crowds below half of the critical size, and at most 0.73 for crowds above five times the critical size (Figure~\ref{fig:trap}d).
+
+\subsection{Three counts recover the pace}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/sweep.pdf}
+  \caption{Only the joint fit is accurate in all tested settings with 5-30\% extra people in a small zone (simulated crowds). Markers show the median pace for three million people, 64 crowds per setting, with extra people next to the center, and open markers denote the limit of the search. Bars contain 90\% of the fits for three million (dark) and 100,000 people (light, with a dash at the median). Table~\ref{tab:sweep} lists the medians for three million people, including crowds in balance.}
+  \label{fig:sweep}
+\end{figure}
+
+Figure~\ref{fig:growth} compares the estimators for crowds of 1000 to 30 million people with 10\% extra people. With two counts and a flat density, the pace decreased to 0.18 for a 4-fold center and to the limit of the search for a 16-fold center. The two repairs, which assume balance, failed in the opposite direction: a slight departure from balance is interpreted as rapid movement, and the median was at or near the upper limit of the search from 100,000 people. The third count without a correct density was sufficient for the 4-fold center at a lag of 1. For the 16-fold center at a lag of 6, the pace increased from 1.3 for 10,000 people to 8.0 for 30 million. The second law describes this increase from 30,000 people, while it predicts a higher pace of 1.8 for 10,000. The joint fit obtained medians of 0.95-1.01 for all crowds of 100,000 people or more, with a scatter that decreased from 0.17 for 100,000 people to 0.01 for 30 million. It is evident that larger crowds are beneficial again once the steady density is not assumed. For single crowds in balance, the scatter did not decrease in the same manner: it was 0.23 and 0.51 for 10,000 people, and 0.19 and 0.50 for three million people (Figure~\ref{fig:growth}c). For 3000-30,000 people, the median was 0.76-0.95 with a scatter of 0.18-0.37, so that the pace of small crowds tends to be underestimated. For 1000 people, the medians were 1.03 for both centers, with a scatter of 0.26 and 0.85.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/zones.pdf}
+  \caption{Three counts with an assumed flat density fail if the extra people can reach the center between the counts (simulated crowds). (a) Second law for a crowd of three million people with 10\% extra people, whose zone is centered at the respective cell. The cross marks the center in which the crowd gathers, and the circle marks the zone used in the other experiments. The vertical bar is the distance that an individual moves during one lag (root mean square). White crosses mark predictions at the limit of the search, and dashes mark predictions below 0.9. The numbers are the shares of all positions with a predicted pace of more than two. The part of the hall with $x < 2.5$ is not shown. (b) Medians and ranges of the fits for 40 random zones, two centers, and lags of 1 and 6, with eight crowds each, against the prediction for an assumed flat density.}
+  \label{fig:zones}
+\end{figure}
+
+Figure~\ref{fig:sweep} and Table~\ref{tab:sweep} show the median pace for three million people over a range of lags, imbalances, and patterns. For a flat density, the model is correct and all three estimators are accurate out of balance. In the 30 settings with an uneven density and extra people, two counts yielded at most 0.50 and the lower limit of the search in 16 settings. Three counts with an assumed flat density were within 17\% of the true pace in 21 settings; the exceptions were the 16-fold center at lags of 3 or more, with paces of 1.7-8.1. The joint fit yielded 0.98-1.02 in all 30 settings, with a scatter of 0.01-0.11. For 100,000 people in the same settings, the medians of the joint fit were 0.93-1.02 (0.90-1.01 if the density is in fact flat), with a scatter of 0.05-0.40 and a median scatter of 0.13 in the 30 settings, compared to 0.08-0.59 for two counts and 0.92-7.9 for three counts with an assumed density.
+
+\subsection{The position of the extra people matters}
+\label{sec:zones}
+
+According to Proposition~\ref{prop:contrast}, the error of three counts with a wrong density depends on where the crowd is out of balance. Figure~\ref{fig:zones}a shows the second law for every position of the zone with 10\% extra people and a crowd of three million. If the zone is far from the center compared to the distance that people move between the counts, for example left of the wall and not close to the door, the wrong density has no effect. In a ring around the center, the pace is overestimated, and in the center itself it is underestimated. For the 16-fold center and a lag of 6, the predicted pace was 0.61-8.0; it was within 10\% of the true pace for 65\% of the positions and more than two times too fast for 10\%. The position used in the other experiments is one of the latter. At a lag of 10, 18\% of the positions exceeded a factor of two, and the prediction for ten of the 384 positions was at the upper limit of the search. At a lag of 1, 93-97\% of the positions were within 10\%. The zones considered here are small. If the 10\% extra people are instead spread over the entire part of the hall left of the wall, like the steady crowd, the second law predicts a pace of 0.86 and 0.71 at a lag of 6 and 0.76 and 0.53 at a lag of 10 for the 4-fold and the 16-fold center, as people are also missing in the center. Thus, a third count with an assumed density can be sufficient, but whether it is cannot be known without the steady density.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/density.pdf}
+  \caption{The joint fit recovers where people gather, but the steady density requires larger crowds than the pace (simulated crowds with 10\% extra people). (a) Steady densities for a 4-fold center and a lag of 1. The three estimates are from crowds with the median error for the respective number of people. The error is relative to the true density, and the numbers are the shares of people who would have to be moved to obtain it for the crowds shown. (b) Median misplaced share and middle half of 40 crowds per size, for the 4-fold center at a lag of 1 and the 16-fold center at a lag of 6, compared to an assumed flat density.}
+  \label{fig:density}
+\end{figure}
+
+Fits for 40 random positions, two centers, and two lags confirmed the prediction, with a difference of at most 10\% (Figure~\ref{fig:zones}b). The median pace of the joint fit was 0.97-1.05 in all 160 cases.
+
+\subsection{Recovery of the steady density}
+
+The joint fit also provides the steady density (Figure~\ref{fig:density}). Table~\ref{tab:density} lists the share of people who would have to be moved to obtain the true steady density. For three million people, it was 0.4-1.6\% for the 4-fold center and 1.1-1.7\% for the 16-fold center, compared to 10\% and 28\% if a flat density is assumed. The remaining error for the 16-fold center is due to the limited number of modes. The estimated departure of the first count from balance was within 4\% of the true value for the 4-fold center and up to 18\% too large for the 16-fold center. The density requires larger crowds than the pace. For the 4-fold center, 10\% extra people, and a lag of 1, the misplaced share was 7.3\% for 10,000 people, 2.3\% for 100,000, and 1.0\% for one million. For 3000 people or fewer, the estimated density was worse than a flat one in this case, and the departure from balance was overestimated by a factor of 1.8 or more for crowds of up to 10,000 people, as it contains the noise of the counts.
+
+\subsection{Simpler alternatives}
+\label{sec:alternatives}
+
+A simpler alternative is to free the steady density in the common likelihood, which amounts to adding an unknown attraction to the rule. With two counts, no reliable estimate was obtained, as is expected from Proposition~\ref{prop:two}: the median for crowds of 30 million people was 0.08-0.39. With three counts of 30 million people out of balance, the result was as accurate as that of the joint fit if 120 modes were used (0.99 and 1.00), while 60 modes were insufficient for the 4-fold center at a lag of 1 (0.65), for which the joint fit with 60 modes yielded 1.00. The common likelihood contains the static patterns, so that a small error in the steady density again dominates for large crowds. For 300,000 people, the 4-fold center, and a lag of 1, 60 modes yielded 0.93 and 120 modes 1.27, compared to 0.95 for the joint fit; for the 16-fold center and a lag of 6, the results were 1.13, 1.05, and 1.00. The number of modes is therefore critical for this alternative. For 10,000 people, the medians were 2.0-3.5 for either number of modes. In balance, no reliable estimate was obtained (0.08-32), as this likelihood does not use the correct covariance of the counts. For the same crowds, the joint fit yielded 0.87-1.00 out of balance and 0.93-0.98 in balance. Thus, for very large crowds that are clearly out of balance, adding an unknown attraction and counting three times is sufficient, if its description is flexible enough.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/limits.pdf}
+  \caption{If an assumption of the joint fit is violated, the steady density usually suffers before the pace does (simulated crowds). Each marker is one fit, with 16 crowds per setting and up to three numbers of people: 10,000, 100,000, and three million for the counters and the wrong rule, the two larger ones for replaced people and for crowds that start left of the wall, 10,000 and three million for the modes of the 16-fold center, and three million for the five waves. (a) Pace. Fits with more than 27 times the true pace are shown as failed. (b) Share of people who would have to be moved to obtain the true steady density. The vertical lines show this share for an assumed flat density. Counters, replaced people, and the wrong rule: 4-fold center, 10\% extra people, and a lag of 1 (3 for the wrong rule). Crowds that start left of the wall: 4-fold center and a lag of 6. Modes: 16-fold center and a lag of 6 with 10\% extra people, and five waves with a density that varies by a factor of 3.8 at a lag of 1.}
+  \label{fig:limits}
+\end{figure}
+
+The covariance could also be taken into account without separating the two errors of prediction, by maximizing one Gaussian likelihood of $n_1$ given $n_0$ and of $n_2$ given $n_1$, with their exact covariances, over the pace and the modes of the density. A Gaussian likelihood for counts at several times was also proposed by \citet{carrizo2025evolving}. Table~\ref{tab:gaussian} compares it to the joint fit for the same crowds, with $\alpha = 1$ in both. As this likelihood can have two maxima, the search was started from the result of the joint fit and from a pace seven times lower, and the higher maximum was used. With 120 modes, the single likelihood was nearly as accurate as the joint fit for crowds out of balance. With 60 modes, which describe the density of the centers only approximately, its median was 0.50-1.07 out of balance and decreased to 0.36 and 0.10 for three million people in balance, as the remaining error of the density is again multiplied by the size of the crowd. The medians of the joint fit differed by at most 0.004 between 60 and 120 modes in the same settings.
+
+In balance, the two methods also differed for a flat density, which either number of modes describes exactly, and the single likelihood yielded lower values at a lag of 1 and slightly higher ones at a lag of 6. This is likely due to the free amplitudes of the density. For one mode in balance, the derivative of the likelihood with respect to $s$, after it was maximized over the amplitude, has the mean $s / (1 - s^2) - \frac{1}{2}$ at the true pace (Appendix~\ref{sec:proofs}), which does not depend on the size of the crowd. The first part arises as the amplitude absorbs a part of the fluctuations, so that the noise is underestimated, which is interpreted as less movement. The second part is the bias in short panels \citep{nickell1981biases}, which is interpreted as more movement. The first part is larger for slow modes ($s > 0.41$), and the second one for fast modes, so that the bias depends on the lag and on the number of modes. The advantage of obtaining the pace from the contrast is therefore not a higher accuracy if the density is described by a sufficient number of modes, but a much weaker dependence on this number.
+
+\begin{table}
+  \centering
+  \caption{Median pace (scatter) of one Gaussian likelihood for pace and steady density, compared to the joint fit to the same crowds, with 60 and 120 modes for the steady density and $\alpha = 1$, 24 crowds each. The upper part shows crowds out of balance, and the lower part crowds in balance.}
+  \label{tab:gaussian}
+  \small
+  \begin{tabular}{lcrr|cc|cc}
+    \toprule
+    & & & & \multicolumn{2}{c|}{Gaussian likelihood} & \multicolumn{2}{c}{Joint fit} \\
+    Center & Lag & Extra & People & 60 modes & 120 modes & 60 modes & 120 modes \\
+    \midrule
+\input{table_gaussian}
+  \end{tabular}
+\end{table}
+
+\subsection{Limits of the joint fit}
+\label{sec:limits}
+
+\paragraph{Balance.} For a single crowd in perfect balance, the information is limited, regardless of its size. For one crowd of 10,000 people and a lag of 1, the median of 200 fits was 0.92-0.93, and 90\% of the fits were between 0.62 and 1.37. At a lag of 6, the medians were 0.91 and 0.79 for the 4-fold and the 16-fold center, and 90\% of the fits were between 0.27 and 2.1. If 64 such crowds were fitted together, the median was 0.95-0.96 with a scatter of 0.05-0.09. The bias for 64 crowds is due to the free share, without which the median was 0.98-1.00. If everybody is known to be counted again, the share should therefore be fixed. If a crowd cannot be observed out of balance, it should be counted on several occasions.
+
+\paragraph{Imbalance in a large part of the hall.} The preceding tests include up to 30\% extra people in a small zone. In a further test, a part of the crowd started left of the wall, spread like the steady crowd there, as if a door had been opened (Figure~\ref{fig:limits}). If this applied to half of the crowd, the joint fit yielded 0.99-1.00 for three million people at lags of 1 and 6, with a scatter of 0.04-0.05 and 0.8-1.6\% of the people misplaced, and 0.90-1.13 for 100,000 people. The contrast with an assumed flat density yielded 1.03 and 1.07 at a lag of 1, but 0.81 and 0.63 at a lag of 6 for three million people. If only 10\% of the crowd started left of the wall in addition to a steady crowd, it yielded 0.83 and 0.73 at a lag of 6, compared to the predicted values of 0.86 and 0.71 (Section~\ref{sec:zones}). The departure from balance is weak in this case and changes slowly. It contains little information, and the joint fit was nearly as uncertain as in balance: for three million people, the medians were 0.82-0.96 with a scatter of 0.15-0.23, and for 100,000 people 0.72-1.05 with a scatter of 0.22-0.52.
+
+If the entire crowd started left of the wall, the steady density was not recovered by the joint fit: the misplaced share was 9-39\%, compared to 10\% and 28\% for a flat density. The pace was still 0.99-1.13 at a lag of 1, but 1.35-1.53 at a lag of 6, at which an assumed flat density led to 0.79-0.82 for the 4-fold center and 0.54 for the 16-fold center. In this case, the counts contain little information about the places that few people have reached, and the 60 modes do not describe the steady density with sufficient accuracy for the largest crowds. The median of the fitted share was at its lower limit of 0.5 for all four settings at a lag of 6, although everybody was counted again. This can serve as a warning; however, it also occurred for the 16-fold center at a lag of 1 and three million people, for which the pace was correct. The joint fit should therefore not be used if most of the crowd is far from balance.
+
+\paragraph{Imperfect counters and rules.} Figure~\ref{fig:limits} and Table~\ref{tab:limits} show results for counters that overlook people and for a rule that differs from the model. Random omissions increase the noise of the contrast, which is interpreted as movement if the share $\alpha$ is not fitted. With the share, the median was 0.84-1.08 for all counters; however, single fits still failed for 10,000 people if 30\% were overlooked, or half of the people in one quarter of the hall. The steady density suffers more than the pace. If half of the people were overlooked in one quarter, the misplaced share was 16\%, 12\%, and 9.6\% for 10,000, 100,000, and three million people, which is not better than a flat density (10\%), as the observed pattern then differs from the steady density. If 30\% were overlooked everywhere, it was 14\%, 8.9\%, and 1.4\%. If people are slower on one side of the wall, the estimate refers to the side with the center, on which the extra people were located. The wrong rule on the other side had little effect for three million people (0.99), while the pace was underestimated for smaller crowds (0.84-0.90).
+
+
+\paragraph{Turnover.} The free share does not describe people who leave and are replaced by others. This was tested with 10\% extra people and new people who were spread like the steady crowd (Figure~\ref{fig:limits}). If 2\% of the crowd was replaced between two counts, the median pace was 1.00-1.03 for the 4-fold center at a lag of 1 and the 16-fold center at a lag of 6. If 5\% and 10\% were replaced, it was 0.88-1.08 and 1.05-1.17. The steady density is more sensitive: for the 4-fold center, 11\% of the people were misplaced with a turnover of 2\%, and 37-39\% with 10\%.
+
+\paragraph{Resolution.} The steady density must be described by the selected modes (Figure~\ref{fig:limits}). For the 16-fold center and three million people, the median pace was 1.24 with 10 modes, 1.12 with 20, and 1.02-1.03 with 40, 60, or 120, and the misplaced share was 19\%, 12\%, 2.3\%, 1.1\%, and 0.3\%. Finer patterns require more modes. This was tested for three million people with 10\% extra people and lags of 1 and 6 for a center of half the width, with the highest density 2.9 or 8.4 times the lowest, and for five waves along each side of the hall, with a factor of 1.9 or 3.8. With 60 modes, the medians were 0.94-1.05 for the weaker patterns and 0.74-0.95 for the stronger ones, while they were 0.99-1.03 for all patterns with 120 modes. The waves are not contained in the 60 modes, so that the misplaced share was as large as for a flat density (9\% and 19\%), compared to 0.7-1.5\% with 120 modes. An insufficient number of modes can therefore bias the pace considerably, and it should be varied to test whether the result changes. The cells must be sufficiently small as well: for 300,000 walkers in continuous space with 30\% extra people, the joint fit was 4-12\% too high, which is attributed to the blur of the grid.
+
+\paragraph{Standard errors.} A standard error of the joint fit can be obtained by simulation, that is, a parametric bootstrap that is conditional on the first count: the second and the third count are drawn repeatedly from the first count and the fitted model, and the standard deviation of the logarithm of the pace that is fitted to them is reported. If the fitted share $\alpha$ is below 1, people who were overlooked at the first count are added, spread like the counted ones, and the later counts overlook people at random. This was tested with 24 simulations for each of 40 crowds in seven settings (Table~\ref{tab:errors}). The reported error was similar to the actual scatter for perfect counters and if 10\% of the people were overlooked, and the true pace was within two standard errors for 90-98\% of the crowds in all settings. If 30\% were overlooked, one of the 40 fits ended at the upper limit of the search; without this fit, the scatter was 0.38. In contrast to the fit to two counts, the reported error is thus realistic if the rule is correct. It does not contain errors of the rule or of the grid.
+
+\begin{table}
+  \centering
+  \caption{Standard errors of the joint fit obtained by simulation, compared to the actual scatter of the logarithm of the fitted pace, for 40 crowds per setting. The last column lists the share of the crowds for which the true pace was within two standard errors.}
+  \label{tab:errors}
+  \small
+  \begin{tabular}{lcccc|ccc}
+    \toprule
+    Center & Lag & Extra & People & Overlooked & Reported (median) & Scatter & Within two \\
+    \midrule
+\input{table_errors}
+  \end{tabular}
+\end{table}
+
+\subsection{Hidden states}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/hidden.pdf}
+  \caption{If individuals have two hidden states, a single crowd out of balance must be counted four times (simulated taxis). (a) Example paths in continuous space. Circles mark places at which a taxi stands, and dots mark final positions. (b) Pace from two, three, and four counts of one crowd of three million taxis, fitted with the correct rule, for three shares of extra taxis. (c) Pace from four counts of 36 crowds of 2000 taxis without extra taxis, for three shares of driving taxis at the start. The first count is taken at once or two units of time later. A share of 50\% is in balance and was only counted at once. Points are single results, and black dashes are medians of 16 repetitions.}
+  \label{fig:hidden}
+\end{figure}
+
+Figure~\ref{fig:hidden}b shows results for simulated taxis that drive or stand (Section~\ref{sec:simulations}). All fits use the correct rule with an unknown pace, which multiplies all rates including those of stopping and starting, but a flat steady density. The fit to four counts uses the contrast of Section~\ref{sec:hidden}. As no contrast of three counts cancels every static pattern and every departure of two states, the fit to three counts uses the one that cancels static patterns and departures in which half of the additional taxis drive. For one crowd of three million taxis, two, three, and four counts yielded 0.26, 3.5, and 1.02 with 10\% extra taxis, and 0.81, 3.5, and 1.10 with 30\%. The last deviation is systematic, as 36 crowds of 2000 taxis yielded a similar value (1.12). In balance, three counts were as accurate as four (1.04 and 1.05), as the fluctuations do not require a further count. The additional count is thus required for a single crowd that is out of balance.
+
+The noise of the contrast depends on the share of driving taxis at the first count. This was tested without extra taxis for 36 crowds of 2000 taxis. If 75\% or all of the taxis were driving instead of 50\%, four counts yielded 1.25 and 1.54 (Figure~\ref{fig:hidden}c). The share approaches balance at the sum of the rates of stopping and starting, 1 per unit of time, independent of the size of the map; if the first count was taken two units of time later, the results were 1.03 and 1.06. The joint estimation of the steady density was not extended to hidden states, and headings, for which the modes of the map are coupled and which would formally require many counts, were not examined.
+
+\subsection{Predicting an anonymous fit from tracks}
+\label{sec:tracks}
+
+The preceding tests assume that the rule of movement is known. In practice, it is wrong to some extent, and the paces obtained from tracks and from counts of the same crowd then differ, as they weigh distances differently. A comparison of the two is therefore not a valid test of a method for anonymous counts. However, the second law requires only the first and second moments of the counts, which can be obtained from the tracks of individuals. Tracks from one period thus predict what an anonymous fit in another period should return, whether or not the rule is correct. In statistical terms, this is the pseudo-true value of a misspecified model \citep{white1982maximum}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/tracks.pdf}
+  \caption{Tracks predict what an anonymous fit returns, although the fitted rule is wrong (simulated taxis). (a) Zones in which extra taxis gather in each of twelve hours; the radius of the circles is one standard deviation. (b) Diffusivity from three anonymous counts of 144 crowds of 500 taxis, fitted with a rule that ignores standing taxis, against the prediction of the second law from separate tracks. The numbers are the shares of extra taxis, and thin lines connect results for the same share. (c) The same fits against the diffusivity that is obtained if the same rule is fitted to the tracks. Each point is one of 12 repetitions. The dashed lines mark equality.}
+  \label{fig:tracks}
+\end{figure}
+
+This was rehearsed with the simulated taxis, for which a zone with extra taxis moved with the hour of the day. Twelve hours on 12 days provided 144 crowds of 500 taxis, to which a rule without standing taxis was fitted. The predictions were obtained from separate tracks of 6000 taxis per hour (Figure~\ref{fig:tracks}b). For crowds that were each taken from one hour, the predicted diffusivities for 0, 10, 30, and 100\% extra taxis were 0.142, 0.155, 0.213, and 0.533, and the medians of the anonymous fits were 0.142, 0.154, 0.218, and 0.529, with a scatter of 2-4\%. The same rule fitted to the tracks themselves yielded 0.186, 0.205, 0.246, and 0.387 (Figure~\ref{fig:tracks}c). If taxis were mixed over all hours, both the predicted and the obtained values changed, by up to 38\%. The products of the mean counts must therefore be formed separately for each hour. With recorded tracks, a disagreement for crowds from one hour, but not for mixed ones, would indicate that individuals are not independent or that days differ.
+
+\FloatBarrier
+\section{Conclusions}
+
+The present work examined the estimation of the pace of movement from anonymous counts of a crowd. Based on theory and simulations, it can be concluded that:
+\begin{itemize}
+  \item For a crowd in balance, counting more people does not improve the estimate from two counts. Beyond a critical size, which decreases with the square of the error in the assumed steady density, this error dominates the fit, also close to balance. In the hall considered, the critical size was 37,000 people for a variation of the log density of $\pm 0.2$ and a lag of 1. The resulting estimate and its decreasing standard error are misleading. This was observed for a density model with an incomplete rule and predicted to within 0.02 of the true pace for 10,000 people or more.
+  \item If the steady density is unknown, two exact counts at a short lag are compatible with every pace, while three determine the pace of a crowd out of balance.
+  \item With a third count but a wrong steady density, the estimate can still fail if people who are out of balance reach the place at which the density is wrong between the counts. In the simulated crowds, the pace was up to eight times too fast if the extra people started in a small zone next to a steep center, and as low as 0.54 of the true pace if the entire crowd started in one part of the hall. For most positions of a small zone, it was predicted to be within 10\%.
+  \item If the steady density is estimated from the same three counts, the median pace was within 3\% of the true pace in all 30 settings with an uneven crowd of three million people, of which 5-30\% were moved to a small zone, and within 5\% for all positions of this zone that were tested. For 100,000 people, it was within 8\% in the same 30 settings. The steady density itself is recovered as well, but requires larger crowds than the pace and counters that overlook people equally often everywhere. The number of modes that describe it must be sufficient. Standard errors obtained by simulation from the fitted model were realistic, except for a rare failure of a single fit if 30\% of the people were overlooked.
+  \item For a single crowd in balance, the estimate remains uncertain at any size. Several crowds, or a crowd that is clearly out of balance in a part of the map, should be counted instead. If most of the crowd is far from balance, the joint fit does not recover the steady density, and the pace was up to 53\% too fast at a long lag.
+  \item Tracks of individuals predict what an anonymous fit returns, even if the rule is wrong, which provides a test for recorded data.
+\end{itemize}
+
+All crowds in the present work are simulated, individuals are independent and follow one rule that does not change between the counts, and the joint fit assumes movement without currents. People who leave and are replaced by others bias the estimate, and people in groups increase the noise of the counts, which was not examined. Validation with recorded tracks should be performed, for which the positions of approximately 500 taxis in San Francisco \citep{piorkowski2009mobility} are a possible source. Future efforts might focus on hidden headings, on currents, and on the selection of the times at which a crowd should be counted.
+
+\section*{Code and data availability}
+
+The experiments, their records, and the scripts that produce the figures, the tables, and the quoted results are available in the KoopmanGraph repository (\url{https://github.com/tjkessler/KoopmanGraph}), in the folder \texttt{anonymous\_crowds} of both \texttt{benchmarks} and \texttt{papers}. All experiments run on the central processing unit of a personal computer.
+
+\section*{Use of generative AI}
+
+This work was carried out largely by generative AI under the direction of the author. Claude models (Anthropic), including Claude Opus 5.6, proposed the research question, derived the theoretical results, wrote the source code, ran the experiments, searched the literature, created the figures, and drafted the manuscript. Further instances of Claude Opus 5.6 acted as reviewers of the research question and of the manuscript, repeated derivations, and recomputed reported results. This is not a substitute for peer review. The author takes full responsibility for the content.
+
+\bibliographystyle{unsrtnat}
+\bibliography{references}
+
+\appendix
+\section{Proofs}
+\label{sec:proofs}
+
+\paragraph{Proposition~\ref{prop:trap}.} By the law of large numbers, $n_0/N \to w$ and $n_1/N \to wP = w$ almost surely. As $w P_\theta$ is positive and continuous on a compact set, $\frac{1}{N} \sum_j n_{1j} \log (n_0 P_\theta / N)_j$ converges to $\sum_j w_j \log (w P_\theta)_j = -\KL(w \| w P_\theta) + \sum_j w_j \log w_j$ uniformly in $\theta$, which implies the first statement. At $\theta = 0$, $P_\theta = I$ and the divergence is zero, and it is positive wherever $w P_\theta \neq w$, which implies the second. For the expansion, let $n_0 = N w + \sqrt{N} \xi_0$ and $n_1 = N w + \sqrt{N} \xi_1$, $m = w P_\theta$, and $\eta = \xi_0 P_\theta$. To second order,
+\[
+  \sum_j n_{1j} \log \frac{(n_0 P_\theta)_j}{N} \approx \sum_j \left(N w_j + \sqrt{N} \xi_{1j}\right)\left(\log m_j + \frac{\eta_j}{\sqrt{N} m_j} - \frac{\eta_j^2}{2 N m_j^2}\right).
+\]
+The means of $\xi_0$ and $\xi_1$ are zero, $\E\, \xi_{1j} \eta_j = (P^\top W P_\theta)_{jj} - w_j m_j$, and $\E\, \eta_j^2 = (P_\theta^\top W P_\theta)_{jj} - m_j^2$. The terms without $\theta$ are dropped, which yields (\ref{eq:law}). \hfill$\square$
+
+\paragraph{Equation (\ref{eq:critical}).} For a nearly flat density, the amplitudes of the two counts in mode $i$, divided by $\sqrt N$, are $\sqrt{N} a_i$ plus normal variables $\varepsilon_i$ and $\varepsilon'_i$ with variance 1 and correlation $s_i$, and the log-likelihood is $-\frac{1}{2} \sum_i (\sqrt{N} a_i (1 - s_i) + \varepsilon'_i - s_i \varepsilon_i)^2$. As $\partial s_i / \partial \log u = -x_i s_i$, the mean of the score at the true pace is $-N \sum_i a_i^2 x_i s_i (1 - s_i)$, and its variance without mismatch is $\sum_i x_i^2 s_i^2 (1 - s_i^2)$. $N^*$ is the size at which the magnitude of the mean equals the standard deviation. \hfill$\square$
+
+\paragraph{Proposition~\ref{prop:two}.} Let $l_i = \log w_i$. The net flow from cell $i$ to a neighbor $j$ is
+\[
+  f_{ij} = u D_{ij} \left[n_i B(l_i - l_j) - n_j B(l_j - l_i)\right].
+\]
+The function $B$ is continuous and strictly decreasing from $\infty$ to $0$. As $n > 0$, $f_{ij}$ is a strictly decreasing function of $l_i - l_j$ that takes every real value. Let $G_{ij}$ be a function of $l_i - l_j$ with derivative $-f_{ij}$; it is strictly convex and grows faster than any linear function. The conditions $\sum_j f_{ij} = -\dot n_i$ for all $i$ state that the gradient of
+\[
+  \Phi(l) = \sum_{\text{pairs } ij} G_{ij}(l_i - l_j) - \sum_i \dot n_i l_i
+\]
+is zero. As $\sum_i \dot n_i = 0$, $\Phi$ does not change if a constant is added to $l$. On the vectors with zero sum, $\Phi$ is strictly convex and tends to infinity, as the cells are connected. It therefore has exactly one minimum, which determines $w$ up to a factor that is fixed by $\sum_i w_i = 1$. \hfill$\square$
+
+\paragraph{Proposition~\ref{prop:three}.} The equation for $n$ is linear, and its coefficients do not depend on time. Therefore, $y$ obeys $\partial_t y = u D\, \nabla\!\cdot\!(\nabla y - y \nabla \log w)$, also without flux through the walls, and $\int y\, dx = 0$, as the total of $n$ is constant.
+
+(a) Let both pairs lead to the same $y$ and $\partial_t y$, and let $u \neq u'$. The difference of the two equations for $y$, divided by $(u - u') D$, is
+\[
+  \nabla\!\cdot\!\left(\nabla y - y \nabla \log m\right) = \nabla\!\cdot\!\left(m \nabla \frac{y}{m}\right) = 0, \qquad m = w^{\kappa}\, w'^{\,1 - \kappa}, \quad \kappa = \frac{u}{u - u'},
+\]
+again without flux through the walls. Multiplication by $y / m$ and integration yield $\int m\, |\nabla (y / m)|^2\, dx = 0$. As $m > 0$ and the domain is connected, $y$ is a constant multiple of $m$, and $\int y\, dx = 0$ implies $y = 0$, which was excluded. Hence, $u = u'$. A similar argument was used by \citet{guan2025gradient} for the density itself. The equation for $n$ then yields $\nabla\!\cdot\!(n \nabla \log (w / w')) = 0$, and the same argument shows that $w / w'$ is constant.
+
+(b) As $\int y\, dx = 0$, $y$ takes both signs. Let $A = \{y > 0\}$. As $y$ is zero on the part of the boundary of $A$ inside the domain, the motion of this boundary does not contribute, and
+\[
+  \frac{d}{dt} \int_A y\, dx = \int_A \partial_t y\, dx = u D \int_{\{y = 0\}} \left(\partial_\nu y - y\, \partial_\nu \log w\right) dS = -u D \int_{\{y = 0\}} |\nabla y|\, dS .
+\]
+The domain is connected and zero is a regular value, so that the last integral is positive. \hfill$\square$
+
+\paragraph{Proposition~\ref{prop:contrast}.} (a) and (b): With $\E\, n_k = b + d P^k$ and $b P = b$,
+\[
+  \E\, c = d P^2 - (b + d P) P_0 - d P + (b + d) P_0 = d\left(P^2 - P P_0 - P + P_0\right) = d\, (P - I)(P - P_0).
+\]
+For (a), the counts are $b + d P_0^k$ with any $b$, and the terms with $b$ and with $d$ cancel separately. (c): Let $e_k = n_k - n_{k-1} P$. Given $n_{k-1}$, the individuals move independently, so that $\E[e_k \,|\, n_{k-1}] = 0$ and the conditional covariance of $e_k$ is $\sum_i n_{k-1,i} \left(\diag(P_{i \cdot}) - P_{i \cdot}^\top P_{i \cdot}\right)$ with the rows $P_{i \cdot}$ of $P$. Its mean is $V_k$ in (\ref{eq:covariance}). As $e_1$ and $e_2$ are uncorrelated, $c = e_2 - e_1$ has the covariance $V = V_1 + V_2$. The derivative of $c$ is $\partial c = (n_0 - n_1)\, \partial P$ with $n_0 - n_1 = n_0 (I - P) - e_1$. As $c$ has the mean zero for every $n_0$, $\E\, c^\top n_0 = 0$ and $\E\, c^\top (n_0 - n_1) = \E\, e_1^\top e_1 = V_1$. The mean of $-\partial c\, V^{-1} c^\top$ is therefore $-\tr(V^{-1} V_1\, \partial P)$. The derivative of the logarithm of the determinant and that of $V^{-1}$ in the quadratic form cancel in the mean, also if only the diagonal elements of $V$ in a given basis are used. In balance, $\bar n_{k-1} P = \bar n_{k-1} = N w$, so that $V_1 = V_2 = V / 2$, and the remainder is compensated by the derivative of $\frac{1}{2} \tr P$. The constant function has the eigenvalue 1 for every $\theta$ and does not contribute. No assumption about a normal distribution is required. \hfill$\square$
+
+\paragraph{Free amplitude (Section~\ref{sec:alternatives}).} For a flat density in balance, the modes are uncorrelated. Let $a_0, a_1, a_2$ be the amplitudes of a mode, scaled to a variance of 1, and let $\mu$ be a free static amplitude. The Gaussian log-likelihood of $a_1$ given $a_0$ and of $a_2$ given $a_1$ is
+\[
+  -\log(1 - s^2) - \frac{1}{2\,(1 - s^2)} \sum_{k = 1}^{2} \left(a_k - s\, a_{k-1} - (1 - s)\, \mu\right)^2 ,
+\]
+and its maximum over $\mu$ is $-\log(1 - s^2) - c^2 / \left(4\,(1 - s^2)\right)$ with the contrast $c = a_2 - (1 + s)\, a_1 + s\, a_0$. With $\E\, c^2 = 2\,(1 - s^2)$ and $\E\, c\, \partial_s c = \E\, c\,(a_0 - a_1) = 1 - s^2$, its derivative has the mean $\frac{2 s}{1 - s^2} - \frac{1}{2} - \frac{s}{1 - s^2} = \frac{s}{1 - s^2} - \frac{1}{2}$. In (\ref{eq:likelihood}), the logarithm of the determinant has half the weight, which removes the first part, and the last term removes the second one.
+
+\section{Details of the joint fit}
+\label{sec:details}
+
+The counts of a crowd are divided by the square root of their total and multiplied by the modes $\varphi_i$ of the model, which satisfy $\sum_j w_j \varphi_{ij}^2 = 1$. For the amplitudes $a_{0}, a_{1}, a_{2}$ of a mode, the contrast is $a_2 - (1 + s)\, a_1 + s\, a_0$ with the variance (\ref{eq:share}), and the sum is $f = a_2 + (1 - s)\, a_1 - s\, a_0$ with the variance $v_f = q_2 + (1 - s)^2 q_1 + s^2 q_0 + 2 \alpha \left[s\,(1 - s)\, q_1 - s^2 q_0\right]$. If several crowds are fitted together, their squared contrasts are added, and the mean squares $q_k$ are averaged over the crowds. The correction is integrated numerically over the values of the pace. The change of basis contributes $-\frac{1}{2} \sum_j \log w_j$ to the log-likelihood of each crowd.
+
+(1) The pace is evaluated on a grid of 260 values with equal ratios between 0.08 and 32 times the true pace, for $\alpha = 1$, 0.97, 0.94, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, and 0.5 in this order, until the derivative of the log-likelihood with respect to $\alpha$ at the best pace is not negative. The maximum is refined by a parabola through three values. For recorded data, the range should include all plausible paces, and a maximum at its limit indicates that the fit has failed.
+
+(2) The static part of a mode is the mean of $f / (2\,(1 - s))$ over the crowds, with the standard error $\sqrt{v_f / M} / (2\,(1 - s))$ for $M$ crowds. Modes with a static part below their standard error are set to zero. The remaining ones are transformed to a relative change of the density for each cell, which is limited to values between $-0.9$ and 3 and projected onto the 60 slowest modes of the flat hall. This change is added to $\log w$, multiplied by 1, 0.5, 0.2, 0.07, or 0.02, in which the first factor is used for which the log-likelihood of $f$, evaluated with the new pace and share, increases by more than 0.5. Densities are limited to at least $10^{-4}$ of their maximum. The procedure ends if no factor is accepted or after 25 steps.
+
+The two starting points are a flat density and the mean of all counts. In the latter, modes of the flat hall below three standard errors are removed, values are limited to at least 2\% of the flat density, and the logarithm is projected onto the 60 slowest modes. The result with the higher log-likelihood of $f$ is selected. A fit requires approximately one second or less on a single processor core.
+
+\section{Additional tables}
+\label{sec:tables}
+
+\begin{table}[h]
+  \centering
+  \caption{Median pace relative to the true pace for crowds of three million people, 64 crowds per setting (Figure~\ref{fig:sweep}). Columns show the lag, and rows the share of extra people. Rows with 0\% extra people show crowds in perfect balance, for which single fits scatter widely. Medians at the lower limit of the search (0.08) are denoted by $\ast$.}
+  \label{tab:sweep}
+  \small
+  \setlength{\tabcolsep}{3.2pt}
+  \begin{tabular}{r*{15}{r}}
+    \toprule
+    & \multicolumn{5}{c}{Flat density} & \multicolumn{5}{c}{4-fold center} & \multicolumn{5}{c}{16-fold center} \\
+    \cmidrule(lr){2-6} \cmidrule(lr){7-11} \cmidrule(lr){12-16}
+    Extra & 0.25 & 1 & 3 & 6 & 10 & 0.25 & 1 & 3 & 6 & 10 & 0.25 & 1 & 3 & 6 & 10 \\
+    \midrule
+    \multicolumn{16}{l}{Two counts, flat density} \\
+\input{table_sweep}
+  \end{tabular}
+\end{table}
+
+\begin{table}[h]
+  \centering
+  \caption{Steady density and departure from balance obtained by the joint fit for three million people, medians of 64 crowds. Misplaced: share of people (\%) who would have to be moved to obtain the true steady density, which is 10.2 (4-fold) and 27.9 (16-fold) for a flat density. Ratio: estimated departure of the first count from balance, divided by the true departure.}
+  \label{tab:density}
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{r*{12}{r}}
+    \toprule
+    & \multicolumn{6}{c}{4-fold center} & \multicolumn{6}{c}{16-fold center} \\
+    \cmidrule(lr){2-7} \cmidrule(lr){8-13}
+    & \multicolumn{2}{c}{5\% extra} & \multicolumn{2}{c}{10\%} & \multicolumn{2}{c}{30\%} & \multicolumn{2}{c}{5\% extra} & \multicolumn{2}{c}{10\%} & \multicolumn{2}{c}{30\%} \\
+    Lag & mispl. & ratio & mispl. & ratio & mispl. & ratio & mispl. & ratio & mispl. & ratio & mispl. & ratio \\
+    \midrule
+\input{table_density}
+  \end{tabular}
+\end{table}
+
+\begin{table}[h]
+  \centering
+  \caption{Median pace (scatter) from three counts for imperfect counters and for a rule of movement that differs from the model, 4-fold center, 10\% extra people, 16 crowds each. The lag is 1, and 3 for the last case. The first column assumes a flat density and $\alpha = 1$. The joint fit is shown for $\alpha = 1$ (everybody recounted) and with a free share $\alpha$.}
+  \label{tab:limits}
+  \begin{tabular}{lrrrr}
+    \toprule
+    & & Flat density & \multicolumn{2}{c}{Joint fit} \\
+    \cmidrule(lr){4-5}
+    Situation & People & assumed & everybody recounted & free share \\
+    \midrule
+\input{table_limits}
+  \end{tabular}
+\end{table}
+
+\end{document}

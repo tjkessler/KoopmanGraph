@@ -1,0 +1,138 @@
+# remedy.py, 12 repeats, mean +- scatter [median]
+density    1-fold extra 30% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 1.00+-0.00 [1.00]  three 1.00+-0.02 [1.00] (predicted 1.00)  joint 1.00+-0.02 [1.00]  joint+ 1.00+-0.02 [1.00]
+density    4-fold extra 0% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.97+-0.19 [0.93] (predicted 0.97)  joint 1.01+-0.20 [0.96]  joint+ 0.99+-0.20 [0.96]
+density    4-fold extra 0% lag 3 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.89+-0.45 [0.78] (predicted 0.97)  joint 0.92+-0.44 [0.79]  joint+ 0.88+-0.44 [0.79]
+density    4-fold extra 0% lag 6 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.84+-0.42 [0.73] (predicted 0.97)  joint 0.87+-0.43 [0.79]  joint+ 0.83+-0.45 [0.60]
+density    4-fold extra 10% lag 1 blind 0.5 miss 0 slow 1 N=1e+04 | fitted/true  two 0.41+-0.03 [0.41]  three 4.50+-8.35 [1.58]  joint 9.82+-12.84 [2.63]  joint+ 0.87+-0.40 [0.77]
+density    4-fold extra 10% lag 1 blind 0.5 miss 0 slow 1 N=3e+06 | fitted/true  two 0.12+-0.00 [0.12]  three 1.00+-0.04 [0.98]  joint 1.07+-0.05 [1.04]  joint+ 1.05+-0.04 [1.04]
+density    4-fold extra 10% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.19+-0.00 [0.19]  three 0.98+-0.03 [0.97] (predicted 0.97)  joint 1.05+-0.04 [1.04]  joint+ 1.05+-0.04 [1.04]
+density    4-fold extra 10% lag 1 blind 1 miss 0.1 slow 1 N=1e+04 | fitted/true  two 0.46+-0.04 [0.45]  three 7.02+-11.19 [2.00]  joint 7.33+-11.08 [2.21]  joint+ 0.89+-0.30 [0.93]
+density    4-fold extra 10% lag 1 blind 1 miss 0.1 slow 1 N=3e+06 | fitted/true  two 0.19+-0.01 [0.19]  three 1.00+-0.05 [1.00]  joint 1.08+-0.04 [1.08]  joint+ 1.04+-0.05 [1.03]
+density    4-fold extra 10% lag 3 blind 1 miss 0 slow 0.5 N=1e+04 | fitted/true  two 0.20+-0.03 [0.19]  three 0.98+-0.30 [0.96] (predicted 0.89)  joint 0.84+-0.23 [0.91]  joint+ 0.79+-0.23 [0.78]
+density    4-fold extra 10% lag 3 blind 1 miss 0 slow 0.5 N=3e+06 | fitted/true  two 0.14+-0.00 [0.14]  three 1.06+-0.02 [1.06] (predicted 1.04)  joint 1.00+-0.03 [1.00]  joint+ 1.00+-0.02 [1.00]
+density    4-fold extra 10% lag 3 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.14+-0.00 [0.14]  three 1.06+-0.02 [1.07] (predicted 1.04)  joint 1.01+-0.03 [1.02]  joint+ 1.01+-0.03 [1.02]
+density    4-fold extra 10% lag 6 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.10+-0.00 [0.10]  three 1.14+-0.03 [1.14] (predicted 1.12)  joint 1.02+-0.04 [1.02]  joint+ 1.02+-0.04 [1.02]
+density    4-fold extra 30% lag 1 blind 1 miss 0 slow 1 N=3e+04 | fitted/true  two 0.50+-0.03 [0.50]  three 1.03+-0.18 [1.02] (predicted 0.97)  joint 1.06+-0.17 [1.11]  joint+ 1.05+-0.16 [1.11]
+density    4-fold extra 30% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.46+-0.00 [0.46]  three 0.98+-0.01 [1.00] (predicted 0.97)  joint 1.01+-0.01 [1.02]  joint+ 1.01+-0.02 [1.02]
+density    4-fold extra 30% lag 3 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.39+-0.00 [0.39]  three 1.06+-0.02 [1.04] (predicted 1.04)  joint 1.00+-0.01 [1.00]  joint+ 1.00+-0.01 [1.00]
+density    4-fold extra 30% lag 6 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.32+-0.00 [0.32]  three 1.11+-0.01 [1.12] (predicted 1.12)  joint 1.00+-0.01 [1.00]  joint+ 1.00+-0.01 [1.00]
+density    4-fold extra 60% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.61+-0.00 [0.61]  three 0.98+-0.01 [0.97] (predicted 0.97)  joint 0.99+-0.01 [1.00]  joint+ 1.00+-0.01 [1.00]
+density   16-fold extra 0% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.96+-0.18 [0.98] (predicted 0.93)  joint 1.05+-0.15 [1.00]  joint+ 1.03+-0.16 [1.00]
+density   16-fold extra 0% lag 3 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.71+-0.23 [0.76] (predicted 0.91)  joint 0.88+-0.20 [0.87]  joint+ 0.82+-0.29 [0.81]
+density   16-fold extra 0% lag 6 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.70+-0.24 [0.59] (predicted 0.87)  joint 1.02+-0.88 [0.74]  joint+ 0.68+-0.27 [0.74]
+density   16-fold extra 10% lag 0.25 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.84+-0.12 [0.87] (predicted 0.91)  joint 0.96+-0.10 [0.94]  joint+ 0.96+-0.11 [0.92]
+density   16-fold extra 10% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 0.96+-0.07 [0.95] (predicted 0.97)  joint 0.96+-0.06 [0.97]  joint+ 0.96+-0.07 [0.97]
+density   16-fold extra 10% lag 10 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 5.32+-0.22 [5.27] (predicted 5.27)  joint 1.01+-0.04 [1.02]  joint+ 1.02+-0.04 [1.02]
+density   16-fold extra 10% lag 3 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 1.45+-0.08 [1.44] (predicted 1.51)  joint 0.99+-0.03 [1.00]  joint+ 0.99+-0.03 [0.98]
+density   16-fold extra 10% lag 6 blind 1 miss 0 slow 1 N=1e+03 | fitted/true  two 0.10+-0.01 [0.09]  three 0.73+-0.38 [0.64] (predicted 0.95)  joint 1.06+-0.70 [0.77]  joint+ 1.01+-0.71 [0.77]
+density   16-fold extra 10% lag 6 blind 1 miss 0 slow 1 N=1e+04 | fitted/true  two 0.08+-0.00 [0.08]  three 1.76+-1.88 [1.08] (predicted 1.38)  joint 0.86+-0.23 [0.85]  joint+ 0.80+-0.27 [0.71]
+density   16-fold extra 10% lag 6 blind 1 miss 0 slow 1 N=3e+04 | fitted/true  two 0.08+-0.00 [0.08]  three 3.10+-3.89 [1.44] (predicted 1.73)  joint 0.97+-0.33 [0.82]  joint+ 0.96+-0.33 [0.82]
+density   16-fold extra 10% lag 6 blind 1 miss 0 slow 1 N=3e+05 | fitted/true  two 0.08+-0.00 [0.08]  three 4.10+-2.95 [2.19] (predicted 6.19)  joint 0.96+-0.09 [0.98]  joint+ 0.95+-0.09 [0.97]
+density   16-fold extra 10% lag 6 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 6.76+-1.40 [7.11] (predicted 7.11)  joint 1.02+-0.03 [1.00]  joint+ 1.02+-0.03 [1.00]
+density   16-fold extra 10% lag 6 blind 1 miss 0 slow 1 N=3e+07 | fitted/true  two 0.08+-0.00 [0.08]  three 7.27+-0.20 [7.28] (predicted 7.28)  joint 1.00+-0.01 [1.00]  joint+ 1.00+-0.01 [1.00]
+density   16-fold extra 30% lag 1 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.13+-0.00 [0.13]  three 0.99+-0.02 [1.00] (predicted 1.00)  joint 1.01+-0.01 [1.02]  joint+ 1.02+-0.01 [1.02]
+density   16-fold extra 30% lag 3 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.09+-0.00 [0.09]  three 1.51+-0.04 [1.51] (predicted 1.51)  joint 1.01+-0.01 [1.02]  joint+ 1.01+-0.01 [1.02]
+density   16-fold extra 30% lag 6 blind 1 miss 0 slow 1 N=3e+06 | fitted/true  two 0.08+-0.00 [0.08]  three 7.22+-0.30 [7.20] (predicted 7.28)  joint 1.00+-0.02 [1.00]  joint+ 1.00+-0.01 [1.00]
+density   16-fold extra 60% lag 3 blind 1 miss 0 slow 1 N=3e+05 | fitted/true  two 0.20+-0.00 [0.20]  three 1.49+-0.05 [1.48] (predicted 1.51)  joint 1.01+-0.03 [1.02]  joint+ 1.01+-0.03 [1.01]
+# moments.py hot 500 12 seed extra
+extra 0% seed 1, 144 crowds of 500: whole predicted 0.137 found 0.143 | mixed predicted 0.140 found 0.137 | whole, predicted without hours 0.140
+extra 0% seed 2, 144 crowds of 500: whole predicted 0.137 found 0.135 | mixed predicted 0.137 found 0.135 | whole, predicted without hours 0.137
+extra 100% seed 1, 144 crowds of 500: whole predicted 0.302 found 0.333 | mixed predicted 0.206 found 0.206 | whole, predicted without hours 0.206
+extra 100% seed 2, 144 crowds of 500: whole predicted 0.320 found 0.302 | mixed predicted 0.206 found 0.210 | whole, predicted without hours 0.206
+extra 30% seed 1, 144 crowds of 500: whole predicted 0.180 found 0.194 | mixed predicted 0.163 found 0.173 | whole, predicted without hours 0.163
+extra 30% seed 2, 144 crowds of 500: whole predicted 0.190 found 0.183 | mixed predicted 0.166 found 0.170 | whole, predicted without hours 0.166
+# three.py <pattern> <imbalance> <missed> <people> 20
+waves imbalance 0% missed 0% N=    3000 multinomial 0.222+-0.041  anchored 0.268+-0.076  change 0.293+-0.080  three 0.288+-0.049  three+ 0.288+-0.049
+waves imbalance 0% missed 0% N=   30000 multinomial 0.151+-0.016  anchored 0.252+-0.055  change 0.253+-0.075  three 0.255+-0.060  three+ 0.255+-0.060
+waves imbalance 0% missed 0% N=  300000 multinomial 0.080+-0.006  anchored 0.216+-0.069  change 0.241+-0.079  three 0.251+-0.053  three+ 0.245+-0.054
+waves imbalance 0% missed 0% N= 3000000 multinomial 0.035+-0.002  anchored 0.192+-0.053  change 0.253+-0.070  three 0.272+-0.055  three+ 0.269+-0.050
+waves imbalance 10% missed 0% N=    3000 multinomial 0.217+-0.044  anchored 0.265+-0.087  change 0.264+-0.077  three 0.273+-0.082  three+ 0.273+-0.082
+waves imbalance 10% missed 0% N=   30000 multinomial 0.162+-0.018  anchored 0.285+-0.091  change 0.441+-0.142  three 0.247+-0.060  three+ 0.234+-0.072
+waves imbalance 10% missed 0% N=  300000 multinomial 0.115+-0.006  anchored 2.988+-0.054  change 2.633+-0.190  three 0.251+-0.047  three+ 0.251+-0.047
+waves imbalance 10% missed 0% N= 3000000 multinomial 0.099+-0.002  anchored 3.000+-0.000  change 3.000+-0.000  three 0.245+-0.018  three+ 0.243+-0.018
+waves imbalance 10% missed 10% N=    3000 multinomial 0.241+-0.055  anchored 0.332+-0.143  change 0.650+-0.516  three 1.033+-0.880  three+ 0.266+-0.132
+waves imbalance 10% missed 10% N=   30000 multinomial 0.166+-0.022  anchored 0.313+-0.115  change 1.232+-0.844  three 0.987+-0.949  three+ 0.251+-0.122
+waves imbalance 10% missed 10% N=  300000 multinomial 0.119+-0.008  anchored 2.983+-0.051  change 2.877+-0.211  three 0.582+-0.572  three+ 0.238+-0.076
+waves imbalance 10% missed 10% N= 3000000 multinomial 0.099+-0.003  anchored 3.000+-0.000  change 3.000+-0.000  three 0.298+-0.051  three+ 0.245+-0.028
+hot   imbalance 0% missed 0% N=    3000 multinomial 0.147+-0.012  anchored 0.206+-0.054  change 0.242+-0.045  three 0.250+-0.049  three+ 0.244+-0.050
+hot   imbalance 0% missed 0% N=   30000 multinomial 0.078+-0.006  anchored 0.173+-0.035  change 0.258+-0.062  three 0.263+-0.053  three+ 0.257+-0.049
+hot   imbalance 0% missed 0% N=  300000 multinomial 0.031+-0.001  anchored 0.232+-0.193  change 0.243+-0.080  three 0.247+-0.048  three+ 0.232+-0.060
+hot   imbalance 0% missed 0% N= 3000000 multinomial 0.030+-0.000  anchored 0.143+-0.082  change 0.242+-0.056  three 0.255+-0.041  three+ 0.237+-0.058
+hot   imbalance 10% missed 0% N=    3000 multinomial 0.150+-0.019  anchored 0.192+-0.038  change 0.239+-0.069  three 0.226+-0.035  three+ 0.220+-0.041
+hot   imbalance 10% missed 0% N=   30000 multinomial 0.083+-0.007  anchored 0.189+-0.048  change 0.445+-0.128  three 0.262+-0.048  three+ 0.251+-0.049
+hot   imbalance 10% missed 0% N=  300000 multinomial 0.038+-0.003  anchored 2.815+-0.217  change 2.457+-0.190  three 0.241+-0.032  three+ 0.237+-0.034
+hot   imbalance 10% missed 0% N= 3000000 multinomial 0.030+-0.000  anchored 3.000+-0.000  change 3.000+-0.000  three 0.233+-0.026  three+ 0.229+-0.027
+# states.py with the arguments shown
+kind=waves extra=0 N=3e6 R=8 M=5 mix=0.5 wait=0 vary=0 | two 0.09+-0.00  three 1.00+-0.06  four 0.96+-0.05  pooled 1.05+-0.07
+kind=waves extra=0.1 N=1e4 R=8 M=5 mix=0.5 wait=0 vary=0 | two 1.24+-0.10  three 1.19+-0.15  four 1.11+-0.14  pooled 0.98+-0.13
+kind=waves extra=0.1 N=3e5 R=8 M=5 mix=0.5 wait=0 vary=0 | two 1.28+-0.01  three 2.64+-0.12  four 1.05+-0.11  pooled 1.12+-0.20
+kind=waves extra=0.1 N=3e6 R=8 M=5 mix=0.5 wait=0 vary=0 | two 1.29+-0.01  three 3.17+-0.04  four 1.03+-0.02  pooled 1.08+-0.11
+kind=hot extra=0.1 N=3e6 R=8 M=5 mix=0.5 wait=0 vary=0 | two 0.28+-0.00  three 3.15+-0.04  four 0.99+-0.04  pooled 1.08+-0.12
+kind=waves extra=0.1 N=3e6 R=20 M=1 mix=0.5 wait=0 vary=0 | two 1.29+-0.01  three 3.15+-0.07  four 1.02+-0.18  pooled nan+-nan
+kind=hot extra=0.3 N=1e4 R=8 M=5 mix=0.5 wait=0 vary=1 | two 1.15+-0.16  three 1.96+-0.19  four 1.04+-0.13  pooled 1.06+-0.11
+kind=hot extra=0.3 N=3e5 R=8 M=5 mix=0.5 wait=0 vary=1 | two 1.12+-0.14  three 3.42+-0.06  four 0.99+-0.05  pooled 0.83+-0.11
+kind=hot extra=0.3 N=3e6 R=8 M=5 mix=0.5 wait=0 vary=1 | two 1.12+-0.14  three 3.53+-0.05  four 1.03+-0.03  pooled 0.81+-0.06
+kind=hot extra=0.3 N=3e6 R=5 M=15 mix=0.5 wait=0 vary=1 | two 1.04+-0.15  three 3.48+-0.05  four 1.02+-0.02  pooled 0.79+-0.03
+kind=waves extra=0.3 N=3e6 R=5 M=15 mix=0.5 wait=0 vary=1 | two 1.96+-0.04  three 3.48+-0.03  four 0.99+-0.02  pooled 0.80+-0.01
+kind=hot extra=0 N=2000 R=5 M=35 mix=0.75 wait=0 vary=0 | two 0.80+-0.02  three 1.39+-0.06  four 1.25+-0.03  pooled 1.26+-0.03
+kind=hot extra=0 N=2000 R=5 M=35 mix=0.75 wait=1 vary=0 | two 0.58+-0.03  three 1.14+-0.02  four 1.08+-0.03  pooled 1.13+-0.02
+kind=hot extra=0 N=2000 R=5 M=35 mix=0.75 wait=2 vary=0 | two 0.52+-0.01  three 1.03+-0.02  four 1.03+-0.03  pooled 1.03+-0.02
+kind=hot extra=0 N=2000 R=5 M=35 mix=1 wait=0 vary=0 | two 1.26+-0.08  three 2.01+-0.03  four 1.50+-0.04  pooled 1.62+-0.02
+kind=hot extra=0 N=2000 R=5 M=35 mix=1 wait=2 vary=0 | two 0.56+-0.02  three 1.06+-0.04  four 1.05+-0.02  pooled 1.05+-0.04
+kind=hot extra=0 N=2000 R=5 M=35 mix=1 wait=4 vary=0 | two 0.48+-0.03  three 1.01+-0.03  four 0.99+-0.03  pooled 1.00+-0.02
+# cure.py <people> <repeats> (true 0.25)
+    300 library 0.294 +/- 0.086  full 0.280 +/- 0.064  change 0.293 +/- 0.076  (library reports se 0.082; bounds full 0.052, change 0.057)
+   1000 library 0.289 +/- 0.071  full 0.265 +/- 0.051  change 0.303 +/- 0.078  (library reports se 0.079; bounds full 0.052, change 0.057)
+   3000 library 0.244 +/- 0.044  full 0.225 +/- 0.033  change 0.293 +/- 0.073  (library reports se 0.058; bounds full 0.052, change 0.057)
+  10000 library 0.195 +/- 0.028  full 0.177 +/- 0.022  change 0.294 +/- 0.084  (library reports se 0.038; bounds full 0.052, change 0.057)
+  30000 library 0.157 +/- 0.014  full 0.132 +/- 0.010  change 0.300 +/- 0.064  (library reports se 0.023; bounds full 0.052, change 0.057)
+ 100000 library 0.122 +/- 0.011  full 0.090 +/- 0.008  change 0.294 +/- 0.074  (library reports se 0.013; bounds full 0.052, change 0.057)
+# trap_law.py
+pattern +-0.03: predicted fit {300: 0.286, 1000: 0.286, 3000: 0.285, 10000: 0.283, 30000: 0.278, 100000: 0.263, 1000000: 0.197}; bias = noise at N* = 294607 people
+pattern +-0.1: predicted fit {300: 0.285, 1000: 0.283, 3000: 0.277, 10000: 0.261, 30000: 0.234, 100000: 0.193, 1000000: 0.113}; bias = noise at N* = 26187 people
+pattern +-0.3: predicted fit {300: 0.277, 1000: 0.262, 3000: 0.234, 10000: 0.194, 30000: 0.153, 100000: 0.113, 1000000: 0.054}; bias = noise at N* = 2667 people
+# visible.py
+N* and what a chi-square test of the first count against the flat density shows at N* (in standard deviations of chance)
+  waves +-0.3  lag 0.25: N* =     92519   chi-square excess 299.1
+  waves +-0.3  lag  1.0: N* =      3705   chi-square excess  12.0
+  waves +-0.3  lag  4.0: N* =       182   chi-square excess   0.6
+  hot spot     lag 0.25: N* =      2840   chi-square excess  16.6
+  hot spot     lag  1.0: N* =       244   chi-square excess   1.4
+  hot spot     lag  4.0: N* =        62   chi-square excess   0.4
+# ocean.py <lag> 12
+lag 15 d: density of floats varies 3.8-fold; steady density of the model 1.00-fold
+  balanced       N=  1000 fitted/true diffusivity: two counts 1.02+-0.13 (predicted 0.96)   three counts 1.01+-0.10
+  balanced       N=  4000 fitted/true diffusivity: two counts 1.04+-0.10 (predicted 0.96)   three counts 1.06+-0.05
+  balanced       N= 16000 fitted/true diffusivity: two counts 1.03+-0.11 (predicted 0.96)   three counts 0.99+-0.05
+  balanced       N= 64000 fitted/true diffusivity: two counts 1.04+-0.09 (predicted 0.96)   three counts 1.03+-0.05
+  13% imbalance  N=  1000 fitted/true diffusivity: two counts 0.98+-0.11                    three counts 0.98+-0.07
+  13% imbalance  N=  4000 fitted/true diffusivity: two counts 0.98+-0.09                    three counts 0.99+-0.06
+  13% imbalance  N= 16000 fitted/true diffusivity: two counts 1.07+-0.17                    three counts 0.99+-0.06
+  13% imbalance  N= 64000 fitted/true diffusivity: two counts 1.03+-0.14                    three counts 1.06+-0.08
+lag 30 d: density of floats varies 3.8-fold; steady density of the model 1.00-fold
+  balanced       N=  1000 fitted/true diffusivity: two counts 0.98+-0.09 (predicted 0.96)   three counts 0.99+-0.09
+  balanced       N=  4000 fitted/true diffusivity: two counts 1.03+-0.09 (predicted 0.96)   three counts 1.03+-0.04
+  balanced       N= 16000 fitted/true diffusivity: two counts 0.98+-0.07 (predicted 0.96)   three counts 1.02+-0.06
+  balanced       N= 64000 fitted/true diffusivity: two counts 1.00+-0.08 (predicted 0.96)   three counts 1.03+-0.06
+  13% imbalance  N=  1000 fitted/true diffusivity: two counts 1.01+-0.07                    three counts 0.95+-0.08
+  13% imbalance  N=  4000 fitted/true diffusivity: two counts 1.00+-0.10                    three counts 1.01+-0.08
+  13% imbalance  N= 16000 fitted/true diffusivity: two counts 0.96+-0.06                    three counts 0.99+-0.05
+  13% imbalance  N= 64000 fitted/true diffusivity: two counts 0.99+-0.10                    three counts 1.02+-0.05
+lag 60 d: density of floats varies 3.8-fold; steady density of the model 1.00-fold
+  balanced       N=  1000 fitted/true diffusivity: two counts 1.02+-0.11 (predicted 1.05)   three counts 0.98+-0.06
+  balanced       N=  4000 fitted/true diffusivity: two counts 1.00+-0.12 (predicted 1.05)   three counts 1.06+-0.09
+  balanced       N= 16000 fitted/true diffusivity: two counts 0.94+-0.06 (predicted 0.96)   three counts 0.99+-0.09
+  balanced       N= 64000 fitted/true diffusivity: two counts 0.98+-0.12 (predicted 0.96)   three counts 1.01+-0.08
+  13% imbalance  N=  1000 fitted/true diffusivity: two counts 0.98+-0.09                    three counts 1.03+-0.10
+  13% imbalance  N=  4000 fitted/true diffusivity: two counts 0.96+-0.11                    three counts 1.01+-0.09
+  13% imbalance  N= 16000 fitted/true diffusivity: two counts 0.94+-0.10                    three counts 0.99+-0.06
+  13% imbalance  N= 64000 fitted/true diffusivity: two counts 0.92+-0.11                    three counts 0.96+-0.06
+lag 90 d: density of floats varies 3.8-fold; steady density of the model 1.00-fold
+  balanced       N=  1000 fitted/true diffusivity: two counts 1.10+-0.20 (predicted 1.05)   three counts 1.06+-0.13
+  balanced       N=  4000 fitted/true diffusivity: two counts 1.03+-0.10 (predicted 1.05)   three counts 1.03+-0.10
+  balanced       N= 16000 fitted/true diffusivity: two counts 0.96+-0.15 (predicted 0.96)   three counts 0.97+-0.12
+  balanced       N= 64000 fitted/true diffusivity: two counts 0.86+-0.07 (predicted 0.88)   three counts 1.02+-0.09
+  13% imbalance  N=  1000 fitted/true diffusivity: two counts 1.00+-0.10                    three counts 0.99+-0.13
+  13% imbalance  N=  4000 fitted/true diffusivity: two counts 1.06+-0.09                    three counts 0.99+-0.08
+  13% imbalance  N= 16000 fitted/true diffusivity: two counts 0.91+-0.11                    three counts 1.05+-0.13
+  13% imbalance  N= 64000 fitted/true diffusivity: two counts 0.85+-0.09                    three counts 1.00+-0.12
