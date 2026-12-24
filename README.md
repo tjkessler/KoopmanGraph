@@ -46,12 +46,10 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 ## Install
 
 ```bash
-pip install git+https://github.com/tjkessler/KoopmanGraph.git
+pip install koopman-graph
 ```
 
-This page describes the next release. Version 0.18.0 on PyPI (`pip install koopman-graph`) does not have `select_graph_dmd` or `from_frame`, and it can crash Python on macOS 26 when a model has more than about 200 nodes. It has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
-
-**Upgrading from 0.16 or earlier?** Version 0.17 corrects results, so numbers change. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to retrain or recompute.
+**Upgrading?** Earlier versions could give wrong results without a warning in some cases, for example for a node that never changes. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to fit again if you used 0.18, and what else to retrain or recompute if you used 0.16 or earlier.
 
 Python 3.10, 3.11, or 3.12. PyTorch and PyTorch Geometric are installed with it; for a specific CUDA build, [install PyTorch first](https://koopmangraph.readthedocs.io/en/latest/installation.html).
 
@@ -195,7 +193,7 @@ If KoopmanGraph helps your research, please cite it:
   publisher    = {Zenodo},
   doi          = {10.5281/zenodo.25581907},
   url          = {https://github.com/tjkessler/KoopmanGraph},
-  version      = {0.18.0},
+  version      = {0.19.0},
 }
 ```
 

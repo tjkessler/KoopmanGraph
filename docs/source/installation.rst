@@ -5,13 +5,7 @@ You need Python 3.10, 3.11, or 3.12.
 
 .. code-block:: bash
 
-   pip install git+https://github.com/tjkessler/KoopmanGraph.git
-
-These pages describe the next release, so this command installs from the repository. Version
-0.18.0 on PyPI (``pip install koopman-graph``) does not have
-:func:`~koopman_graph.baselines.select_graph_dmd`, and it can crash Python on macOS 26 when a
-model has more than about 200 nodes. It has
-`its own documentation <https://koopmangraph.readthedocs.io/en/stable/>`_.
+   pip install koopman-graph
 
 This also installs PyTorch (2.8 to 2.15) and PyTorch Geometric. Check that it works:
 
@@ -25,14 +19,21 @@ Then continue with the :doc:`quickstart`. With `uv <https://docs.astral.sh/uv/>`
 
 .. _upgrading:
 
-Upgrading from 0.16 or earlier
-------------------------------
+Upgrading
+---------
+
+Version 0.19 fixes least-squares fits that could be wrong without a warning. Fit a model
+again if its data have
+
+- a node or channel that never changes, or two that are always equal,
+- gaps, or nodes that come and go,
+- values far from zero compared with their movement, or nodes at very different levels.
 
 Version 0.17 corrects several defaults and diagnostics, so numbers change and some models
-should be trained again. The migration list at the top of the `changelog
-<https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md>`_ says which. Saved
-models still load. To repeat an earlier result exactly, install
-``koopman-graph==0.16.0``.
+should be trained again. The migration lists in the `changelog
+<https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md>`_ give the details for
+each version. Saved models still load. To repeat an earlier result exactly, install the
+version that you used, for example ``koopman-graph==0.16.0``.
 
 Other ways to install
 ---------------------

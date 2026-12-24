@@ -104,4 +104,4 @@ __all__ = [
     "compute_spectrum",
     "select_graph_dmd",
 ]
-__version__ = "0.18.0"
+__version__ = "0.19.0"
