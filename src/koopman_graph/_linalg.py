@@ -248,21 +248,19 @@ def svd(matrix: Tensor, full_matrices: bool = False) -> tuple[Tensor, Tensor, Te
     torch.linalg.LinAlgError
         If the iteration does not converge, for example because of a NaN.
     """
-    if matrix.device.type == "mps":
-        left, values, right = svd(matrix.cpu(), full_matrices=full_matrices)
-        device = matrix.device
-        return left.to(device), values.to(device), right.to(device)
-    if _transpose_first(matrix):
-        right, values, left = svd(matrix.mH, full_matrices=full_matrices)
-        return left.mH, values, right.mH
-    if (
-        _needs_safe_route(matrix)
-        and not matrix.requires_grad
-        and bool(torch.isfinite(matrix).all())
+    solvable = on_solver_device(matrix)
+    if _transpose_first(solvable):
+        right, values, left = svd(solvable.mH, full_matrices=full_matrices)
+        left, right = left.mH, right.mH
+    elif (
+        _needs_safe_route(solvable)
+        and not solvable.requires_grad
+        and bool(torch.isfinite(solvable).all())
     ):
-        return _numpy_svd(matrix, full_matrices)
-    left, values, right = torch.linalg.svd(matrix, full_matrices=full_matrices)
-    return left, values, right
+        left, values, right = _numpy_svd(solvable, full_matrices)
+    else:
+        left, values, right = torch.linalg.svd(solvable, full_matrices=full_matrices)
+    return left.to(matrix.device), values.to(matrix.device), right.to(matrix.device)
 
 
 def svdvals(matrix: Tensor) -> Tensor:
@@ -318,14 +316,15 @@ def pinv(matrix: Tensor) -> Tensor:
     Tensor
         Pseudo-inverse with shape ``(n, m)``.
     """
-    if matrix.device.type == "mps":
-        return pinv(matrix.cpu()).to(matrix.device)
-    if _needs_safe_route(matrix) and not matrix.requires_grad:
-        left, values, right = _nonzero_svd(matrix)
-        return (right.mH / values) @ left.mH
-    if _transpose_first(matrix):
-        return torch.linalg.pinv(matrix.mH).mH
-    return torch.linalg.pinv(matrix)
+    solvable = on_solver_device(matrix)
+    if _needs_safe_route(solvable) and not solvable.requires_grad:
+        left, values, right = _nonzero_svd(solvable)
+        inverse = (right.mH / values) @ left.mH
+    elif _transpose_first(solvable):
+        inverse = torch.linalg.pinv(solvable.mH).mH
+    else:
+        inverse = torch.linalg.pinv(solvable)
+    return inverse.to(matrix.device)
 
 
 def qr(matrix: Tensor, mode: str = "reduced") -> tuple[Tensor, Tensor]:
@@ -345,12 +344,27 @@ def qr(matrix: Tensor, mode: str = "reduced") -> tuple[Tensor, Tensor]:
         ``Q`` with shape ``(m, k)`` and ``R`` with shape ``(k, n)``, where
         ``k = min(m, n)``. The signs are those of LAPACK.
     """
-    if matrix.device.type == "mps":
-        orthogonal, triangular = qr(matrix.cpu(), mode=mode)
-        return orthogonal.to(matrix.device), triangular.to(matrix.device)
-    if not _needs_safe_route(matrix):
-        orthogonal, triangular = torch.linalg.qr(matrix, mode=mode)
-        return orthogonal, triangular
+    solvable = on_solver_device(matrix)
+    factorize = _blocked_qr if _needs_safe_route(solvable) else torch.linalg.qr
+    orthogonal, triangular = factorize(solvable, mode=mode)
+    return orthogonal.to(matrix.device), triangular.to(matrix.device)
+
+
+def _blocked_qr(matrix: Tensor, mode: str) -> tuple[Tensor, Tensor]:
+    """Return the QR factorization from panels that are narrow enough to be safe.
+
+    Parameters
+    ----------
+    matrix : Tensor
+        Matrix with shape ``(m, n)``.
+    mode : {"reduced", "r"}
+        As in :func:`qr`.
+
+    Returns
+    -------
+    tuple of Tensor
+        ``Q`` and ``R``.
+    """
     # Householder QR by blocks: factor a panel, then apply its reflections to the rest.
     size = min(matrix.shape)
     remaining = matrix.clone()
@@ -394,22 +408,21 @@ def lstsq(matrix: Tensor, target: Tensor) -> Tensor:
         below ``max(m, n)`` times the machine precision and the largest one are left
         out.
     """
-    if matrix.device.type == "mps":
-        return lstsq(matrix.cpu(), target.cpu()).to(matrix.device)
-    if matrix.device.type != "cpu":
-        return torch.linalg.lstsq(matrix, target).solution
     if not bool(torch.isfinite(matrix).all()):
         # The decompositions would raise an error.
         return target.new_full((matrix.shape[1], *target.shape[1:]), torch.nan)
-    if not _needs_safe_route(matrix):
-        return torch.linalg.lstsq(matrix, target, driver="gelsd").solution
-    if matrix.requires_grad:
+    solvable, known = on_solver_device(matrix), on_solver_device(target)
+    if not _needs_safe_route(solvable):
+        # NVIDIA GPUs have only one driver.
+        driver = "gelsd" if solvable.device.type == "cpu" else "gels"
+        solution = torch.linalg.lstsq(solvable, known, driver=driver).solution
+    elif solvable.requires_grad:
         # The gradient of singular vectors is undefined for equal singular values.
-        return pinv(matrix) @ target
-    left, values, right = _nonzero_svd(matrix)
-    columns = target.unsqueeze(1) if target.ndim == 1 else target
-    solution = right.mH @ ((left.mH @ columns) / values.unsqueeze(1))
-    return solution.squeeze(1) if target.ndim == 1 else solution
+        solution = pinv(solvable) @ known
+    else:
+        left, values, right = _nonzero_svd(solvable)
+        solution = (right.mH / values) @ (left.mH @ known)
+    return solution.to(matrix.device)
 
 
 def spectral_norm(matrix: Tensor) -> Tensor:

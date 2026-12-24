@@ -31,11 +31,17 @@ from koopman_graph import (
 )
 from koopman_graph.adaptation import RecursiveKoopmanAdapter
 from koopman_graph.baselines.base import (
+    fit_opt_row_operator,
     fit_row_operator,
     fit_tls_row_operator,
+    streaming_gram_init,
+    streaming_gram_solve,
+    streaming_gram_update,
     streaming_qr_update,
 )
 from koopman_graph.graph_utils import graph_laplacian_matvec
+from koopman_graph.operators.auxiliary_spectral import _invert_van_loan_step
+from koopman_graph.operators.continuous_propagation import inverse_advance_bilinear
 
 _GUARD_ALLOCATOR = "/usr/lib/libgmalloc.dylib"
 _SHAPES = [
@@ -177,6 +183,66 @@ def test_least_squares_does_not_depend_on_leftover_memory() -> None:
         torch.testing.assert_close(
             _linalg.lstsq(matrix, matrix @ truth), smallest, rtol=0.0, atol=1e-12
         )
+
+
+def test_streamed_products_without_full_rank() -> None:
+    """The third coordinate never changes, so its column of the operator is zero."""
+    generator = torch.Generator().manual_seed(0)
+    operator = torch.tensor(
+        [[0.9, -0.3, 0.0], [0.3, 0.8, 0.0], [0.0, 0.0, 0.0]], dtype=torch.float64
+    )
+    gram, cross = streaming_gram_init(
+        3, dtype=torch.float64, device=torch.device("cpu")
+    )
+    for _ in range(10):
+        state = torch.randn(3, dtype=torch.float64, generator=generator)
+        state[2] = 0.0
+        gram, cross = streaming_gram_update(gram, cross, state, operator @ state)
+    torch.testing.assert_close(
+        streaming_gram_solve(gram, cross), operator, rtol=0.0, atol=1e-10
+    )
+
+
+def test_exponential_fit_with_more_nodes_than_times() -> None:
+    """One damped oscillation, seen at 8 times on 40 nodes."""
+    generator = torch.Generator().manual_seed(0)
+    small = torch.tensor([[0.9, -0.3], [0.3, 0.8]], dtype=torch.float64)
+    shapes = torch.randn(2, 40, dtype=torch.float64, generator=generator)
+    states = [torch.tensor([1.0, -0.5], dtype=torch.float64)]
+    for _ in range(7):
+        states.append(small @ states[-1])
+    data = torch.stack(states) @ shapes
+    operator = fit_opt_row_operator(data[:-1], data[1:], 2)
+    torch.testing.assert_close(data[:-1] @ operator.T, data[1:], rtol=0.0, atol=1e-8)
+    # On the plane of the oscillation it is the small matrix, and zero elsewhere.
+    torch.testing.assert_close(
+        operator,
+        shapes.T @ small @ torch.linalg.inv(shapes @ shapes.T) @ shapes,
+        rtol=0.0,
+        atol=1e-8,
+    )
+
+
+def test_undoing_a_step_in_which_a_mode_vanished() -> None:
+    """``exp(-10000)`` is zero, so that mode cannot be recovered and becomes zero."""
+    options = {
+        "generator": torch.diag(torch.tensor([-1e4, -0.1], dtype=torch.float64)),
+        "control_matrix": torch.tensor([[0.0, 2.0]], dtype=torch.float64),
+        "latent_dim": 2,
+    }
+    step = torch.tensor(1.0, dtype=torch.float64)
+    control = torch.tensor([0.5], dtype=torch.float64)
+    # The input adds 2 u (1 - exp(-0.1)) / 0.1 to the second mode.
+    decay = math.exp(-0.1)
+    after = torch.tensor([0.0, 3.0 * decay + (1.0 - decay) / 0.1], dtype=torch.float64)
+    before = torch.tensor([0.0, 3.0], dtype=torch.float64)
+    single = _invert_van_loan_step(after, control, delta_t=step, **options)
+    torch.testing.assert_close(single, before, rtol=0.0, atol=1e-10)
+    coupling = torch.zeros(1, 2, 2, dtype=torch.float64)
+    bilinear = inverse_advance_bilinear(
+        after, step, control, coupling=coupling, **options
+    )
+    torch.testing.assert_close(bilinear, before, rtol=0.0, atol=1e-10)
 
 
 @pytest.mark.parametrize("seed", [74, 80, 113, 176])

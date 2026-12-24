@@ -683,7 +683,8 @@ def _variable_projection(
     -------
     tuple of Tensor
         Eigenvalues ``(r,)`` and amplitudes ``(r, n)`` with
-        ``data[t] ≈ Σ_j eigenvalues[j]**t * amplitudes[j]``.
+        ``data[t] ≈ Σ_j c[j] * eigenvalues[j]**t * amplitudes[j]``. The factors ``c``
+        give each exponential unit norm over the snapshots.
     """
     num_times = int(data.shape[0])
     # Unit time interval keeps exponents O(1); undone at the end.
