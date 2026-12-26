@@ -45,7 +45,8 @@ reason:
    * - Nodes evolve on their own; the graph only helps to describe their state
      - ``koopman="pernode"`` (the default)
    * - Irregular time steps
-     - ``dynamics_mode="continuous"`` with either of the above
+     - ``dynamics_mode="continuous"`` with either of the above, or
+       :class:`~koopman_graph.baselines.GraphRateBaseline` without training
    * - Several kinds of nodes or links
      - ``koopman="hetero_graph"``
    * - Interactions among groups of nodes
@@ -345,7 +346,8 @@ Time grows in proportion to nodes times snapshots. On one CPU core, an epoch ove
 * **Delays, inputs, missing readings, timestamps, or a graph that changes.** These train one
   snapshot at a time. Use fewer snapshots or a GPU.
 * **Continuous time with** ``koopman="graph"``. It computes the exponential of a matrix
-  over all nodes and observables. Resample to equal steps and use the
+  over all nodes and observables. :class:`~koopman_graph.baselines.GraphRateBaseline` needs
+  no training and does not store that matrix. Otherwise resample to equal steps and use the
   discrete model if the network has more than a few hundred nodes.
 * **The spectrum of a large network.** It takes a few seconds for 1,000 nodes and grows
   with the cube of the node count. See :doc:`matrix_free` for the leading eigenvalues

@@ -119,7 +119,12 @@ def grows_beyond_training(
 
 
 def warn_about_growth(
-    radius: float, training_radius: float, steps: int, *, stacklevel: int = 3
+    radius: float,
+    training_radius: float,
+    steps: int,
+    *,
+    selectable: bool = True,
+    stacklevel: int = 3,
 ) -> None:
     """Warn if modes grow on a graph that did not grow in training.
 
@@ -131,18 +136,26 @@ def warn_about_growth(
         Largest spectral radius on the training graphs.
     steps : int
         Number of steps.
+    selectable : bool, optional
+        Whether ``select_graph_dmd`` can choose the settings of this kind of model.
+        Default is ``True``.
     stacklevel : int, optional
         Stack level for the warning. Default is ``3``.
     """
     if not grows_beyond_training(radius, training_radius, steps):
         return
+    advice = "Train on graphs with similar hubs"
+    if selectable:
+        advice += (
+            ", use fewer hops, or let select_graph_dmd(..., target=graph) choose the "
+            "settings"
+        )
     warnings.warn(
         f"Modes grow on this graph and did not in training: the fastest by a factor "
         f"{radius:.4g} per step, against {training_radius:.4g} on the training graphs. "
         f"Over {steps} steps the forecast is probably wrong, unless you expect growth "
         "on this graph. The usual cause is a node with more links than any training "
-        "node. Train on graphs with similar hubs, use fewer hops, or let "
-        "select_graph_dmd(..., target=graph) choose the settings.",
+        f"node. {advice}.",
         GraphGrowthWarning,
         stacklevel=stacklevel,
     )

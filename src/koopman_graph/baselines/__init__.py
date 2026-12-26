@@ -23,6 +23,7 @@ neural / adaptation paths preserve per-node control rows. See the architecture
 control layout capability matrix.
 """
 
+from koopman_graph.baselines._mode_intervals import ModeIntervals
 from koopman_graph.baselines.base import ClassicalBaseline
 from koopman_graph.baselines.dmd import DMDBaseline
 from koopman_graph.baselines.dmdc import DMDcBaseline
@@ -39,6 +40,7 @@ from koopman_graph.baselines.gnn import (
     STGODEBaseline,
 )
 from koopman_graph.baselines.graph_dmd import GraphDMDBaseline
+from koopman_graph.baselines.graph_rates import GraphRateBaseline
 from koopman_graph.baselines.graph_vamp import GraphVAMPBaseline
 from koopman_graph.baselines.growth import GraphGrowthWarning, GrowthReport
 from koopman_graph.baselines.hankel_dmd import HankelDMDBaseline
@@ -66,6 +68,7 @@ __all__ = [
     "GraphDMDBaseline",
     "GraphDMDSelection",
     "GraphGrowthWarning",
+    "GraphRateBaseline",
     "GraphVAMPBaseline",
     "GraphWaveNetBaseline",
     "GrowthReport",
@@ -73,6 +76,7 @@ __all__ = [
     "HankelDMDBaseline",
     "MRDMDBaseline",
     "MTGNNBaseline",
+    "ModeIntervals",
     "MpEDMDBaseline",
     "OptDMDBaseline",
     "STGCNBaseline",

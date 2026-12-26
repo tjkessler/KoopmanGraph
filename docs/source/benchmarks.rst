@@ -181,13 +181,16 @@ the numbers are not comparable with published leaderboards.
      - 71.9
      - 51.4
 
-Three facts stand out:
+What stands out:
 
 * **The graph does not help here.** Four kinds of coupling with one to three hops gave
-  29.9 to 30.1, and none improved on a sensor's own history (29.8). Five minutes and one road segment are apparently too
-  coarse for the neighbors to add news. Always fit ``filter_degree=0`` as a control.
+  29.9 to 30.1, and none improved on a sensor's own history (29.8). Five minutes and one road
+  segment are apparently too coarse for the neighbors to add news. Always fit
+  ``filter_degree=0`` as a control.
 * **The neural Koopman models lose to least squares** and beat the weekly average only
   slightly. The coupled and per-node versions cannot be told apart.
+* **The season matters more than the model.** All learned rows see deviations from a weekly
+  average. How much that helps, also with a short history, is in :doc:`time_conditioning`.
 * **STGCN is a compact version**, :class:`~koopman_graph.baselines.gnn.STGCNBaseline`, with 21
   thousand parameters. Two of its three seeds were still improving near the limit of 40
   epochs, so longer training may lower its error.

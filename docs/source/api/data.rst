@@ -43,6 +43,7 @@ Split and scale
    ~koopman_graph.data.scaled_temporal_split
    ~koopman_graph.data.ScaledTemporalSplit
    ~koopman_graph.data.StandardScaler
+   ~koopman_graph.data.SeasonalProfile
    ~koopman_graph.data.scaling.stack_sequence_features
    ~koopman_graph.data.scaling.stack_loss_masks
    ~koopman_graph.data.scaling.replace_sequence_features

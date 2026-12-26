@@ -73,12 +73,17 @@ class GraphRegression:
     bridged : Tensor or None
         Which rows contain a neighbor that was not measured, so that its value is a
         guess, with shape ``(M,)``. ``None`` if there are none.
+    instruments : Tensor or None
+        Regressors and inputs of earlier steps, with one row per row of ``design``.
+        Their noise is independent of that in ``design`` and ``target``. ``None`` if
+        not requested.
     """
 
     design: Tensor
     target: Tensor
     rows: Tensor | None = None
     bridged: Tensor | None = None
+    instruments: Tensor | None = None
 
     def movement(self) -> Tensor:
         """Return the regressors without the mean of each node over time.
@@ -275,6 +280,7 @@ def graph_regression(
     bridged: Tensor | None = None,
     unknown: Tensor | None = None,
     inputs: bool = False,
+    instrument_lags: Sequence[int] = (),
 ) -> GraphRegression:
     """Build the least-squares problem for one encoded trajectory.
 
@@ -305,6 +311,10 @@ def graph_regression(
     inputs : bool, optional
         Whether to add the control inputs of the sequence as regressors. Default is
         ``False``.
+    instrument_lags : sequence of int, optional
+        Numbers of steps by which to look back for instruments. Rows without a measured
+        state so far back are left out, and so are those that use a guess. Default is
+        none.
 
     Returns
     -------
@@ -333,6 +343,7 @@ def graph_regression(
         )
     target = latents[1:]
     steps, num_nodes = target.shape[:2]
+    states = design
     if inputs:
         controls = sequence.control_inputs
         if controls is None:
@@ -353,12 +364,37 @@ def graph_regression(
         keep = keep & ~_sees_marked_node(koopman, sequence, unknown[:-1])
     guessed = None
     if bridged is not None and bool(bridged.any()):
-        guessed = _sees_marked_node(koopman, sequence, bridged[:-1])[keep]
+        guessed = _sees_marked_node(koopman, sequence, bridged[:-1])
+    instruments = None
+    if instrument_lags:
+        # A guess is made from the readings around it, whose noise it would bring back.
+        measured = torch.ones_like(keep) if valid is None else valid[:-1].clone()
+        for marked in (guessed, None if bridged is None else bridged[:-1]):
+            if marked is not None:
+                measured &= ~marked
+        keep = keep & measured
+        earlier = []
+        for lag in instrument_lags:
+            before = torch.zeros_like(states)
+            before[lag:] = states[: max(steps - lag, 0)]
+            earlier.append(before)
+            known = torch.zeros_like(keep)
+            known[lag:] = measured[: max(steps - lag, 0)]
+            keep = keep & known
+        if inputs:
+            # Earlier inputs moved the present state and are known exactly.
+            for lag in instrument_lags:
+                before = torch.zeros_like(controls)
+                before[lag:] = controls[: max(steps - lag, 0)]
+                earlier.append(before)
+        instruments = torch.cat([before[keep] for before in earlier], dim=-1)
+        guessed = None
     return GraphRegression(
         design=design[keep],
         target=target[keep],
         rows=torch.nonzero(keep),
-        bridged=guessed,
+        bridged=None if guessed is None else guessed[keep],
+        instruments=instruments,
     )
 
 

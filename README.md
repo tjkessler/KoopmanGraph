@@ -46,8 +46,10 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 ## Install
 
 ```bash
-pip install koopman-graph
+pip install git+https://github.com/tjkessler/KoopmanGraph.git
 ```
+
+This page describes the next release. Version 0.19.0 on PyPI (`pip install koopman-graph`) does not have `GraphRateBaseline`, `SeasonalProfile`, or `mode_intervals`. It has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
 
 **Upgrading?** Earlier versions could give wrong results without a warning in some cases, for example for a node that never changes. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to fit again if you used 0.18, and what else to retrain or recompute if you used 0.16 or earlier.
 
@@ -133,7 +135,7 @@ Your own data goes in as arrays, `GraphSnapshotSequence.from_arrays(x, edge_inde
 
 <p align="center"><em>Every third mode of the 300-node grid. Periods and decay times are learned; the shapes follow from the graph. The parameters are illustrative: in a real grid these modes are faster and less damped.</em></p>
 
-For the grid above, the eigenvalues of the fitted operator are the grid's electromechanical modes. Their frequencies follow the exact dispersion relation of the linearized system on a network ten times larger than any in the training set. The learned frequencies are 2.5% low because the training transients are large enough to feel the softening of `sin`. Decay is about 12% too fast because measurement noise biases least squares; delay coordinates (`delays=4`) reduce that to 1%.
+For the grid above, the eigenvalues of the fitted operator are the grid's electromechanical modes. Their frequencies follow the exact dispersion relation of the linearized system on a network ten times larger than any in the training set. The learned frequencies are 2.5% low because the training transients are large enough to feel the softening of `sin`. Decay is about 12% too fast because measurement noise biases least squares; delay coordinates (`delays=4`) reduce that to 1%. With `correct_noise=True` it is 2%, within the 3% of its [confidence intervals](https://koopmangraph.readthedocs.io/en/latest/spectral_diagnostics.html).
 
 How neighbors act matters. Here the coupling is the graph Laplacian (`adjacency="laplacian"`), as in circuits and diffusion. Averaging over neighbors instead raises the error of this forecast from 3.7% to more than 50%. The [notebook](https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb) lets a held-out grid decide.
 
@@ -159,7 +161,7 @@ Eigenvalues can also mislead, so the library helps you check them. [Residual dia
 
 - **Unseen networks.** On nonlinear Kuramoto oscillators, trained on 15 nodes and tested on 60, the stable neural operator and least squares with quadratic features do equally well. Without the stability constraint, long forecasts blow up. Transfer to new networks has been tested on simulations only.
 - **Real traffic.** On 50 PEMS07 sensors, least squares with twelve lags is hard to beat over the next hour: 29.6 to 29.9 vehicles per five minutes, with or without the graph. Our compact STGCN reaches 31.0, the neural Koopman model 33.4, the weekly average 34.9, and holding the last value 51.4. Neighboring sensors add nothing here that a sensor's own history does not already hold.
-- **What we suggest.** Start with `select_graph_dmd`. It chooses the coupling, delays, and terms of the least-squares model on recordings that it holds out, with and without the graph, and avoids settings that explode on the graph you want to forecast. In our benchmarks a well-chosen dictionary matched or beat the neural models. Train one when you cannot guess the terms, or when you need what least squares does not offer: a stability guarantee, typed links, or uneven sampling.
+- **What we suggest.** Start with `select_graph_dmd`. It chooses the coupling, delays, and terms of the least-squares model on recordings that it holds out, with and without the graph, and avoids settings that explode on the graph you want to forecast. In our benchmarks a well-chosen dictionary matched or beat the neural models. Train one when you cannot guess the terms, or when you need what least squares does not offer: a stability guarantee or typed links.
 
 Settings, seeds, and records are in the [benchmark guide](https://koopmangraph.readthedocs.io/en/latest/benchmarks.html).
 

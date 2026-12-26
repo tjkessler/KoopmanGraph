@@ -46,7 +46,8 @@ Data
 * **All nodes follow the same rules.** Every node shares the same matrices. If nodes differ,
   add their properties as features, use ``koopman="hetero_graph"``, or expect an average.
 * **Discrete models assume equal time steps.** They warn when timestamps are uneven and then
-  treat every step as equal. Use ``dynamics_mode="continuous"`` or resample.
+  treat every step as equal. Use :class:`~koopman_graph.baselines.GraphRateBaseline`,
+  ``dynamics_mode="continuous"``, or resample.
 * **Scale your features.** Losses are squared errors in your units. ``fit`` warns if a channel
   is badly scaled, unless the data have masks;
   :class:`~koopman_graph.data.StandardScaler` fixes it. Compute statistics on the training part
@@ -60,11 +61,12 @@ Data
   to you.
 * **Missing readings count as zeros while a neural model trains**, which is the mean after
   scaling, and losses skip them. ``GraphDMDBaseline`` interpolates the gaps of neighbors in time.
-  If a neighbor has no reading within 5 steps, it leaves the row out. Frequent gaps still weaken
+  If a neighbor has no reading within 5 steps, or with ``correct_noise=True``, it leaves the row
+  out. Frequent gaps still weaken
   the coupling it finds. Forecasts and scores start from the value you filled in. For long gaps
-  use :class:`~koopman_graph.adaptation.KoopmanObserver`. It does not support
-  ``n_delays`` above 1 or bilinear control. ``BayesianKoopmanUQ``, ``KoopmanMPC``, and
-  ``GraphKoopmanEnv`` do not support delays either.
+  use :class:`~koopman_graph.adaptation.KoopmanObserver`, also with delays. It does not
+  support bilinear control. ``BayesianKoopmanUQ``, ``KoopmanMPC``, ``GraphKoopmanEnv``, and
+  :class:`~koopman_graph.adaptation.JointStateTopologyObserver` do not support delays.
 * **Delay models need history.** Pass ``history=`` to ``predict``. Without it, neural, Hankel,
   and HAVOK models assume zeros, and ``GraphDMDBaseline`` repeats the first reading and warns.
   One such start can dominate an average error, so score with
@@ -119,8 +121,12 @@ Operators and spectra
   :class:`~koopman_graph.baselines.GraphDMDBaseline` warns before it forecasts, but it cannot see
   forecasts that stay bounded and are wrong. Neural graph models have no such check; use
   ``"stable"`` for them.
-* **Noise makes least-squares decay rates too fast.** More data do not help, but delay
-  coordinates do (:doc:`spectral_diagnostics`).
+* **Noise makes least-squares decay rates too fast.** More data do not help. Fit with
+  ``correct_noise=True``, which also gives intervals (:doc:`spectral_diagnostics`). They assume
+  the right terms, the right graph, and noise that is independent between snapshots.
+* **Even sampling hides fast oscillations.** With fewer than two snapshots per cycle, a
+  fast mode looks like a slow one, and nothing in evenly spaced data shows it. Timestamps
+  that differ by a few percent do not help either.
 
 Stability guarantees
 --------------------

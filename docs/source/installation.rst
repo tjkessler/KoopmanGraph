@@ -5,7 +5,13 @@ You need Python 3.10, 3.11, or 3.12.
 
 .. code-block:: bash
 
-   pip install koopman-graph
+   pip install git+https://github.com/tjkessler/KoopmanGraph.git
+
+These pages describe the next release, so this command installs from the repository. Version
+0.19.0 on PyPI (``pip install koopman-graph``) does not have
+:class:`~koopman_graph.baselines.GraphRateBaseline`,
+:class:`~koopman_graph.data.SeasonalProfile`, or ``mode_intervals``. It has
+`its own documentation <https://koopmangraph.readthedocs.io/en/stable/>`_.
 
 This also installs PyTorch (2.8 to 2.15) and PyTorch Geometric. Check that it works:
 

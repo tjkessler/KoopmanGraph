@@ -27,7 +27,10 @@ from koopman_graph.operators.control import (
     effective_bilinear_matrix,
     per_node_effective_bilinear_matrices,
 )
-from koopman_graph.operators.graph_types import GRAPH_ADJACENCY_MODES, GraphAdjacency
+from koopman_graph.operators.graph_types import (
+    DISCRETE_GRAPH_ADJACENCY_MODES,
+    GraphAdjacency,
+)
 from koopman_graph.operators.kronecker_spectrum import (
     kronecker_sum_spectrum_eligible,
     spectrum_l_eff_kronecker_sum,
@@ -56,6 +59,8 @@ class ContinuousGraphKoopmanOperator(nn.Module):
     - ``"random_walk"``: the same with ``Â = D_out^{-1} A``. Each node averages the
       nodes its edges point to.
     - ``"dual_random_walk"``: adds ``Â_b ⊗ L_bwd`` with ``Â_b = D_in^{-1} A^T``.
+    - ``"laplacian"``: ``D_out - A`` in place of ``Â``. Row ``i`` sums the differences
+      to the neighbors, as in diffusion, circuits, and the swing equation.
 
     Use it for irregular sampling, or when you want growth rates per unit of time. The
     number of parameters does not depend on the size of the graph. Select it with
@@ -78,7 +83,7 @@ class ContinuousGraphKoopmanOperator(nn.Module):
         Number of control inputs. ``0`` means no control.
     parameterization : Parameterization
         Parameterization of the self and neighbor generators.
-    adjacency : {"symmetric", "random_walk", "dual_random_walk"}
+    adjacency : {"symmetric", "random_walk", "dual_random_walk", "laplacian"}
         How the adjacency is normalized.
     sparsity : {"dense", "block_diagonal", "distributed"}
         How steps and spectra are computed.
@@ -129,8 +134,10 @@ class ContinuousGraphKoopmanOperator(nn.Module):
             ``"dense"`` (default) uses the full matrix exponential. ``"block_diagonal"``
             uses ``L_self`` only, so neighbors have no effect. ``"distributed"`` steps
             like ``"dense"``, but :meth:`spectrum` returns only leading eigenvalues.
-        adjacency : {"symmetric", "random_walk", "dual_random_walk"}, optional
-            How the adjacency is normalized. Default is ``"symmetric"``.
+        adjacency : {"symmetric", "random_walk", "dual_random_walk", "laplacian"}, \
+optional
+            How the adjacency is normalized. ``"laplacian"`` cannot be combined with
+            ``sparsity="distributed"``. Default is ``"symmetric"``.
 
         Raises
         ------
@@ -144,12 +151,15 @@ class ContinuousGraphKoopmanOperator(nn.Module):
                 f"'block_diagonal', or 'distributed', got {sparsity!r}"
             )
             raise ValueError(msg)
-        if adjacency not in GRAPH_ADJACENCY_MODES:
-            accepted = ", ".join(sorted(GRAPH_ADJACENCY_MODES))
+        if adjacency not in DISCRETE_GRAPH_ADJACENCY_MODES:
+            accepted = ", ".join(sorted(DISCRETE_GRAPH_ADJACENCY_MODES))
             msg = (
                 "ContinuousGraphKoopmanOperator adjacency must be one of "
                 f"{{{accepted}}}, got {adjacency!r}"
             )
+            raise ValueError(msg)
+        if adjacency == "laplacian" and sparsity == "distributed":
+            msg = "adjacency='laplacian' cannot be combined with sparsity='distributed'"
             raise ValueError(msg)
         if parameterization == "auxiliary_spectral":
             msg = (
@@ -639,12 +649,18 @@ class ContinuousGraphKoopmanOperator(nn.Module):
             Matrix with shape ``(N·d, N·d)``.
         """
         from koopman_graph.graph_utils.topology import (
+            dense_graph_laplacian,
             dense_random_walk_normalized_adjacency,
             dense_symmetric_normalized_adjacency,
         )
 
-        if self.adjacency == "symmetric":
-            adj = dense_symmetric_normalized_adjacency(
+        if self.adjacency in ("symmetric", "laplacian"):
+            assemble = (
+                dense_symmetric_normalized_adjacency
+                if self.adjacency == "symmetric"
+                else dense_graph_laplacian
+            )
+            adj = assemble(
                 edge_index,
                 num_nodes,
                 edge_weight=edge_weight,

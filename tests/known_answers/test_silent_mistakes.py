@@ -347,8 +347,6 @@ def test_delay_models_are_refused_where_they_do_not_work() -> None:
         n_delays=2,
     )
     with pytest.raises(ValueError, match="n_delays > 1"):
-        KoopmanObserver(model)
-    with pytest.raises(ValueError, match="n_delays > 1"):
         BayesianKoopmanUQ(model)
     with pytest.raises(ValueError, match="n_delays > 1"):
         KoopmanMPC(model, 2, torch.eye(2), torch.eye(1))

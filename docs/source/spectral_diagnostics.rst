@@ -160,11 +160,93 @@ about 0.6 rad/s:
    * - 8 recordings, ``delays=4``
      - 1.2% too fast
 
-If you report a decay rate or a distance to instability, refit with two to four delays and
-see whether it moves. On data with very little noise, raise ``ridge`` to ``1e-4`` at the same
-time; otherwise redundant delays create spurious modes. For data without a graph,
+If you report a decay rate or a distance to instability, fit with ``correct_noise=True`` and
+give the interval. The fit then replaces every reading by what *earlier* readings predict of it
+(instrumental variables). Their noise has nothing to do with that of the step in question, so
+the bias goes away. The errors come from leaving out one recording after the other, which
+allows for disturbances that neighboring nodes share. Twelve coupled oscillators, eight noisy
+recordings:
+
+.. code-block:: python
+
+   from koopman_graph.baselines import GraphDMDBaseline
+   from koopman_graph.data import GraphSnapshotSequence
+
+   ring = torch.arange(12)
+   edges = torch.stack([ring, (ring + 1) % 12])
+   edges = torch.cat([edges, edges.flip(0)], dim=1)
+   own = torch.tensor([[0.98, 0.10], [-0.06, 0.95]])
+   link = torch.tensor([[0.0, 0.0], [-0.10, 0.0]])
+
+   def swing(seed, steps=40, noise=0.05):
+       torch.manual_seed(seed)
+       states = [torch.randn(12, 2)]
+       for _ in range(steps - 1):
+           x = states[-1]
+           differences = 2 * x - x.roll(1, 0) - x.roll(-1, 0)
+           states.append(x @ own.T + differences @ link.T)
+       x = torch.stack(states)
+       return GraphSnapshotSequence.from_arrays(x + noise * torch.randn_like(x), edges)
+
+   runs = [swing(seed) for seed in range(8)]
+   exact = torch.log(torch.linalg.eigvals(own + 4 * link).abs().max()) / 0.1
+   print(f"true growth rate of the slowest mode {exact:.3f}")
+
+   plain = GraphDMDBaseline(time_step=0.1, adjacency="laplacian", dictionary="linear")
+   print(f"least squares {plain.fit(runs).spectrum(runs[0][0]).growth_rates[0]:.3f}")
+
+   model = GraphDMDBaseline(
+       time_step=0.1, adjacency="laplacian", dictionary="linear", correct_noise=True
+   )
+   modes = model.fit(runs).mode_intervals(runs[0][0])
+   low, high = modes.growth_rate_intervals[0]
+   print(f"corrected     {modes.growth_rates[0]:.3f}, 95% interval {low:.3f} to {high:.3f}")
+   print("\n".join(str(modes).splitlines()[:4]))
+
+.. code-block:: text
+
+   true growth rate of the slowest mode -0.116
+   least squares -0.157
+   corrected     -0.114, 95% interval -0.124 to -0.105
+   95% intervals from 8 recordings
+                growth rate                frequency            damping ratio
+         -0.1144 +/- 0.0098        0.3464 +/- 0.0014        0.0525 +/- 0.0044
+         -0.1281 +/- 0.0091        0.3364 +/- 0.0012        0.0605 +/- 0.0043
+
+``mode_intervals`` accepts any graph, also one without recordings, and ``standard_errors``
+gives the errors of the coefficients. What to know before you quote an interval:
+
+* It covers the noise and random forces in the data. It does not cover missing terms, wrong
+  links, or nodes that differ. Check those on held-out data.
+* Inputs must not react to the noisy readings of the same step, as those of a controller do.
+  Nodes must rest at values that the terms of the model explain, so not each at its own. ``fit``
+  checks both, and gives no errors if they clearly fail. Weak feedback and small offsets of the
+  sensors can pass, and intervals are then too narrow, first of all those of frequencies. The
+  second check also finds a wrong kind of coupling, which fails at nodes with few or many
+  neighbors. A channel whose movement is far below its noise counts as constant if other
+  channels move. Its mode then seems never to decay.
+* The noise must be independent from snapshot to snapshot. Smoothed or interpolated readings
+  break this, and then the correction is wrong.
+* With fewer than five recordings, blocks of time take their place. They say nothing about
+  differences between recordings. Overlapping pieces of one recording are not separate
+  recordings. Recordings should also be of similar size: if two of eight swing ten times as far
+  as the others, they decide the result almost alone, and intervals are a little too narrow.
+* Record a mode for several times its decay time, and for several cycles. If it hardly decays or
+  turns within one recording, the interval is too narrow.
+* The correction needs movement that lasts. If a state is forgotten within a step or two, or
+  delays repeat the same information, earlier readings say too little. ``fit`` then warns and
+  gives no errors.
+* Modes that merge at critical damping have no meaningful error. It is ``nan``. If a mode may be
+  gone after one step, only the upper end of its growth rate is known, and the lower one is
+  ``-inf``.
+* It is meant for modes and coefficients. Forecasts start from a noisy reading in any case,
+  and two to four ``delays`` often help them more.
+* An interval holds for one mode. Among 100 modes, about five miss.
+
+For uneven time steps, :class:`~koopman_graph.baselines.GraphRateBaseline` has the same
+correction and turns it on by default. For data without a graph,
 :class:`~koopman_graph.baselines.TLSDMDBaseline` and
-:class:`~koopman_graph.baselines.FBDMDBaseline` correct for noise.
+:class:`~koopman_graph.baselines.FBDMDBaseline` correct for noise, without intervals.
 
 Limits
 ------

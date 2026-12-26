@@ -10,8 +10,8 @@ GRAPH_ADJACENCY_MODES: frozenset[str] = frozenset(
     {"symmetric", "random_walk", "dual_random_walk"}
 )
 
-# The Laplacian has no bound that is independent of the graph, so only the discrete
-# operator, and with it the least-squares baseline, accepts it.
+# The Laplacian has no bound that is independent of the graph, so only the discrete and
+# the continuous graph operator, and with them the least-squares models, accept it.
 DISCRETE_GRAPH_ADJACENCY_MODES: frozenset[str] = GRAPH_ADJACENCY_MODES | {"laplacian"}
 
 __all__ = [

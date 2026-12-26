@@ -396,9 +396,17 @@ def plot_forecast(
         If Matplotlib is not installed.
     ValueError
         If ``steps`` or ``start`` does not fit the recording, or a node does not exist.
+
+    Warns
+    -----
+    UserWarning
+        If a model of rates of change meets unevenly spaced snapshots. The forecast then
+        has equal steps, so the curves and the error do not belong together. Use
+        ``predict_at`` for such a recording.
     """
     from koopman_graph.data import resolve_sequence
     from koopman_graph.data.scaling import stack_loss_masks
+    from koopman_graph.data.validation import warn_about_ignored_times
     from koopman_graph.metrics import _model_lookback, _predict_origin
 
     plt = _require_pyplot()
@@ -411,6 +419,8 @@ def plot_forecast(
             f"{len(sequence)} snapshots"
         )
         raise ValueError(msg)
+    if getattr(model, "is_continuous", False):
+        warn_about_ignored_times(sequence, float(model.time_step), "plot_forecast")
     forecast = _predict_origin(
         model,
         sequence,

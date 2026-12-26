@@ -161,7 +161,9 @@ Two offsets are worth understanding, because you will meet both in your own data
 * **Decay is about 12% too fast because of measurement noise.** Noise biases least
   squares toward faster decay, and small signals suffer most: on transients half as large
   the bias is 46%. More data hardly help (11% with 64 training grids instead of eight).
-  Delay coordinates do: ``delays=4`` brings it to 1%.
+  Delay coordinates do: ``delays=4`` brings it to 1%. To report a decay rate, fit with
+  ``correct_noise=True``, which removes the bias and gives an interval
+  (:doc:`spectral_diagnostics`).
 
 For the same reason the uniform mode, whose growth rate is exactly 0 because only angle
 differences matter, comes out at -0.008 per second.

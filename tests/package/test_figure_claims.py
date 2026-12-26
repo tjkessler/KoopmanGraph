@@ -61,11 +61,13 @@ def test_offsets_come_from_nonlinearity_and_noise() -> None:
     from koopman_graph.baselines import GraphDMDBaseline
     from koopman_graph.data import MultiTrajectory
 
-    _, edges = grid_waves.grid_network(300, 99)
-    gap = grid_waves.graph_modes(edges, 300)[0][1:]
+    _, edges_unseen = grid_waves.grid_network(300, 99)
+    gap = grid_waves.graph_modes(edges_unseen, 300)[0][1:]
     exact = grid_waves.exact_rate(gap)
 
-    def offsets(amplitude: float, noise: float, delays: int = 1) -> tuple[float, float]:
+    def offsets(
+        amplitude: float, noise: float, **options: object
+    ) -> tuple[float, float]:
         trajectories = []
         for seed in range(8):
             _, edges = grid_waves.grid_network(30, seed)
@@ -79,9 +81,14 @@ def test_offsets_come_from_nonlinearity_and_noise() -> None:
             adjacency="laplacian",
             filter_degree=2,
             dictionary="linear",
-            delays=delays,
+            **options,
         )
         operator = model.fit(MultiTrajectory(trajectories)).operator
+        if model.correct_noise:
+            modes = model.mode_intervals(torch.as_tensor(edges_unseen), 300)
+            ends = modes.growth_rate_intervals
+            width = 0.5 * (ends[:, 1] - ends[:, 0]) / modes.growth_rates.abs()
+            assert 100 * float(width.median()) == pytest.approx(3, abs=0.5)
         hops = [k.detach().numpy() for k in operator._kronecker_hop_matrices()]
         learned = []
         for value, target in zip(gap, exact, strict=True):
@@ -99,6 +106,8 @@ def test_offsets_come_from_nonlinearity_and_noise() -> None:
     assert offsets(0.6, noise) == pytest.approx((-2.5, 11.5), abs=0.5)
     assert offsets(0.3, noise) == pytest.approx((-0.6, 47), abs=1)
     assert offsets(0.6, noise, delays=4) == pytest.approx((-2.4, 1), abs=0.5)
+    corrected = offsets(0.6, noise, correct_noise=True)
+    assert corrected == pytest.approx((-2.5, 2), abs=0.5)
     assert offsets(0.6, 0.0) == pytest.approx((-2.5, 0), abs=0.3)
     assert offsets(0.03, 0.0) == pytest.approx((0, 0), abs=0.05)
 
@@ -199,6 +208,41 @@ def test_quoted_ranges_come_from_the_records() -> None:
     assert f"{low:.1f} to {high:.1f}" in page
     assert f"own history ({own_history:.1f})" in page
     assert own_history < low
+
+
+def test_seasonal_numbers_come_from_the_record() -> None:
+    path = ROOT / "benchmarks/pems07/results/pems07_seasonal_profile.json"
+    periods = json.loads(path.read_text())["by_period"]
+    error = {
+        days: {
+            name: f"{statistics.mean(part[name] for part in parts.values()):.1f}"
+            for name in parts["56"]
+        }
+        for days, parts in periods.items()
+    }
+    page = (ROOT / "docs" / "source" / "time_conditioning.rst").read_text()
+    for label, name in (
+        ("Raw readings", "raw readings"),
+        ("Daily profile", "day"),
+        ("Weekly profile, each node alone", "week, own average"),
+        ("Weekly profile that borrows", "week"),
+    ):
+        cells = page.split(f"* - {label}\n")[1].split("* -")[0]
+        expected = [
+            error[days][name] for days in ("3", "7", "14", "28") if name in error[days]
+        ]
+        assert re.findall(r"\d+\.\d", cells)[: len(expected)] == expected, label
+    changes = " ".join((ROOT / "CHANGELOG.md").read_text().split())
+    month, week = error["28"], error["7"]
+    assert f"from {month['raw readings']} to {month['week']} vehicles" in changes
+    assert f"With one week it falls to {week['week']}." in changes
+    alone = min(week["day, own average"], week["week, own average"])
+    assert f"without borrowing is then {alone}" in changes
+    readme = (ROOT / "benchmarks" / "README.md").read_text()
+    columns = ("raw readings", "day, own average", "day", "week, own average", "week")
+    for days, row in error.items():
+        cells = " | ".join(row.get(name, "–") for name in columns)
+        assert f"| {days} days | {cells} |" in readme
 
 
 def test_images_on_public_pages_exist() -> None:

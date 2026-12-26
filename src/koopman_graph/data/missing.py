@@ -171,7 +171,9 @@ def steps_to_nearest_reading(mask: Tensor) -> Tensor:
     return torch.minimum(steps - before, after - steps)
 
 
-def interpolate_missing(values: Tensor, mask: Tensor) -> Tensor:
+def interpolate_missing(
+    values: Tensor, mask: Tensor, times: Tensor | None = None
+) -> Tensor:
     """Bridge missing readings by a straight line between their neighbors in time.
 
     A gap at the start or the end takes the nearest reading. A node without any reading
@@ -184,6 +186,9 @@ def interpolate_missing(values: Tensor, mask: Tensor) -> Tensor:
         Series with shape ``(num_timesteps, num_nodes, channels)``.
     mask : Tensor
         Boolean observation mask ``(num_timesteps, num_nodes)``.
+    times : Tensor or None, optional
+        Increasing times with shape ``(num_timesteps,)``. ``None`` (default) takes all
+        steps as equal.
 
     Returns
     -------
@@ -193,7 +198,8 @@ def interpolate_missing(values: Tensor, mask: Tensor) -> Tensor:
     Raises
     ------
     ValueError
-        If ``mask`` does not match the leading dimensions of ``values``.
+        If ``mask`` does not match the leading dimensions of ``values``, or there is not
+        one time per step.
 
     Examples
     --------
@@ -220,8 +226,22 @@ def interpolate_missing(values: Tensor, mask: Tensor) -> Tensor:
     right = torch.where(after == count, before, after)
     left = torch.where(never, steps, left)
     right = torch.where(never, steps, right)
-    span = (right - left).clamp_min(1).to(values.dtype)
-    share = ((steps - left).to(values.dtype) / span).unsqueeze(-1)
+    # Apple GPUs have no double precision.
+    dtype = torch.float32 if values.device.type == "mps" else torch.float64
+    place = steps.to(dtype)
+    if times is not None:
+        if times.shape != (count,):
+            msg = f"times must have shape ({count},), got {tuple(times.shape)}"
+            raise ValueError(msg)
+        # Large times, such as seconds since 1970, need the difference first.
+        since = times.detach().cpu().double()
+        since = (since - since[:1]).to(dtype)
+        place = since.to(steps.device)[:, None].expand(mask.shape)
+    first = torch.gather(place, 0, left)
+    span = torch.gather(place, 0, right) - first
+    span = torch.where(span > 0, span, torch.ones_like(span))
+    kind = values.dtype if values.is_floating_point() else torch.float32
+    share = ((place - first) / span).to(kind).unsqueeze(-1)
     start = torch.gather(values, 0, left.unsqueeze(-1).expand_as(values))
     end = torch.gather(values, 0, right.unsqueeze(-1).expand_as(values))
     filled = start + share * (end - start)
