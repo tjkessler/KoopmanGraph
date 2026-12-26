@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-26
+
+This release adds what measured data need most often: the daily or weekly course of every
+node, error bars for decay and damping, and fits to snapshots at uneven times. The observer
+also works with delays. Only the estimates of the observers and the format of saved
+least-squares models change for existing code, as listed under Migration.
+
 ### Migration
 
 - `KoopmanObserver` gives other estimates for a `GraphDMDBaseline`. The constant observable of
@@ -1958,6 +1965,7 @@ claimed wall-time percentages.
 - Built-in benchmarks: synthetic diffusion, 2D grid, IEEE 118-bus, and METR-LA traffic loaders
 - Sphinx documentation, Jupyter tutorials, pytest suite with CI, and Apache-2.0 packaging for PyPI
 
+[0.20.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.19.0...0.20.0
 [0.19.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.18.0...0.19.0
 [0.18.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.1...0.18.0
 [0.17.1]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.0...0.17.1
