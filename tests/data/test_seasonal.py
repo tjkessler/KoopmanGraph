@@ -409,7 +409,9 @@ def test_a_prior_tells_the_usual_size(hours: int) -> None:
         profile = SeasonalProfile.fit(part, measured, prior=prior, start=first)
         found = profile.values[..., 0].roll(first, 0)
         silent = found[:, 3] - found[:, 3].mean()
-        assert float(silent.std()) == pytest.approx(10 * _course().std(), rel=0.35)
+        assert float(silent.std()) == pytest.approx(
+            10 * float(_course().std()), rel=0.35
+        )
         errors.append((found - course[:PERIOD])[:, :3].square().mean(dim=0).sqrt())
     # Without any swing, the error is 0.76 of its size even at the right level.
     assert float((torch.stack(errors) / size[:3]).median()) < 0.45
