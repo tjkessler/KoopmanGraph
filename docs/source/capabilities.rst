@@ -42,8 +42,16 @@ horizon. Always compare with holding the last value, which
      - Stacks recent readings at each node
      - Part of the state is not measured
      - `17 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/17_delay_embedding_partial_observability.ipynb>`__
+   * - :class:`~koopman_graph.baselines.GraphRateBaseline`
+     - Fits rates of change by least squares
+     - Time steps are uneven, or you want rates per unit of time
+     - :doc:`time_conditioning`
+   * - :class:`~koopman_graph.data.SeasonalProfile`
+     - Removes the usual daily or weekly course of each node
+     - Readings follow the clock
+     - :doc:`time_conditioning`
    * - ``dynamics_mode="continuous"``
-     - Learns rates of change
+     - Learns rates of change with a neural model
      - Time steps are uneven
      - `12 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/12_irregular_sampling_continuous_time.ipynb>`__
    * - :func:`~koopman_graph.metrics.reference_forecasts`
@@ -166,7 +174,9 @@ Find modes and check them
 -------------------------
 
 ``model.spectrum(...)`` returns eigenvalues, growth rates, frequencies, and damping ratios, and
-``spectrum.participation(num_nodes)`` the share of each node in each mode. Before you interpret one, test its residual on held-out data: :doc:`spectral_diagnostics`.
+``spectrum.participation(num_nodes)`` the share of each node in each mode. To report a decay rate,
+fit ``GraphDMDBaseline(correct_noise=True)`` and call ``mode_intervals``, which adds confidence
+intervals. Before you interpret one, test its residual on held-out data: :doc:`spectral_diagnostics`.
 
 .. list-table::
    :header-rows: 1
@@ -218,7 +228,7 @@ interval, also through the network.
      - Gymnasium environment for reinforcement learning
      - `15 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/15_closed_loop_voltage_control_rl.ipynb>`__
    * - :class:`~koopman_graph.adaptation.KoopmanObserver`
-     - Kalman filter for noisy or missing readings
+     - Kalman filter for noisy or missing readings, also for models with delays
      - `25 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/25_kalman_koopman_state_estimation.ipynb>`__
    * - :class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter`
      - Updates the operator as data arrive

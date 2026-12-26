@@ -315,6 +315,7 @@ class GraphSnapshotSequence:
         edge_meaning: Literal["influences", "depends_on"] | None = None,
         node_scale: Mapping[Any, float] | pd.Series | None = None,
         time_unit: str = "s",
+        origin: Any = None,
         dtype: torch.dtype = torch.float32,
     ) -> GraphSnapshotSequence:
         """Build a sequence from a table and a graph, matched by node names.
@@ -350,6 +351,12 @@ class GraphSnapshotSequence:
         time_unit : str, optional
             Unit of ``timestamps`` if the rows are dates, such as ``"s"``, ``"min"``, or
             ``"h"``. Default is ``"s"``.
+        origin : date, str, or None, optional
+            Date that has the time 0. ``None`` (default) takes the first row, so every
+            table has its own clock, and times of two tables cannot be compared. If the
+            time of day matters, as for :class:`~koopman_graph.data.SeasonalProfile`,
+            pass the same date to all tables, one before their first rows. A date
+            without a time zone takes that of the rows.
         dtype : torch.dtype, optional
             Type of the features, weights, and inputs. Default is ``torch.float32``.
 
@@ -391,6 +398,7 @@ class GraphSnapshotSequence:
             edge_meaning=edge_meaning,
             node_scale=node_scale,
             time_unit=time_unit,
+            origin=origin,
             dtype=dtype,
         )
 

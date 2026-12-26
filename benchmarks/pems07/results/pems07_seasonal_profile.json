@@ -1,0 +1,123 @@
+{
+  "library_version": "0.19.0",
+  "data": "PEMS07 flow, every fourth sensor (221), 98 days",
+  "metric": "mean absolute error over 12 steps, vehicles per 5 minutes",
+  "test_periods": [
+    "days 56 to 70",
+    "days 84 to 98"
+  ],
+  "history_days": {
+    "3": {
+      "raw readings": 33.48,
+      "last value held": 35.24,
+      "level only": 33.44,
+      "day, own average": 29.06,
+      "day": 27.9
+    },
+    "7": {
+      "raw readings": 33.16,
+      "last value held": 35.24,
+      "level only": 33.1,
+      "day, own average": 25.35,
+      "day": 25.07,
+      "week, own average": 26.79,
+      "week": 23.39
+    },
+    "14": {
+      "raw readings": 33.09,
+      "last value held": 35.24,
+      "level only": 33.01,
+      "day, own average": 24.68,
+      "day": 24.6,
+      "week, own average": 23.38,
+      "week": 22.25
+    },
+    "28": {
+      "raw readings": 32.99,
+      "last value held": 35.24,
+      "level only": 32.88,
+      "day, own average": 24.37,
+      "day": 24.36,
+      "week, own average": 21.22,
+      "week": 21.04
+    }
+  },
+  "by_period": {
+    "3": {
+      "56": {
+        "raw readings": 33.026485217290876,
+        "last value held": 34.80450720854163,
+        "level only": 32.97354279456437,
+        "day, own average": 28.79418571164429,
+        "day": 27.589619032507983
+      },
+      "84": {
+        "raw readings": 33.93613296559699,
+        "last value held": 35.666653111900104,
+        "level only": 33.90414747088738,
+        "day, own average": 29.334410074003284,
+        "day": 28.20984020266032
+      }
+    },
+    "7": {
+      "56": {
+        "raw readings": 32.75934070147935,
+        "last value held": 34.80450720854163,
+        "level only": 32.7000231947443,
+        "day, own average": 25.4773209395064,
+        "day": 25.156615556862416,
+        "week, own average": 27.063339062173586,
+        "week": 23.68300073163668
+      },
+      "84": {
+        "raw readings": 33.558403308428204,
+        "last value held": 35.666653111900104,
+        "level only": 33.49387156703633,
+        "day, own average": 25.215058771962337,
+        "day": 24.981891444768788,
+        "week, own average": 26.518437519948055,
+        "week": 23.093696855671638
+      }
+    },
+    "14": {
+      "56": {
+        "raw readings": 32.71870084200767,
+        "last value held": 34.80450720854163,
+        "level only": 32.64129264189024,
+        "day, own average": 24.819847699537423,
+        "day": 24.712081255521912,
+        "week, own average": 24.394657645292288,
+        "week": 22.905696709403767
+      },
+      "84": {
+        "raw readings": 33.46977113308244,
+        "last value held": 35.666653111900104,
+        "level only": 33.3858829573156,
+        "day, own average": 24.536068959742476,
+        "day": 24.48658358971492,
+        "week, own average": 22.371750836931923,
+        "week": 21.59574806494579
+      }
+    },
+    "28": {
+      "56": {
+        "raw readings": 32.563851300027075,
+        "last value held": 34.80450720854163,
+        "level only": 32.44143290014927,
+        "day, own average": 24.413705177952682,
+        "day": 24.382374303164948,
+        "week, own average": 21.856831733048185,
+        "week": 21.510525857339335
+      },
+      "84": {
+        "raw readings": 33.41695149072958,
+        "last value held": 35.666653111900104,
+        "level only": 33.317234300897674,
+        "day, own average": 24.330504011460306,
+        "day": 24.328831006325004,
+        "week, own average": 20.576845336934966,
+        "week": 20.568865914965706
+      }
+    }
+  }
+}

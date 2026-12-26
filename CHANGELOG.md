@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Migration
+
+- `KoopmanObserver` gives other estimates for a `GraphDMDBaseline`. The constant observable of
+  `"affine"` and `"quadratic"` dictionaries is known now. It used to start with the variance
+  `initial_covariance` and to get process noise, which could spoil the estimates of nodes that
+  do not report. With `"quadratic"` and own dictionaries, functions of a reading count as
+  less certain than the reading if noise disturbs them more. Equal weights had made the filter
+  worse than the raw readings if these are far from zero. `JointStateTopologyObserver` changes
+  with it. It keeps the constant fixed. Nodes without a first reading start from their
+  neighbors, and it finds the coupling better for data far from zero. For all models, its
+  update now starts at the first snapshot with a reading.
+- `GraphDMDBaseline` bridges missing readings by time if the data have timestamps. With uneven
+  steps, coefficients change slightly.
+- Files written by `GraphDMDBaseline.save` cannot be read by version 0.19 or earlier. This
+  version reads theirs.
+
+### Added
+
+- `SeasonalProfile` learns the level and the daily or weekly course of every node, subtracts
+  it, and adds it back to forecasts. A node with a short history borrows the shape of the
+  network. On PEMS07 traffic with four weeks of history, the error over the next hour falls
+  from 33.0 to 21.0 vehicles per five minutes. With one week it falls to 23.4. The best result
+  without borrowing is then 25.3, from a daily course.
+- `GraphDMDBaseline(correct_noise=True)` removes the bias of measurement noise, which makes
+  modes seem to decay too fast, by using earlier readings as instruments. `mode_intervals`
+  then gives confidence intervals of growth rates, frequencies, and damping ratios on any
+  graph, and `standard_errors` those of the coefficients. The errors come from leaving out
+  whole recordings or blocks of time. `fit` says so if the data do not allow this, for example
+  if inputs react to the noisy readings or nodes rest at values of their own.
+- `GraphRateBaseline` fits rates of change by least squares, for snapshots at any times. It
+  has inputs, missing readings, changing graphs, `predict_at`, `mode_intervals`, `growth`,
+  and `state_space` for steps of any length. Pauses in a recording do no harm.
+- `KoopmanObserver` accepts models with delays. For a `GraphDMDBaseline` with a linear or
+  affine dictionary, the estimates are the exact conditional means of the model.
+- `KoopmanObserver` computes the steps of continuous-time graph models directly, which is
+  faster.
+- `ContinuousGraphKoopmanOperator(adjacency="laplacian")`.
+- `interpolate_missing(..., times=...)` bridges gaps by time instead of position.
+- `GraphSnapshotSequence.from_frame(..., origin=...)` gives several tables with dates the same
+  clock.
+
+### Fixed
+
+- `predict_at` rounded times to single precision. Forecasts change by about 1e-7, and
+  `query_times` far from zero may now lie close together.
+- `KoopmanObserver` failed for single-precision inputs with a model in double precision, which
+  is what least-squares models are.
+
+### Changed
+
+- `GraphDMDBaseline.load` no longer advances the random numbers of PyTorch.
+- The warning about uneven time steps suggests `GraphRateBaseline`.
+- `plot_forecast` warns if a continuous-time model meets unevenly spaced snapshots, because the
+  forecast then has equal steps.
+
 ## [0.19.0] - 2026-12-24
 
 This release is about the model that the documentation tells you to fit first. It is now

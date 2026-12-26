@@ -199,8 +199,9 @@ Use the result in other packages
 --------------------------------
 
 ``model.regression_table(data)`` returns the rows of the regression with names, ready for
-pandas, statsmodels, or scikit-learn. Use it for standard errors, which the library does not
-compute yet. Cluster them by time or recording, because neighbors are not independent.
+pandas, statsmodels, or scikit-learn. For standard errors, fit with ``correct_noise=True`` and
+call ``standard_errors`` (:doc:`spectral_diagnostics`). If you compute your own, cluster them by
+time or recording, because neighbors are not independent.
 
 ``model.state_space(graph)`` returns the matrices ``A``, ``B``, ``C`` and an offset for one
 graph:

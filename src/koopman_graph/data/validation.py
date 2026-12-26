@@ -1404,8 +1404,8 @@ def warn_about_uneven_time_steps(
             continue
         warnings.warn(
             f"Time steps range from {shortest:.3g} to {longest:.3g}, but this "
-            "discrete-time fit treats every step as equal. Use "
-            "GraphKoopmanModel(..., dynamics_mode='continuous') or resample.",
+            "discrete-time fit treats every step as equal. Use GraphRateBaseline, "
+            "GraphKoopmanModel(..., dynamics_mode='continuous'), or resample.",
             UserWarning,
             stacklevel=stacklevel,
         )

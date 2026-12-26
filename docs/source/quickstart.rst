@@ -279,8 +279,8 @@ function that returns the measurements followed by further observables:
 
 This fit takes milliseconds and beats the network at 1 and 10 steps. That is typical: in our
 benchmarks a well-chosen dictionary matched or beat the trained models. Train a network when
-you cannot guess the terms, or when you need typed links, inputs per node, or uneven sampling,
-and always compare on held-out data.
+you cannot guess the terms, or when you need typed links or a stability guarantee, and always
+compare on held-out data.
 
 Read the spectrum
 -----------------
@@ -412,8 +412,9 @@ linked tutorials train properly.
 Uneven sampling
 ~~~~~~~~~~~~~~~
 
-Attach ``timestamps`` and set ``dynamics_mode="continuous"``. The model then learns
-a rate matrix and can forecast at any time:
+Attach ``timestamps``. :class:`~koopman_graph.baselines.GraphRateBaseline` then fits rates of
+change by least squares, and a neural model learns them with ``dynamics_mode="continuous"``.
+Both can forecast at any time:
 
 .. code-block:: python
 
@@ -433,7 +434,12 @@ a rate matrix and can forecast at any time:
    continuous.fit(uneven, epochs=20)
    forecast = continuous.predict_at(uneven[0], query_times=[0.15, 0.37, 0.82])
 
-Tutorial: `12, irregular sampling
+   from koopman_graph.baselines import GraphRateBaseline
+
+   rates = GraphRateBaseline(adjacency="random_walk", dictionary="quadratic").fit(uneven)
+   forecast = rates.predict_at(uneven[0], query_times=[0.15, 0.37, 0.82])
+
+Guide: :doc:`time_conditioning`. Tutorial: `12, irregular sampling
 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/12_irregular_sampling_continuous_time.ipynb>`_.
 
 Known inputs

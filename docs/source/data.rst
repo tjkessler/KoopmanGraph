@@ -187,7 +187,9 @@ between snapshots ``t`` and ``t + 1``.
 A neural model must know how many inputs to expect (``control_dim=C``). Both then need the
 future inputs to forecast: ``predict(..., controls=[...])``.
 
-Time of day is an input too.
+If the readings follow a daily or weekly course, subtract it first with
+:class:`~koopman_graph.data.SeasonalProfile` (:doc:`time_conditioning`). If the *rules* change
+with the hour, time of day is an input too.
 :func:`~koopman_graph.data.diurnal_control_features` turns times into sine and cosine
 columns:
 
@@ -212,7 +214,8 @@ parameter.
 Uneven sampling
 ~~~~~~~~~~~~~~~
 
-Pass ``timestamps`` in any unit, strictly increasing, and train with
+Pass ``timestamps`` in any unit, strictly increasing. Then fit
+:class:`~koopman_graph.baselines.GraphRateBaseline`, or train a neural model with
 ``dynamics_mode="continuous"``:
 
 .. code-block:: python
@@ -222,7 +225,7 @@ Pass ``timestamps`` in any unit, strictly increasing, and train with
        readings, edge_index, timestamps=times
    )
 
-The default discrete models and the least-squares baselines assume equal steps.
+The default discrete models and the other least-squares baselines assume equal steps.
 They warn when timestamps are uneven and then treat every step as equal, so resample
 first if you want to use them.
 

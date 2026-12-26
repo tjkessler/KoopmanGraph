@@ -4,6 +4,7 @@ Put a time series of node features and its graph into a
 :class:`~koopman_graph.GraphSnapshotSequence`.
 :func:`~koopman_graph.data.scaled_temporal_split` then splits it in time and
 standardizes it with statistics from the training part.
+:class:`~koopman_graph.data.SeasonalProfile` removes a daily or weekly course.
 :func:`~koopman_graph.data.missing_value_mask` marks missing readings, and
 :class:`~koopman_graph.data.MultiTrajectory` holds several recordings.
 """
@@ -68,6 +69,7 @@ from koopman_graph.data.sampling import (
     resolve_window_sampler,
 )
 from koopman_graph.data.scaling import StandardScaler
+from koopman_graph.data.seasonal import SeasonalProfile
 from koopman_graph.data.splits import (
     ScaledTemporalSplit,
     TemporalSplit,
@@ -96,6 +98,7 @@ __all__ = [
     "NeighborWindowSampler",
     "RolloutStartIndices",
     "ScaledTemporalSplit",
+    "SeasonalProfile",
     "SnapshotSequence",
     "StandardScaler",
     "TemporalSplit",

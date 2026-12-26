@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-import torch
 from torch import Tensor
 
 
@@ -37,14 +36,14 @@ def resolve_time_increments(
         raise ValueError(msg)
 
     if step_deltas is not None:
-        increments = [float(torch.as_tensor(value).item()) for value in step_deltas]
+        increments = [float(value) for value in step_deltas]
         if not increments or any(value <= 0 for value in increments):
             msg = "step_deltas must be non-empty and strictly positive"
             raise ValueError(msg)
         return increments
 
     assert query_times is not None
-    times = [float(torch.as_tensor(value).item()) for value in query_times]
+    times = [float(value) for value in query_times]
     if not times or any(value <= 0 for value in times):
         msg = "query_times must be non-empty and strictly positive"
         raise ValueError(msg)

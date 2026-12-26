@@ -14,11 +14,15 @@ day, or an uneven sampling clock. What do I use?*
    * - A known parameter changes the dynamics (temperature, load, a rate)
      - ``koopman="parametric"`` with ``parameter_trajectory``
      - Example below
-   * - A daily or weekly cycle
+   * - The level follows a daily or weekly cycle
+     - :class:`~koopman_graph.data.SeasonalProfile`
+     - Example below
+   * - The *rules* follow a daily or weekly cycle
      - :func:`~koopman_graph.data.diurnal_control_features` as ``control_inputs``
      - Additive control shifts the state; ``control_mode="bilinear"`` changes the dynamics
    * - Uneven time steps
-     - ``dynamics_mode="continuous"`` with ``timestamps``
+     - :class:`~koopman_graph.baselines.GraphRateBaseline`, or
+       ``dynamics_mode="continuous"``, with ``timestamps``
      - Example below
    * - A few unknown regimes
      - ``koopman="switched"`` or ``"mixture"``
@@ -28,8 +32,120 @@ day, or an uneven sampling clock. What do I use?*
        ``koopman="global_local"``
      - Update the operator online, or add a correction from recent states
 
-If the cycle is only in the *level* of the signal, as in traffic, subtract the average for
-each time of the week first. That is simpler than all of the above and often enough.
+A daily or weekly course
+------------------------
+
+Traffic, demand, and temperature follow the clock. If only their *level* does, subtract the
+usual course and model the deviations. :class:`~koopman_graph.data.SeasonalProfile` learns the
+course of every node from the training data and adds it back to forecasts. Here 20 nodes with a
+weekly course influence their neighbors, and the history is two weeks:
+
+.. code-block:: python
+
+   import math
+
+   import torch
+
+   from koopman_graph.baselines import GraphDMDBaseline
+   from koopman_graph.data import GraphSnapshotSequence, SeasonalProfile
+   from koopman_graph.metrics import evaluate_forecast
+
+   torch.manual_seed(0)
+   nodes, hour = 20, torch.arange(24 * 7 * 5, dtype=torch.float64)
+   ring = torch.arange(nodes)
+   edges = torch.stack([ring, (ring + 1) % nodes])
+   edges = torch.cat([edges, edges.flip(0)], dim=1)
+   weekend = (hour // 24) % 7 >= 5
+   course = torch.sin(2 * math.pi * hour / 24) * torch.where(weekend, 0.4, 1.0)
+   usual = 50 + 10 * torch.rand(nodes) + (5 + 10 * torch.rand(nodes)) * course[:, None]
+   state, rows = torch.zeros(nodes, dtype=torch.float64), []
+   for _ in hour:
+       neighbors = 0.5 * (state.roll(1) + state.roll(-1))
+       state = 0.6 * state + 0.3 * neighbors + torch.randn(nodes).double()
+       rows.append(state)
+   demand = (usual + torch.stack(rows))[..., None]
+
+   week = 24 * 7
+   train = GraphSnapshotSequence.from_arrays(demand[: 2 * week], edges)
+   test = GraphSnapshotSequence.from_arrays(demand[2 * week :], edges)
+
+   profile = SeasonalProfile.fit(train, period=week)
+   model = GraphDMDBaseline(adjacency="random_walk")
+   model.fit(train)
+   raw = evaluate_forecast(model, test, horizons=(6,)).horizons[0].rmse
+   model.fit(profile.transform_sequence(train, start=0))
+   rest = profile.transform_sequence(test, start=len(train))
+   deviations = evaluate_forecast(model, rest, horizons=(6,)).horizons[0].rmse
+   print(f"error 6 hours ahead: {raw:.1f} raw, {deviations:.1f} with the profile")
+
+   forecast = profile.restore(model.predict(rest[0], steps=6), start=len(train) + 1)
+   node = float(forecast[5].x[0])
+   print(f"node 0 in 6 hours: {node:.0f}, measured {float(test[6].x[0]):.0f}")
+
+.. code-block:: text
+
+   error 6 hours ahead: 7.4 raw, 1.6 with the profile
+   node 0 in 6 hours: 66, measured 64
+
+``start`` is the number of time steps since the first training snapshot. A wrong value shifts
+the clock, so the methods ask for it unless ``timestamps`` of the same clock tell it. If you
+read training and test data from two tables with dates, ``from_frame`` starts both at time 0.
+Pass both the same earlier date, for example ``origin="2000-01-01"``, and the profile finds the
+time of day by itself.
+With timestamps, also tell ``fit`` how long a time step is, for example ``period=24, step=1.0``
+for a day in hours, unless the snapshots keep time exactly.
+
+Errors of deviations are errors of the readings, so scores need no conversion. "Last value
+held" then means that the last deviation stays.
+
+Few nodes have a long history, so the profile *borrows*. It fits the average shape of the
+network to the level and the size of the swings of each node, and after :math:`n` cycles
+gives the node's own average the weight :math:`n / (n + 1)`. If a node has only a few readings,
+its swings are assumed to be of the usual size. On PEMS07 traffic, with the
+error averaged over the next hour in vehicles per five minutes:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 15 15 15 15
+
+   * - History
+     - 3 days
+     - 7 days
+     - 14 days
+     - 28 days
+   * - Raw readings
+     - 33.5
+     - 33.2
+     - 33.1
+     - 33.0
+   * - Daily profile
+     - 27.9
+     - 25.1
+     - 24.6
+     - 24.4
+   * - Weekly profile, each node alone
+     - –
+     - 26.8
+     - 23.4
+     - 21.2
+   * - Weekly profile that borrows
+     - –
+     - 23.4
+     - 22.3
+     - 21.0
+
+After one week, a road's own weekly average repeats the training data, so that entry takes the
+coefficients of the model from the daily profile.
+Here a weekly profile wins from the first full week, because roads are busy at other hours on
+weekends. If all days are alike, a daily one is better, since every slot then has seven times
+as many readings. Compare both on later data. For less than one cycle, pass the profile of a
+similar network, in the same unit, as ``prior``, with ``start`` as above. Without ``period`` the profile holds only the level
+of each node, which helps if nodes rest at different values. The record is in
+``benchmarks/pems07/results/pems07_seasonal_profile.json``.
+
+The profile assumes that every cycle is alike. Holidays, trends, and slow changes of the course
+stay in the deviations. It has seen the training data, so their deviations are smaller than
+later ones, and errors on them look too good.
 
 A known parameter
 -----------------
@@ -114,8 +230,58 @@ Uneven time steps
 -----------------
 
 A discrete operator means "one step of length :math:`\Delta t`". For uneven sampling, learn
-the generator :math:`L` instead. Any interval is then a matrix exponential,
-:math:`Z(t + \Delta t) = Z(t)\, e^{L^\top \Delta t}`:
+the rates of change :math:`L` instead. Any interval is then a matrix exponential,
+:math:`Z(t + \Delta t) = Z(t)\, e^{L^\top \Delta t}`.
+
+:class:`~koopman_graph.baselines.GraphRateBaseline` fits the rates by least squares. Here heat
+spreads along a ring and is measured with noise at random times:
+
+.. code-block:: python
+
+   from koopman_graph.baselines import GraphRateBaseline
+
+   ring = torch.arange(10)
+   links = torch.stack([ring, (ring + 1) % 10])
+   links = torch.cat([links, links.flip(0)], dim=1)
+   laplacian = 2 * torch.eye(10) - torch.eye(10).roll(1, 0) - torch.eye(10).roll(-1, 0)
+
+   def cool(seed, noise=0.02):
+       generator = torch.Generator().manual_seed(seed)
+       times = (0.1 + 1.4 * torch.rand(25, generator=generator)).cumsum(0)
+       start = 5 * torch.rand(10, generator=generator)
+       rates = -0.05 * torch.eye(10) - 0.4 * laplacian
+       heat = torch.stack([torch.matrix_exp(t * rates) @ start for t in times])
+       heat = heat + noise * torch.randn(heat.shape, generator=generator)
+       return GraphSnapshotSequence.from_arrays(heat[..., None], links, timestamps=times)
+
+   model = GraphRateBaseline(adjacency="laplacian", dictionary="linear")
+   model.fit([cool(seed) for seed in range(8)])
+   print(model.summary(["heat"]).split("\n\n")[2])
+   test = cool(9, noise=0.0)
+   later = model.predict_at(test[0], query_times=[0.5, 7.25])
+   print(f"warmest node after 7.25 hours: {float(later[1].x.max()):.2f}")
+
+.. code-block:: text
+
+   Rate of change of each channel:
+     d(heat)/dt = -0.05035 (0.0005) heat -0.3949 (0.011) L(heat)
+   warmest node after 7.25 hours: 2.39
+
+The true rates are -0.05 and -0.4 per hour, and the standard errors are in brackets. The fit
+corrects for measurement noise, which would otherwise distort rates over short intervals. An
+oscillation needs about three snapshots per cycle; ``fit`` warns if it finds fewer. Pauses and
+bursts of readings do no harm: long intervals are left out if the fastest mode turns or decays
+far within them, and ``summary`` tells how many. With *evenly* spaced snapshots, a faster
+oscillation can hide behind a slow one without any sign in the data. Uneven times reveal it only
+if some intervals are short enough. If the short intervals contradict the rates, ``fit`` warns
+and gives no errors.
+
+Rates need movement that is larger than the noise. If each session of readings is so short that
+noise hides the change, and long pauses separate the sessions, the rates can come out near zero
+with an interval that is too narrow. Then make the sessions longer.
+
+If least squares is not enough, the neural model learns rates with
+``dynamics_mode="continuous"``. This is the rotation from above at uneven times:
 
 .. code-block:: python
 
@@ -149,6 +315,8 @@ the generator :math:`L` instead. Any interval is then a matrix exponential,
 Limits
 ------
 
+* :class:`~koopman_graph.baselines.GraphRateBaseline` has no delays, because a reading "one
+  step earlier" has no fixed meaning at uneven times.
 * A discrete model treats every pair of snapshots as one step. ``fit`` warns when the
   timestamps are uneven, because the operator is then wrong, and
   :meth:`~koopman_graph.model.GraphKoopmanModel.predict_at` raises an error.
@@ -171,4 +339,6 @@ Tutorials: `12 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/12_
 systems), `13 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/13_online_adaptation_topology_shock.ipynb>`__ (online updates), `19 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/19_bilinear_control_koopman.ipynb>`__ (bilinear control). API:
 :class:`~koopman_graph.operators.ParametricKoopmanOperator`,
 :class:`~koopman_graph.operators.ContinuousKoopmanOperator`,
+:class:`~koopman_graph.data.SeasonalProfile`,
+:class:`~koopman_graph.baselines.GraphRateBaseline`,
 :class:`~koopman_graph.data.ConditioningContext`.

@@ -27,6 +27,7 @@ from koopman_graph import _linalg
 from koopman_graph.adaptation.kalman import FilterResult, SmootherMoments
 from koopman_graph.adaptation.observer import KoopmanObserver, ObservationModel
 from koopman_graph.adaptation.rls import AdaptationStepResult, RecursiveKoopmanAdapter
+from koopman_graph.baselines._graph_lift import DictionaryLift
 from koopman_graph.data import GraphSnapshotSequence, resolve_pair_delta_t
 from koopman_graph.graph_utils import (
     dense_random_walk_normalized_adjacency,
@@ -59,6 +60,9 @@ __all__ = [
 
 _EM_RTOL = 1e-4
 
+# Number of links over which a silent node takes its first state from others.
+_HOPS = 64
+
 
 @dataclass(frozen=True)
 class JointObserverResult:
@@ -72,6 +76,7 @@ class JointObserverResult:
         Fitted matrices when the model has a graph operator, otherwise ``None``.
     rls_steps : tuple of AdaptationStepResult
         One result per step when the model has a per-node operator, otherwise empty.
+        Steps before the first reading are left out.
     """
 
     filter: FilterResult
@@ -167,6 +172,31 @@ def _pseudo_rows(moment: Tensor) -> Tensor:
     """
     values, vectors = _linalg.eigh(0.5 * (moment + moment.T))
     return values.clamp_min(0.0).sqrt().unsqueeze(1) * vectors.T
+
+
+def _from_first_reading(sequence: GraphSnapshotSequence) -> GraphSnapshotSequence:
+    """Leave out snapshots before the first one in which any node reports.
+
+    The state starts at zero there. Its way to the first readings is not a rule of the
+    system, but the fit would take it for one.
+
+    Parameters
+    ----------
+    sequence : GraphSnapshotSequence
+        Snapshots.
+
+    Returns
+    -------
+    GraphSnapshotSequence
+        The rest, or all of them if fewer than two would be left.
+    """
+    if not sequence.has_observation_masks:
+        return sequence
+    count = len(sequence)
+    for first in range(count - 1):
+        if bool(sequence.observation_mask_at(first).any()):
+            return sequence if first == 0 else sequence.slice(first, count)
+    return sequence
 
 
 def _converged(previous: Tensor, current: Tensor) -> bool:
@@ -375,6 +405,10 @@ class JointStateTopologyObserver:
             )
             raise TypeError(msg)
 
+        if getattr(model, "n_delays", 1) > 1:
+            msg = "JointStateTopologyObserver does not support models with n_delays > 1"
+            raise ValueError(msg)
+
         self.model = model
         self.claim_homomorphism = bool(claim_homomorphism)
         self.sparse_group: SparseFactorGroup = sparse_group
@@ -386,10 +420,16 @@ class JointStateTopologyObserver:
             process_noise=process_noise,
             observation_noise=observation_noise,
             observation_model=observation_model,
+            # A silent node that starts at zero, far from its true value, would pass for
+            # a change of the rules. For least-squares models this only sets the start.
+            graph_diffusion_warm_start=isinstance(model.encoder, DictionaryLift),
+            diffusion_iterations=_HOPS,
         )
 
     def filter_and_adapt(self, sequence: GraphSnapshotSequence) -> JointObserverResult:
         """Update the operator on a window of data and estimate the states.
+
+        The update starts at the first snapshot in which any node reports.
 
         Parameters
         ----------
@@ -414,14 +454,15 @@ class JointStateTopologyObserver:
         if self.model.control_dim > 0 and sequence.control_inputs is None:
             msg = "a controlled operator needs a sequence with control_inputs"
             raise ValueError(msg)
-        _, graphs = self.observer._prepare(sequence)
+        window = _from_first_reading(sequence)
+        _, graphs = self.observer._prepare(window)
         koopman = self.model.koopman
         report: SparseFactorReport | None = None
         steps: tuple[AdaptationStepResult, ...] = ()
         if isinstance(koopman, GraphKoopmanOperator):
             for _ in range(self.em_iterations):
                 previous = torch.cat([koopman.K_self, koopman.K_nbr]).detach().clone()
-                moments = self.observer.smooth_moments(sequence)
+                moments = self.observer.smooth_moments(window)
                 report = self._fit_graph_factors(koopman, graphs, moments)
                 _write_graph_factors(koopman, report.K_self, report.K_nbr)
                 if _converged(previous, torch.cat([koopman.K_self, koopman.K_nbr])):
@@ -431,7 +472,7 @@ class JointStateTopologyObserver:
             start = self._rls
             for _ in range(self.em_iterations):
                 previous = koopman.matrix.detach().clone()
-                moments = self.observer.smooth_moments(sequence)
+                moments = self.observer.smooth_moments(window)
                 # Every iteration uses this window once, from the same prior.
                 self._rls = copy.deepcopy(start)
                 steps = self._update_dense(self._rls, graphs, moments)
@@ -481,6 +522,7 @@ class JointStateTopologyObserver:
             dtype=moments.latents.dtype,
         )
         total = torch.zeros(3 * d, 3 * d, dtype=torch.float64)
+        sums = []
         for t in range(t_steps - 1):
             # Use the graph after the step, as in training and forecasts.
             snap = sequence[t + 1]
@@ -502,6 +544,7 @@ class JointStateTopologyObserver:
                     edge_weight=weight,
                     dtype=torch.float64,
                 )
+            sums.append(shift.sum(dim=1))
             offset = offsets[t].cpu().to(dtype=torch.float64).reshape(n_nodes, d)
             source = latents[t]
             target = latents[t + 1] - offset
@@ -525,6 +568,14 @@ class JointStateTopologyObserver:
 
         pseudo = _pseudo_rows(total)
         design, response = pseudo[:, : 2 * d], pseudo[:, 2 * d :]
+        constant = self.observer._sources()[2].cpu()
+        reached = torch.cat(sums)
+        if float(reached.max() - reached.min()) <= 1e-9 * float(reached.abs().max()):
+            # What a constant gives at the neighbors repeats the constant itself, unless
+            # nodes read their neighbors with different weights in total.
+            design[:, d:][:, constant] = 0.0
+        # Without links, only rounding is left of the neighbors.
+        design[:, total.diagonal()[: 2 * d] == 0.0] = 0.0
         masks = _group_masks(self.sparse_group, d, device=design.device)
         if self.sparse_method == "stlsq":
             stacked = _stlsq_factors(
@@ -542,6 +593,9 @@ class JointStateTopologyObserver:
                 threshold=self.sparse_threshold,
                 max_iter=DEFAULT_GROUP_LASSO_MAX_ITER,
             )
+        # It stays what it is, whatever the data say.
+        stacked[:, constant] = 0.0
+        stacked[:d][constant, constant] = 1.0
         n_samples = (t_steps - 1) * n_nodes
         residual = (design @ stacked - response).square().sum() / (n_samples * d)
         stacked = stacked.to(device=moments.latents.device, dtype=moments.latents.dtype)

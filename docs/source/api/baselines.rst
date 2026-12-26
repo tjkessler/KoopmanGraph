@@ -10,7 +10,8 @@ Fit :class:`~koopman_graph.baselines.GraphDMDBaseline` before you train a networ
 estimates the same graph operator by least squares in about a second, needs few snapshots
 because every node is a sample, and applies to graphs it has not seen.
 :func:`~koopman_graph.baselines.select_graph_dmd` chooses its settings; the guide is
-:doc:`../identification`. The other methods here flatten all nodes into one state vector, so they ignore the graph and are tied to one
+:doc:`../identification`. For snapshots at uneven times, use
+:class:`~koopman_graph.baselines.GraphRateBaseline`. The other methods here flatten all nodes into one state vector, so they ignore the graph and are tied to one
 set of nodes.
 
 One operator shared across the graph
@@ -23,6 +24,8 @@ One operator shared across the graph
    ~koopman_graph.baselines.GraphDMDBaseline
    ~koopman_graph.baselines.select_graph_dmd
    ~koopman_graph.baselines.GraphDMDSelection
+   ~koopman_graph.baselines.GraphRateBaseline
+   ~koopman_graph.baselines.ModeIntervals
    ~koopman_graph.baselines.GrowthReport
    ~koopman_graph.baselines.GraphGrowthWarning
    ~koopman_graph.baselines.StateSpace

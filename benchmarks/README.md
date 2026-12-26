@@ -70,3 +70,26 @@ What it shows:
   training may lower its error.
 - DCRNN, Graph WaveNet, and AGCRN are registered (`--models`) but were not run.
 
+### Seasonal profiles
+
+```bash
+for days in 3 7 14 28; do python benchmarks/pems07/seasonal_profile.py --days $days; done
+python benchmarks/pems07/seasonal_profile.py --collect
+```
+
+Shared least squares with twelve lags on every fourth sensor (221), trained on the last 3 to
+28 days before each of two test periods of 14 days. Mean absolute error over the next twelve
+steps, vehicles per 5 minutes (about a minute per history):
+
+| History | Raw readings | Daily, own average | Daily | Weekly, own average | Weekly |
+|---|---|---|---|---|---|
+| 3 days | 33.5 | 29.1 | 27.9 | – | – |
+| 7 days | 33.2 | 25.3 | 25.1 | 26.8 | 23.4 |
+| 14 days | 33.1 | 24.7 | 24.6 | 23.4 | 22.3 |
+| 28 days | 33.0 | 24.4 | 24.4 | 21.2 | 21.0 |
+
+"Own average" does not borrow from other sensors (`borrow=0`). After one week, a weekly average
+of one sensor repeats the training data and leaves nothing to fit, so that entry takes the
+coefficients of the daily deviations. Holding the last value gives
+35.2. The record is `pems07/results/pems07_seasonal_profile.json`.
+

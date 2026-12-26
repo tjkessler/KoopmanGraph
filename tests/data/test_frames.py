@@ -160,6 +160,27 @@ def test_rows_become_times() -> None:
         GraphSnapshotSequence.from_frame(table.set_index(pd.Index(list("wxyz"))), graph)
 
 
+def test_tables_can_share_a_clock() -> None:
+    """The same origin puts two parts of a table on one time axis."""
+    index = pd.date_range("2026-03-01", periods=6, freq="h", tz="UTC")
+    table = pd.DataFrame({"a": range(6), "b": range(6)}, index=index, dtype=float)
+    graph = nx.path_graph(["a", "b"])
+    for origin in (index[0], "2026-03-01T00:00+00:00", index[0].to_pydatetime()):
+        later = GraphSnapshotSequence.from_frame(
+            table.iloc[4:], graph, time_unit="min", origin=origin
+        )
+        assert later.timestamps.tolist() == [240.0, 300.0]
+    local = table.tz_convert("Europe/Berlin").iloc[4:]
+    later = GraphSnapshotSequence.from_frame(
+        local, graph, time_unit="h", origin="2026-03-01"
+    )
+    assert later.timestamps.tolist() == [5.0, 6.0]
+    with pytest.raises(ValueError, match="time zone"):
+        GraphSnapshotSequence.from_frame(
+            table.tz_localize(None), graph, origin="2026-03-01T00:00+00:00"
+        )
+
+
 def test_missing_values_are_masked_and_filled_from_the_past() -> None:
     graph = nx.path_graph(["a", "b", "c"])
     first = pd.DataFrame(

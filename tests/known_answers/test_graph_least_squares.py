@@ -290,6 +290,18 @@ def test_interpolation_bridges_gaps_and_keeps_ends() -> None:
         interpolate_missing(values, seen)
 
 
+def test_interpolation_of_counts_and_of_uneven_large_times() -> None:
+    """Counts get values in between, and seconds since 1970 keep their precision."""
+    seen = torch.tensor([True, False, False, True])[:, None]
+    counts = torch.tensor([0, -1, -1, 9])[:, None, None]
+    assert interpolate_missing(counts, seen).flatten().tolist() == [0.0, 3.0, 6.0, 9.0]
+    times = 1.7e9 + torch.tensor([0.0, 1.0, 4.0, 9.0], dtype=torch.float64)
+    filled = interpolate_missing(counts.float(), seen, times)
+    assert filled.flatten().tolist() == [0.0, 1.0, 4.0, 9.0]
+    with pytest.raises(ValueError, match="times must have shape"):
+        interpolate_missing(counts, seen, times[:3])
+
+
 # --- growth on other graphs
 
 

@@ -817,10 +817,15 @@ def _require_serializable_koopman(model: ModeShapeModel) -> None:
     if getattr(model.koopman, "adjacency", None) == "laplacian" and not isinstance(
         model.koopman, HodgeKoopmanOperator
     ):
-        msg = (
-            "Checkpoints cannot store GraphKoopmanOperator(adjacency='laplacian'). On "
-            "an undirected graph, koopman='hodge' takes the same step and can be saved."
-        )
+        kind = type(model.koopman).__name__
+        msg = f"Checkpoints cannot store {kind}(adjacency='laplacian'). "
+        if isinstance(model.koopman, ContinuousGraphKoopmanOperator):
+            msg += _SAVE_HINT
+        else:
+            msg += (
+                "On an undirected graph, koopman='hodge' takes the same step and can "
+                "be saved."
+            )
         raise TypeError(msg)
     if isinstance(model.koopman, _SERIALIZABLE_KOOPMAN_TYPES):
         return

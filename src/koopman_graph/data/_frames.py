@@ -156,7 +156,7 @@ def _read_channels(
     return np.stack(values, axis=-1), names, index
 
 
-def _read_times(index: Any, time_unit: str) -> np.ndarray | None:
+def _read_times(index: Any, time_unit: str, origin: Any = None) -> np.ndarray | None:
     """Turn the rows of a table into numbers.
 
     Parameters
@@ -165,24 +165,39 @@ def _read_times(index: Any, time_unit: str) -> np.ndarray | None:
         Rows of the table.
     time_unit : str
         Unit of the result if the rows are dates.
+    origin : date, str, or None, optional
+        Date that has the time 0. ``None`` (default) takes the first row.
 
     Returns
     -------
     ndarray or None
-        Times, starting at 0 for dates. ``None`` for the default row numbers.
+        Times. ``None`` for the default row numbers.
 
     Raises
     ------
     ValueError
-        If the rows are neither dates nor numbers, or do not increase.
+        If the rows are neither dates nor numbers, do not increase, or have no dates
+        although ``origin`` is given.
     """
     pandas = _pandas()
+    if origin is not None and not isinstance(
+        index, (pandas.DatetimeIndex, pandas.PeriodIndex)
+    ):
+        msg = "origin needs rows with dates; numbers are taken as they are"
+        raise ValueError(msg)
     if isinstance(index, pandas.RangeIndex) and index.step == 1:
         return None
     if isinstance(index, pandas.PeriodIndex):
         index = index.to_timestamp()
     if isinstance(index, (pandas.DatetimeIndex, pandas.TimedeltaIndex)):
-        times = (index - index[0]) / pandas.Timedelta(1, unit=time_unit)
+        first = index[0] if origin is None else pandas.Timestamp(origin)
+        zone = getattr(index, "tz", None)
+        if origin is not None and first.tz is None and zone is not None:
+            first = first.tz_localize(zone)
+        elif origin is not None and first.tz is not None and zone is None:
+            msg = "origin has a time zone, but the rows have none"
+            raise ValueError(msg)
+        times = (index - first) / pandas.Timedelta(1, unit=time_unit)
         times = np.asarray(times, dtype=np.float64)
     elif pandas.api.types.is_numeric_dtype(index):
         times = index.to_numpy(dtype=np.float64)
@@ -334,6 +349,7 @@ def sequence_from_frame(
     edge_meaning: EdgeMeaning | None,
     node_scale: Any,
     time_unit: str,
+    origin: Any,
     dtype: torch.dtype,
 ) -> GraphSnapshotSequence:
     """Build a sequence from tables and a graph with the same node names.
@@ -342,7 +358,7 @@ def sequence_from_frame(
     ----------
     cls : type
         Class of the result.
-    frame, graph, inputs, weight, edge_meaning, node_scale, time_unit, dtype
+    frame, graph, inputs, weight, edge_meaning, node_scale, time_unit, origin, dtype
         As in :meth:`~koopman_graph.data.GraphSnapshotSequence.from_frame`.
 
     Returns
@@ -384,7 +400,7 @@ def sequence_from_frame(
         edge_index,
         edge_weight=edge_weight,
         control_inputs=controls,
-        timestamps=_read_times(index, time_unit),
+        timestamps=_read_times(index, time_unit, origin),
         observation_masks=None if measured.all() else torch.from_numpy(measured),
         entity_ids=[
             name.item() if isinstance(name, np.generic) else name for name in names

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 from typing import Literal
 
@@ -66,6 +67,83 @@ class DictionaryLift(nn.Module):
             ``True`` for ``"affine"`` and ``"quadratic"``.
         """
         return isinstance(self.dictionary, str) and NAMED_DICTIONARIES[self.dictionary]
+
+    def sources(self, channels: int, width: int) -> tuple[Tensor, Tensor]:
+        """Tell where each observable comes from.
+
+        Parameters
+        ----------
+        channels : int
+            Number of measured channels.
+        width : int
+            Number of observables.
+
+        Returns
+        -------
+        tuple of Tensor
+            Boolean masks with shape ``(width,)``. The first marks the newest reading.
+            The second marks observables that are only stored: older readings, functions
+            of them, and the constant. Functions of a callable do not count as stored.
+        """
+        states = channels * self.delays
+        reading = torch.arange(width) < channels
+        newest = torch.ones(width, dtype=torch.bool)
+        newest[channels:states] = False
+        if self.dictionary == "quadratic":
+            rows, _ = torch.triu_indices(states, states)
+            newest[states : states + len(rows)] = rows < channels
+        if self.has_constant:
+            newest[-1] = False
+        return reading, ~newest
+
+    def noise_variances(self, states: Tensor, variance: float) -> Tensor:
+        """Return how uncertain the noise of the readings makes each observable.
+
+        Parameters
+        ----------
+        states : Tensor
+            Readings with shape ``(N, F)``.
+        variance : float
+            Variance of the noise of each reading.
+
+        Returns
+        -------
+        Tensor
+            Variances with shape ``(N, d)``, at least that of a reading. They are exact
+            for polynomials up to the second degree: a square of a large reading is much
+            less certain than the reading. Noisy values at which a function is not
+            defined do not count.
+        """
+        channels = states.shape[1]
+        center = self.lift(states)
+        mean = torch.zeros_like(center)
+        square = torch.zeros_like(center)
+        # Average over the noise with the points of a rule that is exact up to the
+        # fifth degree (Stroud 1971): along each axis, and along each diagonal.
+        axis = (4.0 - channels) / (2.0 * (channels + 2) ** 2)
+        identity = torch.eye(channels, dtype=states.dtype, device=states.device)
+        points = [
+            (axis, sign * math.sqrt(channels + 2) * identity[i])
+            for i in range(channels)
+            for sign in (1.0, -1.0)
+        ]
+        points += [
+            (
+                1.0 / (channels + 2) ** 2,
+                math.sqrt(0.5 * (channels + 2)) * (a * identity[i] + b * identity[j]),
+            )
+            for i in range(channels)
+            for j in range(i)
+            for a in (1.0, -1.0)
+            for b in (1.0, -1.0)
+        ]
+        for weight, point in points:
+            moved = self.lift(states + math.sqrt(variance) * point) - center
+            # A logarithm, for example, is not defined on the other side of zero.
+            moved = torch.where(torch.isfinite(moved), moved, 0.0)
+            mean = mean + weight * moved
+            square = square + weight * moved.square()
+        return (square - mean.square()).clamp_min(variance)
 
     def lift(self, states: Tensor) -> Tensor:
         """Evaluate the dictionary on node states.

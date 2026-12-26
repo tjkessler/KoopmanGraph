@@ -1033,6 +1033,7 @@ def check_training_data(
     uses_controls: bool = False,
     uses_masks: bool = False,
     uses_edge_weights: bool = False,
+    uses_times: bool = False,
     stacklevel: int = 3,
 ) -> None:
     """Reject NaN, and warn about inputs, masks, or uneven time steps a fit ignores.
@@ -1047,6 +1048,8 @@ def check_training_data(
         Whether the baseline leaves out missing readings. Default is ``False``.
     uses_edge_weights : bool, optional
         Whether the baseline uses ``edge_weight``. Default is ``False``.
+    uses_times : bool, optional
+        Whether the baseline uses ``timestamps``. Default is ``False``.
     stacklevel : int, optional
         Stack level for the warnings. Default is ``3``.
 
@@ -1068,7 +1071,8 @@ def check_training_data(
         )
     if not uses_masks:
         warn_about_ignored_masks(sequence, "This baseline", stacklevel=stacklevel + 1)
-    warn_about_uneven_time_steps([sequence], stacklevel=stacklevel + 1)
+    if not uses_times:
+        warn_about_uneven_time_steps([sequence], stacklevel=stacklevel + 1)
 
 
 class ClassicalBaseline(ABC):

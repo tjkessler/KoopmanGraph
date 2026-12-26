@@ -14,12 +14,14 @@ from koopman_graph import _linalg
 from koopman_graph._evaluation import evaluation_mode
 from koopman_graph.adaptation.impute import graph_diffuse_impute
 from koopman_graph.adaptation.kalman import FilterResult, SmootherMoments
+from koopman_graph.baselines._graph_lift import DictionaryLift
 from koopman_graph.data import GraphSnapshotSequence, resolve_pair_delta_t
 from koopman_graph.data.construction import use_learned_graph
 from koopman_graph.data.delay_windows import apply_observation_mask_to_features
 from koopman_graph.graph_utils import propagate_latent, snapshot_edge_weight
 from koopman_graph.nn.predicted_topology import recursive_training_enabled
 from koopman_graph.operators import (
+    ContinuousGraphKoopmanOperator,
     ContinuousKoopmanOperator,
     GlobalLocalKoopmanOperator,
     GraphKoopmanOperator,
@@ -32,7 +34,15 @@ from koopman_graph.protocols import ModeShapeModel
 ObservationModel = Literal["latent_encode", "decoder_jacobian"]
 
 #: Operators with a step x -> A x + b in which A does not depend on x.
-_LINEAR_OPERATORS = (GraphKoopmanOperator, ContinuousKoopmanOperator, KoopmanOperator)
+_LINEAR_OPERATORS = (
+    GraphKoopmanOperator,
+    ContinuousGraphKoopmanOperator,
+    ContinuousKoopmanOperator,
+    KoopmanOperator,
+)
+#: Variance of the constant observable. It is 1 exactly, whatever the unit of the data,
+#: but covariances with an exact zero could not be inverted.
+_KNOWN = 1e-30
 
 
 @dataclass(frozen=True)
@@ -122,6 +132,20 @@ class KoopmanObserver:
         that point. Uses only observed readings, but computes a Jacobian with ``(N d) (N
         F)`` entries per step and is accurate only near the prediction.
 
+    The state of a :class:`~koopman_graph.baselines.GraphDMDBaseline` contains the
+    reading itself. With the dictionaries ``"linear"`` and ``"affine"`` the estimates
+    are the exact conditional means of the model, also with delays: stored older
+    readings and the constant are not measured again. Products and other functions are
+    measured with the uncertainty that the noise of the reading gives them, but only
+    without delays. With delays they are predicted only, which works poorly for nodes
+    that do not report, so prefer ``"affine"`` there.
+
+    A neural model with delays encodes the whole window. With ``"latent_encode"``
+    successive measurements then share readings, which makes the uncertainty somewhat
+    too small, and the first ``n_delays - 1`` readings only fill the window.
+    ``"decoder_jacobian"`` uses each reading once. Readings that are missing in a window
+    are replaced by their estimates.
+
     Notes
     -----
     The covariances depend on the noise levels you supply. They are not estimated from
@@ -129,7 +153,7 @@ class KoopmanObserver:
     measurement model is approximate for nonlinear encoders and decoders, so check the
     estimates on readings that you hold out.
 
-    Bilinear control and models with ``n_delays > 1`` are not supported.
+    Bilinear control is not supported.
 
     Examples
     --------
@@ -177,8 +201,9 @@ class KoopmanObserver:
             Fitted model.
         process_noise : float, optional
             Variance ``q`` added to each latent coordinate per ``time_step`` of the
-            model. Continuous models use ``q Δt / time_step`` for a step of length
-            ``Δt``. Default is ``1e-3``. A larger value trusts the readings more.
+            model, except to stored older readings and the constant of a dictionary.
+            Continuous models use ``q Δt / time_step`` for a step of length ``Δt``.
+            Default is ``1e-3``. A larger value trusts the readings more.
         observation_noise : float, optional
             Variance ``r`` of each measured entry. Default is ``1e-2``. A larger value
             trusts the prediction more.
@@ -186,7 +211,8 @@ class KoopmanObserver:
             How readings are compared with the state. Default is ``"latent_encode"``.
         graph_diffusion_warm_start : bool, optional
             Fill missing readings with averages over neighbors before encoding. With
-            ``"decoder_jacobian"`` this affects only the first state. ``False``
+            ``"decoder_jacobian"``, or for models with delays, this affects only the
+            first state. ``False``
             (default) sets them to zero.
         diffusion_iterations : int, optional
             Number of averaging sweeps. Default is ``8``.
@@ -197,8 +223,8 @@ class KoopmanObserver:
         ------
         ValueError
             If a variance is not positive, ``observation_model`` is unknown, or the
-            model has bilinear control, ``n_delays > 1``, or predicts its edges in every
-            step (``recursive_training=True``).
+            model has bilinear control or predicts its edges in every step
+            (``recursive_training=True``).
         """
         if process_noise <= 0.0:
             msg = f"process_noise must be positive, got {process_noise}"
@@ -222,9 +248,6 @@ class KoopmanObserver:
             )
             raise ValueError(msg)
 
-        if getattr(model, "n_delays", 1) > 1:
-            msg = "KoopmanObserver does not support models with n_delays > 1"
-            raise ValueError(msg)
         if recursive_training_enabled(model):
             msg = (
                 "KoopmanObserver does not support graph_dynamics with "
@@ -239,6 +262,7 @@ class KoopmanObserver:
         self.graph_diffusion_warm_start = bool(graph_diffusion_warm_start)
         self.diffusion_iterations = int(diffusion_iterations)
         self.initial_covariance = float(initial_covariance)
+        self._delays = int(getattr(model, "n_delays", 1))
 
     def filter(self, sequence: GraphSnapshotSequence) -> FilterResult:
         """Estimate each state from the readings up to that time.
@@ -468,6 +492,17 @@ class KoopmanObserver:
         state_dim = sequence.num_nodes * self.model.latent_dim
         t_steps = len(sequence)
         eye = torch.eye(state_dim, dtype=dtype, device=device)
+        # Readings that are stored in the state, and the constant, do not change by
+        # themselves. The constant is known from the start.
+        _, stored, constant = self._sources()
+        steady = stored.repeat(sequence.num_nodes).to(device)
+        drift = torch.diag((~steady).to(dtype))
+        fixed = constant.repeat(sequence.num_nodes).to(device)
+        doubt = torch.full(
+            (state_dim,), self.initial_covariance, dtype=dtype, device=device
+        )
+        doubt[fixed] = _KNOWN
+        readings: list[Tensor] = []
 
         transitions: list[Tensor] = []
         biases: list[Tensor] = []
@@ -486,7 +521,7 @@ class KoopmanObserver:
         x_pred = self._initial_state(sequence, device=device, dtype=model_dtype).to(
             dtype=dtype
         )
-        p_pred = self.initial_covariance * eye
+        p_pred = torch.diag(doubt)
         for t in range(t_steps):
             if t > 0:
                 if self._has_linear_process:
@@ -497,19 +532,24 @@ class KoopmanObserver:
                     )
                     transitions.append(a_mat)
                 a_mat = transitions[t - 1]
-                p_pred = a_mat @ covs[t - 1] @ a_mat.T + noise_scales[t - 1] * eye
+                p_pred = a_mat @ covs[t - 1] @ a_mat.T + noise_scales[t - 1] * drift
             pred_means[t] = x_pred
             pred_covs[t] = p_pred
-            if sequence.has_observation_masks and not bool(
-                sequence.observation_mask_at(t).any()
-            ):
+            if not self._has_measurement(sequence, t):
                 # No reading: the prediction is the estimate.
                 means[t] = x_pred
                 covs[t] = p_pred
+                self._store_reading(readings, sequence, graphs, t, means[t])
                 continue
 
             innov, h_mat, r_mat = self._measurement(
-                sequence, graphs, t, x_pred, device=device, dtype=model_dtype
+                sequence,
+                graphs,
+                t,
+                x_pred,
+                device=device,
+                dtype=model_dtype,
+                readings=readings,
             )
             innov_cov = h_mat @ p_pred @ h_mat.T + r_mat
             # Solve H P for gain = P H^T S^{-1} via S^{-1} (H P).
@@ -519,6 +559,7 @@ class KoopmanObserver:
             residual_map = eye - gain @ h_mat
             p_filt = residual_map @ p_pred @ residual_map.T + gain @ r_mat @ gain.T
             covs[t] = 0.5 * (p_filt + p_filt.T)
+            self._store_reading(readings, sequence, graphs, t, means[t])
 
         return _ForwardPass(
             means=means,
@@ -527,6 +568,118 @@ class KoopmanObserver:
             pred_covs=pred_covs,
             transitions=transitions,
         )
+
+    def _sources(self) -> tuple[Tensor, Tensor, Tensor]:
+        """Tell which latent coordinates are measured, stored, and constant.
+
+        Returns
+        -------
+        tuple of Tensor
+            Boolean masks with shape ``(d,)``: coordinates to compare with a reading,
+            coordinates without a change of their own, and the constant one.
+        """
+        width = self.model.latent_dim
+        encoder = self.model.encoder
+        constant = torch.zeros(width, dtype=torch.bool)
+        if not isinstance(encoder, DictionaryLift):
+            return ~constant, constant, constant
+        measured, stored = encoder.sources(self.model.in_channels, width)
+        constant[-1] = encoder.has_constant
+        return measured, stored, constant
+
+    def _has_measurement(self, sequence: GraphSnapshotSequence, t: int) -> bool:
+        """Return whether the readings at one time can correct the prediction.
+
+        Parameters
+        ----------
+        sequence : GraphSnapshotSequence
+            Snapshots to filter.
+        t : int
+            Index of the snapshot.
+
+        Returns
+        -------
+        bool
+            ``False`` if no node reports, or a neural encoder still lacks a part of its
+            first window.
+        """
+        if sequence.has_observation_masks and not bool(
+            sequence.observation_mask_at(t).any()
+        ):
+            return False
+        return (
+            t >= self._delays - 1
+            or self.observation_model == "decoder_jacobian"
+            or isinstance(self.model.encoder, DictionaryLift)
+        )
+
+    def _store_reading(
+        self,
+        readings: list[Tensor],
+        sequence: GraphSnapshotSequence,
+        graphs: GraphSnapshotSequence,
+        t: int,
+        state: Tensor,
+    ) -> None:
+        """Keep the readings at one time for later windows.
+
+        Parameters
+        ----------
+        readings : list of Tensor
+            Earlier readings, extended in place. Unused without delays.
+        sequence : GraphSnapshotSequence
+            Snapshots to filter.
+        graphs : GraphSnapshotSequence
+            The same snapshots with the edges for the decoder.
+        t : int
+            Index of the snapshot.
+        state : Tensor
+            Estimated state with shape ``(N d,)``, for nodes that do not report.
+        """
+        if self._delays == 1:
+            return
+        readings.append(self._completed(sequence, graphs, t, state))
+        del readings[: -(self._delays - 1)]
+
+    def _completed(
+        self,
+        sequence: GraphSnapshotSequence,
+        graphs: GraphSnapshotSequence,
+        t: int,
+        state: Tensor,
+    ) -> Tensor:
+        """Return the readings at one time with estimates in place of missing ones.
+
+        Parameters
+        ----------
+        sequence : GraphSnapshotSequence
+            Snapshots to filter.
+        graphs : GraphSnapshotSequence
+            The same snapshots with the edges for the decoder.
+        t : int
+            Index of the snapshot.
+        state : Tensor
+            State from which to estimate, with shape ``(N d,)``.
+
+        Returns
+        -------
+        Tensor
+            Readings with shape ``(N, F)``.
+        """
+        snap, graph = sequence[t], graphs[t]
+        dtype = next(self.model.parameters()).dtype
+        values = snap.x.to(device=state.device, dtype=dtype)
+        if not sequence.has_observation_masks:
+            return values
+        weight = snapshot_edge_weight(graph)
+        with torch.no_grad():
+            estimate = self.model.decoder(
+                state.to(dtype).reshape(sequence.num_nodes, -1),
+                graph.edge_index.to(state.device),
+                None if weight is None else weight.to(values),
+            )
+        mask = sequence.observation_mask_at(t).to(state.device)
+        return torch.where(mask[:, None], values, estimate.to(values))
 
     @property
     def _has_linear_process(self) -> bool:
@@ -607,6 +760,25 @@ class KoopmanObserver:
                     n_nodes,
                     edge_weight=snapshot_edge_weight(snap),
                 ).detach()
+            elif isinstance(koopman, ContinuousGraphKoopmanOperator):
+                delta = resolve_pair_delta_t(
+                    sequence,
+                    t,
+                    default_time_step=float(self.model.time_step),
+                )
+                weight = snapshot_edge_weight(snap)
+                if koopman.sparsity == "block_diagonal":
+                    # In this mode a step ignores the neighbors.
+                    generator = koopman.L_self.detach().to(device=device, dtype=dtype)
+                    phi = _linalg.matrix_exp(generator * float(delta))
+                    a_mat = torch.kron(identity, phi)
+                else:
+                    a_mat = koopman.transition_matrix(
+                        float(delta),
+                        snap.edge_index,
+                        n_nodes,
+                        edge_weight=None if weight is None else weight.to(parameter),
+                    ).detach()
             elif isinstance(koopman, ContinuousKoopmanOperator):
                 delta = resolve_pair_delta_t(
                     sequence,
@@ -671,7 +843,7 @@ class KoopmanObserver:
             return propagate_latent(
                 koopman,
                 z,
-                control=sequence.control_at(t) if controlled else None,
+                control=sequence.control_at(t).to(z) if controlled else None,
                 delta_t=resolve_pair_delta_t(
                     sequence,
                     t,
@@ -853,9 +1025,33 @@ class KoopmanObserver:
             else torch.ones(sequence.num_nodes, dtype=torch.bool, device=device)
         )
         x = self._prepare_features(snap.x.to(device=device, dtype=dtype), mask, snap)
+        if self._delays > 1:
+            x = self._window([], x)
         with torch.no_grad():
             z = self.model.encode(self._with_features(snap, x))
         return z.reshape(-1).to(device=device, dtype=dtype)
+
+    def _window(self, readings: list[Tensor], newest: Tensor) -> Tensor:
+        """Stack readings for the encoder of a model with delays.
+
+        Parameters
+        ----------
+        readings : list of Tensor
+            Earlier readings, oldest first.
+        newest : Tensor
+            Newest readings with shape ``(N, F)``.
+
+        Returns
+        -------
+        Tensor
+            Window with shape ``(L, N, F)``. Before the start, a neural encoder sees
+            zeros, as in training. A dictionary repeats the first reading by itself.
+        """
+        window = [*readings, newest]
+        if not isinstance(self.model.encoder, DictionaryLift):
+            missing = self._delays - len(window)
+            window = [torch.zeros_like(newest)] * missing + window
+        return torch.stack(window)
 
     @staticmethod
     def _with_features(snap: Data, x: Tensor) -> Data:
@@ -875,6 +1071,7 @@ class KoopmanObserver:
         """
         data = copy.copy(snap)
         data.x = x
+        data.num_nodes = x.shape[-2]
         weight = snapshot_edge_weight(snap)
         if weight is not None:
             data.edge_weight = weight.to(dtype=x.dtype)
@@ -917,6 +1114,7 @@ class KoopmanObserver:
         *,
         device: torch.device,
         dtype: torch.dtype,
+        readings: list[Tensor] | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Compare the readings at one time with the predicted state.
 
@@ -934,6 +1132,8 @@ class KoopmanObserver:
             Device of the calculation.
         dtype : torch.dtype
             Data type of the model.
+        readings : list of Tensor or None, optional
+            Earlier readings of the window, for a model with delays.
 
         Returns
         -------
@@ -951,15 +1151,30 @@ class KoopmanObserver:
         ).to(device=device)
 
         if self.observation_model == "latent_encode":
-            x = self._prepare_features(
-                snap.x.to(device=device, dtype=dtype), mask, snap
-            )
+            if self._delays > 1:
+                newest = self._completed(sequence, graphs, t, x_pred)
+                x = self._window(readings or [], newest)
+            else:
+                x = self._prepare_features(
+                    snap.x.to(device=device, dtype=dtype), mask, snap
+                )
             with torch.no_grad():
                 z_meas = self.model.encode(self._with_features(snap, x))
             innov_full = z_meas.reshape(-1).to(dtype=work) - x_pred
             h_full = torch.eye(n_nodes * d, dtype=work, device=device)
-            node_expand = mask.repeat_interleave(d)
-            return self._select_observed(innov_full, h_full, node_expand)
+            reading, stored, _ = self._sources()
+            encoder = self.model.encoder
+            variances = None
+            if self._delays == 1 and isinstance(encoder, DictionaryLift):
+                # Functions of the reading are measured as well, but less precisely.
+                reading = ~stored
+                variances = encoder.noise_variances(
+                    x.to(dtype=work), self.observation_noise
+                ).reshape(-1)
+            measured_rows = mask[:, None] & reading.to(device)
+            return self._select_observed(
+                innov_full, h_full, measured_rows.reshape(-1), variances
+            )
 
         # decoder_jacobian
         feat_dim = int(snap.x.shape[1])
@@ -997,6 +1212,7 @@ class KoopmanObserver:
         y_full: Tensor,
         h_full: Tensor,
         observed_rows: Tensor,
+        variances: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         """Keep the observed measurement rows and build their noise covariance.
 
@@ -1008,11 +1224,13 @@ class KoopmanObserver:
             Observation matrix for all rows.
         observed_rows : Tensor
             ``True`` for observed rows.
+        variances : Tensor or None, optional
+            Noise variance of each row. Default is ``observation_noise`` for all.
 
         Returns
         -------
         tuple of Tensor
-            Observed entries, observation matrix, and noise covariance ``r I``.
+            Observed entries, observation matrix, and diagonal noise covariance.
 
         Raises
         ------
@@ -1024,9 +1242,7 @@ class KoopmanObserver:
             raise ValueError(msg)
         y = y_full[observed_rows]
         h_mat = h_full[observed_rows]
-        r_mat = self.observation_noise * torch.eye(
-            y.shape[0],
-            dtype=y.dtype,
-            device=y.device,
-        )
+        if variances is None:
+            variances = torch.full_like(y_full, self.observation_noise)
+        r_mat = torch.diag(variances[observed_rows])
         return y, h_mat, r_mat
