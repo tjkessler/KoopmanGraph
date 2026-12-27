@@ -313,9 +313,11 @@ What do the warnings mean?
      - A measurement is far from mean 0 and standard deviation 1.
      - Use ``scaled_temporal_split``.
    * - ``GraphGrowthWarning``
-     - Modes of the least-squares model grow on this graph and did not in training.
+     - Modes of the least-squares model grow on this graph much faster than on the training
+       graphs, or than anything in the recordings.
      - Train on graphs with similar hubs, or pass the graph as ``target`` to
-       ``select_graph_dmd``. Ignore it if you expect growth.
+       ``select_graph_dmd``. If a hub of the training graphs has no readings, use
+       ``adjacency="random_walk"``. Ignore it if you expect growth.
    * - ``FutureWarning`` about ``adjacency``
      - You did not say how neighbors act, and it matters on your graph.
      - Pass ``adjacency``, or use ``select_graph_dmd``.

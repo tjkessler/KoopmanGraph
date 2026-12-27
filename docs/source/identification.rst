@@ -167,18 +167,31 @@ How to use the result:
 Before you use a model on a new graph
 -------------------------------------
 
-``predict`` and ``spectrum`` compare the growth of the modes on the new graph with that on the
-training graphs and raise a :class:`~koopman_graph.baselines.GraphGrowthWarning` if modes grow
-only on the new one. The usual cause is a node with more links than any training node.
+``predict`` and ``spectrum`` compare the growth of the modes on the graph with two things: the
+growth of the modes on the training graphs, and how fast the observables grew in the recordings.
+They raise a :class:`~koopman_graph.baselines.GraphGrowthWarning` if modes grow much faster than
+one of them. There are two usual causes:
+
+* **A node has more links than any training node.** Train on graphs with similar hubs, or let
+  ``select_graph_dmd(..., target=graph)`` choose the settings.
+* **A hub of the training graphs has no readings.** Nothing constrains the model there, so it can
+  explode even on its own training graph. Use ``adjacency="random_walk"`` or
+  :class:`~koopman_graph.baselines.GraphRateBaseline`.
+
 ``model.growth(graph, steps=...)`` reports the numbers, and also the largest growth of a
 disturbance within these steps. On a one-way graph, such as a river, that can be large although
 every mode decays, because each node passes on more than it received. It is no error: compare
 it with what you know about the system.
 
-Growth can be correct, for example in a system that loses its stability on large networks. And a
-quiet check does not make a forecast right: it cannot see errors that stay bounded. An example is
-a node without neighbors, if every training node had some. Its neighbors count as 0, which is far
-off if the data are not centered around 0 (not with ``"laplacian"``, which uses differences).
+Growth can be correct, for example in a system that loses its stability on large networks. And the
+comparison with the recordings has gaps. It is skipped with control inputs, because feedback can
+hold an unstable system still, and if most snapshots lie in recordings too short to show growth. A
+single jump in one channel, such as a switch or a kick, counts as growth and can hide that of a
+wrong model. So can noise if snapshots are very unevenly spaced.
+``model.growth(graph).recorded_growth`` tells what the check has seen. And a quiet check does not
+make a forecast right: it cannot see errors that stay bounded. An example is a node without
+neighbors, if every training node had some. Its neighbors count as 0, which is far off if the data
+are not centered around 0 (not with ``"laplacian"``, which uses differences).
 
 .. _kinds:
 
