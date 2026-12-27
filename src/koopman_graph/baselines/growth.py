@@ -159,8 +159,6 @@ def recorded_growth(recordings: Sequence[Moments]) -> float | None:
     """
     largest = None
     for values, known, times in recordings:
-        if len(times) < 3:
-            continue
         duration = float(times[-1] - times[0])
         end = torch.searchsorted(times, times + _CHANGE * duration)
         start = torch.arange(len(times))

@@ -17,7 +17,12 @@ from koopman_graph.baselines import (
     GraphRateBaseline,
     select_graph_dmd,
 )
-from koopman_graph.baselines.growth import grows_beyond_training
+from koopman_graph.baselines.growth import (
+    Moments,
+    grows_beyond_training,
+    recorded_growth,
+    warn_about_growth,
+)
 from koopman_graph.data import GraphSnapshotSequence
 from koopman_graph.datasets import EpidemicNetworkBenchmark
 
@@ -204,6 +209,21 @@ def test_gaps_do_not_look_like_growth(share: float, delays: int) -> None:
     assert _growth(x, seen, dictionary=logarithm, delays=delays) == 1.0
 
 
+def test_growth_is_unknown_if_no_two_moments_can_be_compared() -> None:
+    """Every node reports at every other step, so no pair of readings is complete."""
+    step = torch.arange(20)[:, None]
+    seen = (step + torch.arange(12)) % 2 == 0
+    x = 1.05**step * torch.linspace(-1, 1, 12, dtype=torch.float64)
+    assert _growth(torch.where(seen, x, 0.0), seen, delays=2) is None
+    # The same without a model: one, two, and three moments.
+    for count, answer in ((1, None), (2, None), (3, pytest.approx(2.0))):
+        times = torch.arange(count, dtype=torch.float64)
+        known = torch.ones(count, 1, dtype=torch.bool)
+        moments = Moments((2.0**times)[:, None, None], known, times)
+        assert recorded_growth([moments]) == answer
+    assert recorded_growth([]) is None
+
+
 def test_long_recordings_and_short_ones() -> None:
     """Only some moments of a long recording are read, and two tell nothing."""
     power = 1.001 ** torch.arange(5001, dtype=torch.float64)[:, None]
@@ -336,6 +356,17 @@ def test_blocks_of_observables_give_the_same_growth(monkeypatch) -> None:
     whole = _growth(x, dictionary="quadratic", delays=2)
     monkeypatch.setattr(growth, "_VALUES_AT_ONCE", 1)
     assert _growth(x, dictionary="quadratic", delays=2) == pytest.approx(whole)
+
+
+@pytest.mark.parametrize(
+    ("selectable", "advice"), [(True, "select_graph_dmd"), (False, "Measure that hub")]
+)
+def test_the_warning_gives_advice_that_fits_the_model(
+    selectable: bool, advice: str
+) -> None:
+    """The search cannot choose the settings of a model of rates."""
+    with pytest.warns(GraphGrowthWarning, match=advice):
+        warn_about_growth(1.5, 1.5, 20, recorded=1.0, selectable=selectable)
 
 
 def test_the_stricter_rule_only_adds_warnings() -> None:
