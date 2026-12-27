@@ -1,0 +1,5 @@
+torch 2.13.0                   2147 nodes, largest hub 1393 links, parts of 64 nodes: 8% complete (single parts 0 to 52%)
+sympy 1.14.0                   1434 nodes, largest hub 568 links, parts of 64 nodes: 2% complete (single parts 0 to 8%)
+scipy 1.18.0                   921 nodes, largest hub 200 links, parts of 64 nodes: 20% complete (single parts 9 to 36%)
+torch-geometric 2.8.0.post1    649 nodes, largest hub 256 links, parts of 64 nodes: 37% complete (single parts 14 to 58%)
+IEEE 118-bus                   118 nodes, largest hub 9 links, parts of 64 nodes: 74% complete (single parts 58 to 88%)

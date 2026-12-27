@@ -1,0 +1,180 @@
+asta ridge 1e-06 first 30s, 8 drives
+   delays 4, one constant                             last car 2.22 all 1.52 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 1.64 all 1.14 better 1/8 worst ratio 1.14
+   delays 4, own constants in training and target     last car 1.81 all 1.17 better 2/8 worst ratio 1.50
+   delays 8, one constant                             last car 2.06 all 1.41 better 7/8 worst ratio 1.01
+   delays 8, own constants in target only             last car 1.67 all 1.17 better 2/8 worst ratio 1.32
+   delays 8, own constants in training and target     last car 1.75 all 1.14 better 5/8 worst ratio 1.39
+   delays 16, one constant                            last car 1.92 all 1.32 better 6/8 worst ratio 1.05
+   delays 16, own constants in target only            last car 1.70 all 1.18 better 1/8 worst ratio 1.22
+   delays 16, own constants in training and target    last car 1.75 all 1.14 better 4/8 worst ratio 1.31
+asta ridge 1e-06 first 60s, 8 drives
+   delays 4, one constant                             last car 2.23 all 1.54 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 1.60 all 1.09 better 1/8 worst ratio 1.04
+   delays 4, own constants in training and target     last car 1.73 all 1.14 better 4/8 worst ratio 1.33
+   delays 8, one constant                             last car 2.08 all 1.42 better 7/8 worst ratio 1.01
+   delays 8, own constants in target only             last car 1.60 all 1.09 better 4/8 worst ratio 1.08
+   delays 8, own constants in training and target     last car 1.69 all 1.11 better 5/8 worst ratio 1.24
+   delays 16, one constant                            last car 1.93 all 1.33 better 6/8 worst ratio 1.05
+   delays 16, own constants in target only            last car 1.62 all 1.10 better 4/8 worst ratio 1.11
+   delays 16, own constants in training and target    last car 1.68 all 1.11 better 4/8 worst ratio 1.18
+asta ridge 1e-06 first 120s, 8 drives
+   delays 4, one constant                             last car 2.27 all 1.56 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 1.62 all 1.10 better 5/8 worst ratio 1.02
+   delays 4, own constants in training and target     last car 1.66 all 1.12 better 4/8 worst ratio 1.07
+   delays 8, one constant                             last car 2.11 all 1.45 better 7/8 worst ratio 1.01
+   delays 8, own constants in target only             last car 1.60 all 1.09 better 5/8 worst ratio 1.02
+   delays 8, own constants in training and target     last car 1.63 all 1.09 better 5/8 worst ratio 1.04
+   delays 16, one constant                            last car 1.97 all 1.36 better 6/8 worst ratio 1.05
+   delays 16, own constants in target only            last car 1.62 all 1.09 better 5/8 worst ratio 1.07
+   delays 16, own constants in training and target    last car 1.63 all 1.10 better 5/8 worst ratio 1.07
+zala ridge 1e-06 first 30s, 19 drives
+   delays 4, one constant                             last car 0.68 all 0.55 better 0/19 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.76 all 0.57 better 10/19 worst ratio 1.53
+   delays 4, own constants in training and target     last car 0.67 all 0.53 better 14/19 worst ratio 1.54
+   delays 8, one constant                             last car 0.67 all 0.56 better 11/19 worst ratio 1.17
+   delays 8, own constants in target only             last car 0.73 all 0.57 better 9/19 worst ratio 1.66
+   delays 8, own constants in training and target     last car 0.64 all 0.54 better 10/19 worst ratio 1.35
+   delays 16, one constant                            last car 0.64 all 0.55 better 10/19 worst ratio 1.12
+   delays 16, own constants in target only            last car 0.73 all 0.57 better 7/19 worst ratio 1.82
+   delays 16, own constants in training and target    last car 0.66 all 0.55 better 10/19 worst ratio 1.30
+zala ridge 1e-06 first 60s, 14 drives
+   delays 4, one constant                             last car 0.66 all 0.53 better 0/14 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.65 all 0.49 better 10/14 worst ratio 1.11
+   delays 4, own constants in training and target     last car 0.60 all 0.47 better 12/14 worst ratio 1.03
+   delays 8, one constant                             last car 0.60 all 0.52 better 9/14 worst ratio 1.13
+   delays 8, own constants in target only             last car 0.59 all 0.49 better 9/14 worst ratio 1.14
+   delays 8, own constants in training and target     last car 0.54 all 0.47 better 10/14 worst ratio 1.06
+   delays 16, one constant                            last car 0.57 all 0.50 better 9/14 worst ratio 1.10
+   delays 16, own constants in target only            last car 0.60 all 0.49 better 8/14 worst ratio 1.14
+   delays 16, own constants in training and target    last car 0.55 all 0.47 better 9/14 worst ratio 1.02
+zala ridge 1e-06 first 120s, 8 drives
+   delays 4, one constant                             last car 0.61 all 0.50 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.52 all 0.45 better 6/8 worst ratio 1.04
+   delays 4, own constants in training and target     last car 0.51 all 0.44 better 7/8 worst ratio 1.02
+   delays 8, one constant                             last car 0.54 all 0.49 better 5/8 worst ratio 1.06
+   delays 8, own constants in target only             last car 0.49 all 0.45 better 6/8 worst ratio 1.09
+   delays 8, own constants in training and target     last car 0.45 all 0.43 better 6/8 worst ratio 1.04
+   delays 16, one constant                            last car 0.52 all 0.47 better 6/8 worst ratio 1.04
+   delays 16, own constants in target only            last car 0.49 all 0.45 better 6/8 worst ratio 1.05
+   delays 16, own constants in training and target    last car 0.46 all 0.43 better 7/8 worst ratio 1.04
+asta ridge 0.0001 first 30s, 8 drives
+   delays 4, one constant                             last car 2.02 all 1.40 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 1.84 all 1.21 better 1/8 worst ratio 1.13
+   delays 4, own constants in training and target     last car 1.98 all 1.26 better 2/8 worst ratio 1.42
+   delays 8, one constant                             last car 2.29 all 1.56 better 6/8 worst ratio 1.35
+   delays 8, own constants in target only             last car 1.68 all 1.19 better 4/8 worst ratio 1.28
+   delays 8, own constants in training and target     last car 1.75 all 1.14 better 5/8 worst ratio 1.31
+   delays 16, one constant                            last car 1.93 all 1.33 better 7/8 worst ratio 1.01
+   delays 16, own constants in target only            last car 1.72 all 1.20 better 3/8 worst ratio 1.12
+   delays 16, own constants in training and target    last car 1.79 all 1.16 better 5/8 worst ratio 1.26
+asta ridge 0.0001 first 60s, 8 drives
+   delays 4, one constant                             last car 2.04 all 1.41 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 1.77 all 1.18 better 4/8 worst ratio 1.06
+   delays 4, own constants in training and target     last car 1.87 all 1.22 better 4/8 worst ratio 1.24
+   delays 8, one constant                             last car 2.30 all 1.57 better 6/8 worst ratio 1.34
+   delays 8, own constants in target only             last car 1.62 all 1.12 better 6/8 worst ratio 1.09
+   delays 8, own constants in training and target     last car 1.71 all 1.13 better 6/8 worst ratio 1.18
+   delays 16, one constant                            last car 1.94 all 1.34 better 7/8 worst ratio 1.01
+   delays 16, own constants in target only            last car 1.65 all 1.12 better 7/8 worst ratio 1.05
+   delays 16, own constants in training and target    last car 1.70 all 1.13 better 6/8 worst ratio 1.12
+asta ridge 0.0001 first 120s, 8 drives
+   delays 4, one constant                             last car 2.08 all 1.44 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 1.81 all 1.21 better 5/8 worst ratio 1.02
+   delays 4, own constants in training and target     last car 1.82 all 1.21 better 5/8 worst ratio 1.03
+   delays 8, one constant                             last car 2.34 all 1.59 better 6/8 worst ratio 1.34
+   delays 8, own constants in target only             last car 1.64 all 1.12 better 6/8 worst ratio 1.05
+   delays 8, own constants in training and target     last car 1.65 all 1.11 better 8/8 worst ratio 1.00
+   delays 16, one constant                            last car 1.98 all 1.37 better 7/8 worst ratio 1.01
+   delays 16, own constants in target only            last car 1.65 all 1.12 better 8/8 worst ratio 1.00
+   delays 16, own constants in training and target    last car 1.65 all 1.11 better 8/8 worst ratio 0.97
+zala ridge 0.0001 first 30s, 19 drives
+   delays 4, one constant                             last car 0.69 all 0.57 better 0/19 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.74 all 0.58 better 8/19 worst ratio 1.75
+   delays 4, own constants in training and target     last car 0.64 all 0.54 better 14/19 worst ratio 1.34
+   delays 8, one constant                             last car 0.69 all 0.57 better 11/19 worst ratio 1.03
+   delays 8, own constants in target only             last car 0.75 all 0.58 better 8/19 worst ratio 1.61
+   delays 8, own constants in training and target     last car 0.67 all 0.55 better 12/19 worst ratio 1.24
+   delays 16, one constant                            last car 0.64 all 0.55 better 15/19 worst ratio 1.05
+   delays 16, own constants in target only            last car 0.73 all 0.57 better 8/19 worst ratio 1.73
+   delays 16, own constants in training and target    last car 0.66 all 0.55 better 13/19 worst ratio 1.34
+zala ridge 0.0001 first 60s, 14 drives
+   delays 4, one constant                             last car 0.62 all 0.52 better 0/14 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.61 all 0.50 better 10/14 worst ratio 1.14
+   delays 4, own constants in training and target     last car 0.54 all 0.46 better 13/14 worst ratio 1.15
+   delays 8, one constant                             last car 0.60 all 0.52 better 10/14 worst ratio 1.03
+   delays 8, own constants in target only             last car 0.61 all 0.50 better 10/14 worst ratio 1.15
+   delays 8, own constants in training and target     last car 0.55 all 0.48 better 13/14 worst ratio 1.15
+   delays 16, one constant                            last car 0.58 all 0.50 better 13/14 worst ratio 1.07
+   delays 16, own constants in target only            last car 0.60 all 0.49 better 13/14 worst ratio 1.15
+   delays 16, own constants in training and target    last car 0.55 all 0.47 better 13/14 worst ratio 1.17
+zala ridge 0.0001 first 120s, 8 drives
+   delays 4, one constant                             last car 0.55 all 0.49 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.50 all 0.45 better 7/8 worst ratio 1.04
+   delays 4, own constants in training and target     last car 0.48 all 0.44 better 8/8 worst ratio 1.00
+   delays 8, one constant                             last car 0.53 all 0.48 better 6/8 worst ratio 1.01
+   delays 8, own constants in target only             last car 0.50 all 0.45 better 7/8 worst ratio 1.05
+   delays 8, own constants in training and target     last car 0.47 all 0.43 better 8/8 worst ratio 0.99
+   delays 16, one constant                            last car 0.52 all 0.47 better 8/8 worst ratio 0.99
+   delays 16, own constants in target only            last car 0.49 all 0.45 better 7/8 worst ratio 1.01
+   delays 16, own constants in training and target    last car 0.47 all 0.43 better 8/8 worst ratio 0.96
+asta ridge 0.01 first 30s, 8 drives
+   delays 4, one constant                             last car 2.97 all 1.98 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 2.39 all 1.66 better 1/8 worst ratio 1.41
+   delays 4, own constants in training and target     last car 2.15 all 1.44 better 4/8 worst ratio 1.51
+   delays 8, one constant                             last car 2.27 all 1.55 better 8/8 worst ratio 0.98
+   delays 8, own constants in target only             last car 1.70 all 1.20 better 7/8 worst ratio 1.14
+   delays 8, own constants in training and target     last car 1.81 all 1.19 better 7/8 worst ratio 1.09
+   delays 16, one constant                            last car 2.21 all 1.51 better 7/8 worst ratio 1.03
+   delays 16, own constants in target only            last car 1.69 all 1.18 better 6/8 worst ratio 1.06
+   delays 16, own constants in training and target    last car 1.82 all 1.18 better 6/8 worst ratio 1.13
+asta ridge 0.01 first 60s, 8 drives
+   delays 4, one constant                             last car 2.99 all 2.00 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 2.14 all 1.46 better 1/8 worst ratio 1.13
+   delays 4, own constants in training and target     last car 2.05 all 1.37 better 4/8 worst ratio 1.10
+   delays 8, one constant                             last car 2.28 all 1.56 better 8/8 worst ratio 0.98
+   delays 8, own constants in target only             last car 1.66 all 1.14 better 8/8 worst ratio 0.99
+   delays 8, own constants in training and target     last car 1.76 all 1.17 better 8/8 worst ratio 0.99
+   delays 16, one constant                            last car 2.22 all 1.52 better 7/8 worst ratio 1.03
+   delays 16, own constants in target only            last car 1.66 all 1.13 better 7/8 worst ratio 1.05
+   delays 16, own constants in training and target    last car 1.77 all 1.16 better 6/8 worst ratio 1.08
+asta ridge 0.01 first 120s, 8 drives
+   delays 4, one constant                             last car 3.03 all 2.03 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 2.11 all 1.43 better 2/8 worst ratio 1.06
+   delays 4, own constants in training and target     last car 1.99 all 1.35 better 5/8 worst ratio 1.02
+   delays 8, one constant                             last car 2.32 all 1.58 better 8/8 worst ratio 0.98
+   delays 8, own constants in target only             last car 1.69 all 1.15 better 8/8 worst ratio 0.98
+   delays 8, own constants in training and target     last car 1.71 all 1.15 better 8/8 worst ratio 0.98
+   delays 16, one constant                            last car 2.26 all 1.54 better 7/8 worst ratio 1.03
+   delays 16, own constants in target only            last car 1.68 all 1.14 better 7/8 worst ratio 1.04
+   delays 16, own constants in training and target    last car 1.70 all 1.14 better 7/8 worst ratio 1.06
+zala ridge 0.01 first 30s, 19 drives
+   delays 4, one constant                             last car 0.87 all 0.67 better 0/19 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.87 all 0.67 better 9/19 worst ratio 1.55
+   delays 4, own constants in training and target     last car 0.69 all 0.56 better 15/19 worst ratio 1.60
+   delays 8, one constant                             last car 0.70 all 0.57 better 14/19 worst ratio 1.22
+   delays 8, own constants in target only             last car 0.77 all 0.59 better 14/19 worst ratio 1.98
+   delays 8, own constants in training and target     last car 0.68 all 0.56 better 16/19 worst ratio 1.52
+   delays 16, one constant                            last car 0.68 all 0.56 better 14/19 worst ratio 1.20
+   delays 16, own constants in target only            last car 0.75 all 0.58 better 14/19 worst ratio 1.44
+   delays 16, own constants in training and target    last car 0.67 all 0.55 better 15/19 worst ratio 1.19
+zala ridge 0.01 first 60s, 14 drives
+   delays 4, one constant                             last car 0.72 all 0.59 better 0/14 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.73 all 0.60 better 6/14 worst ratio 1.25
+   delays 4, own constants in training and target     last car 0.58 all 0.48 better 11/14 worst ratio 1.23
+   delays 8, one constant                             last car 0.65 all 0.54 better 7/14 worst ratio 1.61
+   delays 8, own constants in target only             last car 0.63 all 0.51 better 11/14 worst ratio 1.34
+   delays 8, own constants in training and target     last car 0.57 all 0.48 better 12/14 worst ratio 1.18
+   delays 16, one constant                            last car 0.63 all 0.52 better 8/14 worst ratio 1.51
+   delays 16, own constants in target only            last car 0.63 all 0.51 better 10/14 worst ratio 1.23
+   delays 16, own constants in training and target    last car 0.57 all 0.48 better 11/14 worst ratio 1.24
+zala ridge 0.01 first 120s, 8 drives
+   delays 4, one constant                             last car 0.56 all 0.52 better 0/8 worst ratio 1.00
+   delays 4, own constants in target only             last car 0.55 all 0.49 better 6/8 worst ratio 1.04
+   delays 4, own constants in training and target     last car 0.47 all 0.43 better 7/8 worst ratio 1.04
+   delays 8, one constant                             last car 0.56 all 0.50 better 3/8 worst ratio 1.32
+   delays 8, own constants in target only             last car 0.49 all 0.45 better 8/8 worst ratio 1.00
+   delays 8, own constants in training and target     last car 0.47 all 0.44 better 7/8 worst ratio 1.04
+   delays 16, one constant                            last car 0.54 all 0.48 better 3/8 worst ratio 1.26
+   delays 16, own constants in target only            last car 0.48 all 0.45 better 8/8 worst ratio 0.99
+   delays 16, own constants in training and target    last car 0.47 all 0.43 better 8/8 worst ratio 0.97

@@ -1,0 +1,162 @@
+asta ridge 1e-06 first 30s, 8 drives
+   delays 4, one constant                        last car 2.22 all 1.52 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 1.64 all 1.14 better 1/8 worst ratio 1.14 | all cars -25% (95%: -47 to +10), without the unusual drive +8%
+   constants from errors, training and target    last car 1.81 all 1.17 better 2/8 worst ratio 1.50 | all cars -23% (95%: -46 to +23), without the unusual drive +12%
+   constants in training only                    last car 2.38 all 1.72 better 0/8 worst ratio 1.29 | all cars +13% (95%: +10 to +18), without the unusual drive +14%
+   means of nodes subtracted (docs today)        last car 2.32 all 1.46 better 1/8 worst ratio 2.00 | all cars -4% (95%: -38 to +61), without the unusual drive +44%
+asta ridge 1e-06 first 60s, 8 drives
+   delays 4, one constant                        last car 2.23 all 1.54 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 1.60 all 1.09 better 1/8 worst ratio 1.04 | all cars -29% (95%: -48 to +2), without the unusual drive +1%
+   constants from errors, training and target    last car 1.73 all 1.14 better 4/8 worst ratio 1.33 | all cars -26% (95%: -46 to +13), without the unusual drive +5%
+   constants in training only                    last car 2.39 all 1.73 better 0/8 worst ratio 1.29 | all cars +13% (95%: +10 to +18), without the unusual drive +14%
+   means of nodes subtracted (docs today)        last car 1.81 all 1.18 better 1/8 worst ratio 1.46 | all cars -23% (95%: -46 to +21), without the unusual drive +12%
+asta ridge 1e-06 first 120s, 8 drives
+   delays 4, one constant                        last car 2.27 all 1.56 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 1.62 all 1.10 better 5/8 worst ratio 1.02 | all cars -29% (95%: -48 to +0), without the unusual drive -0%
+   constants from errors, training and target    last car 1.66 all 1.12 better 4/8 worst ratio 1.07 | all cars -29% (95%: -47 to +2), without the unusual drive +1%
+   constants in training only                    last car 2.43 all 1.76 better 0/8 worst ratio 1.28 | all cars +12% (95%: +10 to +17), without the unusual drive +14%
+   means of nodes subtracted (docs today)        last car 1.66 all 1.11 better 2/8 worst ratio 1.09 | all cars -29% (95%: -48 to +4), without the unusual drive +1%
+zala ridge 1e-06 first 30s, 19 drives
+   delays 4, one constant                        last car 0.68 all 0.55 better 0/19 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.76 all 0.57 better 10/19 worst ratio 1.53 | all cars +3% (95%: -3 to +10)
+   constants from errors, training and target    last car 0.67 all 0.53 better 14/19 worst ratio 1.54 | all cars -4% (95%: -7 to +0)
+   constants in training only                    last car 2.60 all 1.62 better 0/19 worst ratio 5.88 | all cars +193% (95%: +143 to +255)
+   means of nodes subtracted (docs today)        last car 0.75 all 0.59 better 7/19 worst ratio 1.87 | all cars +8% (95%: -1 to +19)
+zala ridge 1e-06 first 60s, 14 drives
+   delays 4, one constant                        last car 0.66 all 0.53 better 0/14 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.65 all 0.49 better 10/14 worst ratio 1.11 | all cars -7% (95%: -13 to -1)
+   constants from errors, training and target    last car 0.60 all 0.47 better 12/14 worst ratio 1.03 | all cars -11% (95%: -15 to -8)
+   constants in training only                    last car 2.89 all 1.79 better 0/14 worst ratio 6.05 | all cars +239% (95%: +188 to +310)
+   means of nodes subtracted (docs today)        last car 0.66 all 0.50 better 9/14 worst ratio 1.12 | all cars -6% (95%: -13 to -0)
+zala ridge 1e-06 first 120s, 8 drives
+   delays 4, one constant                        last car 0.61 all 0.50 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.52 all 0.45 better 6/8 worst ratio 1.04 | all cars -12% (95%: -25 to -3)
+   constants from errors, training and target    last car 0.51 all 0.44 better 7/8 worst ratio 1.02 | all cars -13% (95%: -26 to -4)
+   constants in training only                    last car 3.03 all 1.83 better 0/8 worst ratio 5.26 | all cars +262% (95%: +180 to +355)
+   means of nodes subtracted (docs today)        last car 0.52 all 0.45 better 7/8 worst ratio 1.02 | all cars -12% (95%: -24 to -4)
+strict ridge 1e-06 first 30s, 19 drives
+   delays 4, one constant                        last car 0.74 all 0.56 better 0/19 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.86 all 0.59 better 10/19 worst ratio 1.68 | all cars +6% (95%: -1 to +17)
+   constants from errors, training and target    last car 0.77 all 0.55 better 12/19 worst ratio 1.52 | all cars -1% (95%: -3 to +3)
+   constants in training only                    last car 1.75 all 1.14 better 1/19 worst ratio 3.83 | all cars +104% (95%: +76 to +138)
+   means of nodes subtracted (docs today)        last car 0.84 all 0.61 better 6/19 worst ratio 1.79 | all cars +10% (95%: +2 to +19)
+strict ridge 1e-06 first 60s, 14 drives
+   delays 4, one constant                        last car 0.78 all 0.57 better 0/14 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.81 all 0.55 better 11/14 worst ratio 1.31 | all cars -3% (95%: -8 to +5)
+   constants from errors, training and target    last car 0.78 all 0.54 better 12/14 worst ratio 1.02 | all cars -5% (95%: -8 to -3)
+   constants in training only                    last car 1.95 all 1.26 better 0/14 worst ratio 4.39 | all cars +122% (95%: +93 to +168)
+   means of nodes subtracted (docs today)        last car 0.84 all 0.56 better 8/14 worst ratio 1.24 | all cars -0% (95%: -6 to +5)
+strict ridge 1e-06 first 120s, 8 drives
+   delays 4, one constant                        last car 0.67 all 0.51 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.63 all 0.47 better 7/8 worst ratio 1.01 | all cars -8% (95%: -16 to -3)
+   constants from errors, training and target    last car 0.63 all 0.47 better 7/8 worst ratio 1.02 | all cars -9% (95%: -17 to -3)
+   constants in training only                    last car 2.03 all 1.26 better 0/8 worst ratio 3.85 | all cars +146% (95%: +93 to +210)
+   means of nodes subtracted (docs today)        last car 0.64 all 0.48 better 6/8 worst ratio 1.01 | all cars -7% (95%: -14 to -2)
+asta ridge 0.0001 first 30s, 8 drives
+   delays 4, one constant                        last car 2.02 all 1.40 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 1.84 all 1.21 better 1/8 worst ratio 1.13 | all cars -13% (95%: -32 to +8), without the unusual drive +5%
+   constants from errors, training and target    last car 1.98 all 1.26 better 2/8 worst ratio 1.42 | all cars -10% (95%: -31 to +18), without the unusual drive +10%
+   constants in training only                    last car 2.20 all 1.62 better 1/8 worst ratio 1.28 | all cars +16% (95%: +8 to +20), without the unusual drive +12%
+   means of nodes subtracted (docs today)        last car 2.32 all 1.45 better 1/8 worst ratio 1.78 | all cars +4% (95%: -23 to +42), without the unusual drive +28%
+asta ridge 0.0001 first 60s, 8 drives
+   delays 4, one constant                        last car 2.04 all 1.41 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 1.77 all 1.18 better 4/8 worst ratio 1.06 | all cars -16% (95%: -33 to +1), without the unusual drive +1%
+   constants from errors, training and target    last car 1.87 all 1.22 better 4/8 worst ratio 1.24 | all cars -14% (95%: -31 to +9), without the unusual drive +3%
+   constants in training only                    last car 2.22 all 1.63 better 1/8 worst ratio 1.28 | all cars +16% (95%: +8 to +20), without the unusual drive +12%
+   means of nodes subtracted (docs today)        last car 1.92 all 1.25 better 2/8 worst ratio 1.31 | all cars -12% (95%: -31 to +13), without the unusual drive +7%
+asta ridge 0.0001 first 120s, 8 drives
+   delays 4, one constant                        last car 2.08 all 1.44 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 1.81 all 1.21 better 5/8 worst ratio 1.02 | all cars -16% (95%: -33 to +0), without the unusual drive -0%
+   constants from errors, training and target    last car 1.82 all 1.21 better 5/8 worst ratio 1.03 | all cars -16% (95%: -32 to +1), without the unusual drive -1%
+   constants in training only                    last car 2.26 all 1.66 better 1/8 worst ratio 1.27 | all cars +15% (95%: +8 to +19), without the unusual drive +12%
+   means of nodes subtracted (docs today)        last car 1.82 all 1.21 better 4/8 worst ratio 1.03 | all cars -16% (95%: -33 to +1), without the unusual drive -0%
+zala ridge 0.0001 first 30s, 19 drives
+   delays 4, one constant                        last car 0.69 all 0.57 better 0/19 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.74 all 0.58 better 8/19 worst ratio 1.75 | all cars +2% (95%: -3 to +8)
+   constants from errors, training and target    last car 0.64 all 0.54 better 14/19 worst ratio 1.34 | all cars -5% (95%: -8 to +0)
+   constants in training only                    last car 1.92 all 1.23 better 0/19 worst ratio 4.82 | all cars +117% (95%: +78 to +167)
+   means of nodes subtracted (docs today)        last car 0.72 all 0.60 better 7/19 worst ratio 2.21 | all cars +6% (95%: -6 to +20)
+zala ridge 0.0001 first 60s, 14 drives
+   delays 4, one constant                        last car 0.62 all 0.52 better 0/14 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.61 all 0.50 better 10/14 worst ratio 1.14 | all cars -5% (95%: -10 to -1)
+   constants from errors, training and target    last car 0.54 all 0.46 better 13/14 worst ratio 1.15 | all cars -11% (95%: -15 to -7)
+   constants in training only                    last car 2.18 all 1.33 better 0/14 worst ratio 5.21 | all cars +154% (95%: +113 to +217)
+   means of nodes subtracted (docs today)        last car 0.60 all 0.49 better 12/14 worst ratio 1.19 | all cars -7% (95%: -14 to -1)
+zala ridge 0.0001 first 120s, 8 drives
+   delays 4, one constant                        last car 0.55 all 0.49 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.50 all 0.45 better 7/8 worst ratio 1.04 | all cars -8% (95%: -21 to -1)
+   constants from errors, training and target    last car 0.48 all 0.44 better 8/8 worst ratio 1.00 | all cars -11% (95%: -22 to -5)
+   constants in training only                    last car 2.28 all 1.33 better 0/8 worst ratio 4.50 | all cars +171% (95%: +97 to +275)
+   means of nodes subtracted (docs today)        last car 0.47 all 0.44 better 8/8 worst ratio 1.00 | all cars -11% (95%: -21 to -5)
+strict ridge 0.0001 first 30s, 19 drives
+   delays 4, one constant                        last car 0.69 all 0.56 better 0/19 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.78 all 0.58 better 10/19 worst ratio 1.78 | all cars +3% (95%: -3 to +11)
+   constants from errors, training and target    last car 0.68 all 0.54 better 10/19 worst ratio 1.54 | all cars -4% (95%: -8 to +2)
+   constants in training only                    last car 1.46 all 0.99 better 0/19 worst ratio 3.70 | all cars +76% (95%: +54 to +108)
+   means of nodes subtracted (docs today)        last car 0.76 all 0.60 better 6/19 worst ratio 2.11 | all cars +7% (95%: -3 to +19)
+strict ridge 0.0001 first 60s, 14 drives
+   delays 4, one constant                        last car 0.66 all 0.54 better 0/14 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.67 all 0.52 better 11/14 worst ratio 1.19 | all cars -4% (95%: -10 to +2)
+   constants from errors, training and target    last car 0.65 all 0.50 better 12/14 worst ratio 1.14 | all cars -8% (95%: -13 to -3)
+   constants in training only                    last car 1.60 all 1.02 better 0/14 worst ratio 3.74 | all cars +88% (95%: +59 to +136)
+   means of nodes subtracted (docs today)        last car 0.72 all 0.52 better 10/14 worst ratio 1.19 | all cars -3% (95%: -11 to +3)
+strict ridge 0.0001 first 120s, 8 drives
+   delays 4, one constant                        last car 0.58 all 0.50 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.55 all 0.46 better 7/8 worst ratio 1.03 | all cars -8% (95%: -19 to -2)
+   constants from errors, training and target    last car 0.56 all 0.45 better 8/8 worst ratio 0.99 | all cars -10% (95%: -19 to -4)
+   constants in training only                    last car 1.69 all 1.03 better 0/8 worst ratio 3.80 | all cars +106% (95%: +51 to +185)
+   means of nodes subtracted (docs today)        last car 0.57 all 0.46 better 7/8 worst ratio 1.01 | all cars -8% (95%: -16 to -4)
+asta ridge 0.01 first 30s, 8 drives
+   delays 4, one constant                        last car 2.97 all 1.98 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 2.39 all 1.66 better 1/8 worst ratio 1.41 | all cars -16% (95%: -45 to +31), without the unusual drive +23%
+   constants from errors, training and target    last car 2.15 all 1.44 better 4/8 worst ratio 1.51 | all cars -28% (95%: -50 to +15), without the unusual drive +4%
+   constants in training only                    last car 3.08 all 2.02 better 2/8 worst ratio 1.06 | all cars +2% (95%: -8 to +5), without the unusual drive -2%
+   means of nodes subtracted (docs today)        last car 2.74 all 1.74 better 2/8 worst ratio 2.03 | all cars -12% (95%: -43 to +48), without the unusual drive +29%
+asta ridge 0.01 first 60s, 8 drives
+   delays 4, one constant                        last car 2.99 all 2.00 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 2.14 all 1.46 better 1/8 worst ratio 1.13 | all cars -27% (95%: -50 to +8), without the unusual drive +5%
+   constants from errors, training and target    last car 2.05 all 1.37 better 4/8 worst ratio 1.10 | all cars -32% (95%: -51 to +3), without the unusual drive -3%
+   constants in training only                    last car 3.10 all 2.04 better 2/8 worst ratio 1.06 | all cars +2% (95%: -8 to +5), without the unusual drive -3%
+   means of nodes subtracted (docs today)        last car 2.14 all 1.42 better 4/8 worst ratio 1.25 | all cars -29% (95%: -51 to +10), without the unusual drive +2%
+asta ridge 0.01 first 120s, 8 drives
+   delays 4, one constant                        last car 3.03 all 2.03 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0), without the unusual drive +0%
+   constants from errors, target only            last car 2.11 all 1.43 better 2/8 worst ratio 1.06 | all cars -29% (95%: -51 to +3), without the unusual drive +1%
+   constants from errors, training and target    last car 1.99 all 1.35 better 5/8 worst ratio 1.02 | all cars -34% (95%: -53 to -2), without the unusual drive -6%
+   constants in training only                    last car 3.14 all 2.06 better 2/8 worst ratio 1.05 | all cars +2% (95%: -8 to +5), without the unusual drive -3%
+   means of nodes subtracted (docs today)        last car 1.99 all 1.34 better 5/8 worst ratio 1.05 | all cars -34% (95%: -54 to -1), without the unusual drive -6%
+zala ridge 0.01 first 30s, 19 drives
+   delays 4, one constant                        last car 0.87 all 0.67 better 0/19 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.87 all 0.67 better 9/19 worst ratio 1.55 | all cars -0% (95%: -4 to +5)
+   constants from errors, training and target    last car 0.69 all 0.56 better 15/19 worst ratio 1.60 | all cars -17% (95%: -23 to -8)
+   constants in training only                    last car 1.56 all 1.10 better 0/19 worst ratio 4.14 | all cars +63% (95%: +40 to +102)
+   means of nodes subtracted (docs today)        last car 0.75 all 0.62 better 11/19 worst ratio 2.76 | all cars -7% (95%: -22 to +10)
+zala ridge 0.01 first 60s, 14 drives
+   delays 4, one constant                        last car 0.72 all 0.59 better 0/14 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.73 all 0.60 better 6/14 worst ratio 1.25 | all cars +0% (95%: -6 to +4)
+   constants from errors, training and target    last car 0.58 all 0.48 better 11/14 worst ratio 1.23 | all cars -19% (95%: -24 to -11)
+   constants in training only                    last car 1.69 all 1.07 better 0/14 worst ratio 4.97 | all cars +80% (95%: +46 to +140)
+   means of nodes subtracted (docs today)        last car 0.64 all 0.51 better 11/14 worst ratio 1.24 | all cars -15% (95%: -23 to -4)
+zala ridge 0.01 first 120s, 8 drives
+   delays 4, one constant                        last car 0.56 all 0.52 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.55 all 0.49 better 6/8 worst ratio 1.04 | all cars -6% (95%: -8 to -1)
+   constants from errors, training and target    last car 0.47 all 0.43 better 7/8 worst ratio 1.04 | all cars -17% (95%: -20 to -13)
+   constants in training only                    last car 1.75 all 1.06 better 0/8 worst ratio 4.16 | all cars +103% (95%: +49 to +211)
+   means of nodes subtracted (docs today)        last car 0.46 all 0.43 better 7/8 worst ratio 1.02 | all cars -17% (95%: -20 to -11)
+strict ridge 0.01 first 30s, 19 drives
+   delays 4, one constant                        last car 0.83 all 0.64 better 0/19 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.83 all 0.64 better 9/19 worst ratio 1.41 | all cars -0% (95%: -4 to +5)
+   constants from errors, training and target    last car 0.71 all 0.56 better 10/19 worst ratio 2.02 | all cars -13% (95%: -22 to -1)
+   constants in training only                    last car 1.80 all 1.27 better 1/19 worst ratio 5.56 | all cars +98% (95%: +65 to +148)
+   means of nodes subtracted (docs today)        last car 0.79 all 0.62 better 9/19 worst ratio 2.91 | all cars -3% (95%: -18 to +16)
+strict ridge 0.01 first 60s, 14 drives
+   delays 4, one constant                        last car 0.69 all 0.57 better 0/14 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.70 all 0.57 better 7/14 worst ratio 1.20 | all cars +0% (95%: -6 to +3)
+   constants from errors, training and target    last car 0.65 all 0.50 better 7/14 worst ratio 1.40 | all cars -13% (95%: -24 to +3)
+   constants in training only                    last car 1.67 all 1.11 better 1/14 worst ratio 4.86 | all cars +94% (95%: +38 to +175)
+   means of nodes subtracted (docs today)        last car 0.73 all 0.53 better 6/14 worst ratio 1.32 | all cars -7% (95%: -21 to +10)
+strict ridge 0.01 first 120s, 8 drives
+   delays 4, one constant                        last car 0.54 all 0.51 better 0/8 worst ratio 1.00 | all cars +0% (95%: +0 to +0)
+   constants from errors, target only            last car 0.53 all 0.48 better 6/8 worst ratio 1.01 | all cars -6% (95%: -11 to -2)
+   constants from errors, training and target    last car 0.56 all 0.45 better 5/8 worst ratio 1.13 | all cars -12% (95%: -19 to -3)
+   constants in training only                    last car 1.72 all 1.13 better 0/8 worst ratio 4.85 | all cars +123% (95%: +50 to +231)
+   means of nodes subtracted (docs today)        last car 0.57 all 0.46 better 5/8 worst ratio 1.16 | all cars -10% (95%: -17 to +0)

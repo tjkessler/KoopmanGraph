@@ -1,0 +1,22 @@
+PEMS07, 150 sensors, mean absolute error over 12 steps, weekly profile removed
+   sensors drawn with seed 0 {'one step': 19.027, 'whole forecast': 19.015}
+   sensors drawn with seed 1 {'one step': 20.805, 'whole forecast': 20.79}
+   sensors drawn with seed 2 {'one step': 21.39, 'whole forecast': 21.367}
+simulated, noise 0.01: median relative squared error on unseen graphs of twice the size, and failures (error above 1)
+   diffusion  {'one step': '0.000662 (0)', 'one step, noise corrected': '0.000567 (0)', 'rates': '2.6e-05 (0)', 'whole forecast, 5 steps': '0.000547 (0)', 'whole forecast, 20 steps': '0.000658 (0)'}
+   kuramoto   {'one step': '0.0184 (0)', 'one step, noise corrected': '0.0151 (0)', 'rates': '0.00883 (0)', 'whole forecast, 5 steps': '0.012 (0)', 'whole forecast, 20 steps': '0.013 (0)'}
+   radiation  {'one step': '0.0274 (0)', 'one step, noise corrected': '0.0383 (0)', 'rates': '0.0333 (0)', 'whole forecast, 5 steps': '0.027 (0)', 'whole forecast, 20 steps': '0.0251 (0)'}
+   swing      {'one step': '0.00777 (0)', 'one step, noise corrected': '0.00819 (0)', 'rates': '0.00161 (0)', 'whole forecast, 5 steps': '0.00249 (0)', 'whole forecast, 20 steps': '0.00221 (0)'}
+   circuit    {'one step': '0.00195 (0)', 'one step, noise corrected': '0.00185 (0)', 'rates': '0.000265 (0)', 'whole forecast, 5 steps': '0.00153 (0)', 'whole forecast, 20 steps': '0.00176 (0)'}
+simulated, noise 0.05: median relative squared error on unseen graphs of twice the size, and failures (error above 1)
+   diffusion  {'one step': '0.00131 (0)', 'one step, noise corrected': '0.00134 (0)', 'rates': '0.000653 (0)', 'whole forecast, 5 steps': '0.00125 (0)', 'whole forecast, 20 steps': '0.00137 (0)'}
+   kuramoto   {'one step': '0.0181 (0)', 'one step, noise corrected': '0.0152 (0)', 'rates': '0.00949 (0)', 'whole forecast, 5 steps': '0.0122 (0)', 'whole forecast, 20 steps': '0.0134 (0)'}
+   radiation  {'one step': '0.028 (0)', 'one step, noise corrected': '0.0401 (0)', 'rates': '0.036 (0)', 'whole forecast, 5 steps': '0.0291 (0)', 'whole forecast, 20 steps': '0.0259 (0)'}
+   swing      {'one step': '0.0162 (0)', 'one step, noise corrected': '0.0118 (0)', 'rates': '0.00621 (0)', 'whole forecast, 5 steps': '0.00696 (0)', 'whole forecast, 20 steps': '0.00646 (0)'}
+   circuit    {'one step': '0.00453 (0)', 'one step, noise corrected': '0.00356 (0)', 'rates': '0.00208 (0)', 'whole forecast, 5 steps': '0.00334 (0)', 'whole forecast, 20 steps': '0.0035 (0)'}
+simulated, noise 0.1: median relative squared error on unseen graphs of twice the size, and failures (error above 1)
+   diffusion  {'one step': '0.00488 (0)', 'one step, noise corrected': '0.00327 (0)', 'rates': '0.00261 (0)', 'whole forecast, 5 steps': '0.00307 (0)', 'whole forecast, 20 steps': '0.00326 (0)'}
+   kuramoto   {'one step': '0.0187 (0)', 'one step, noise corrected': '0.0162 (0)', 'rates': '0.0111 (0)', 'whole forecast, 5 steps': '0.0137 (0)', 'whole forecast, 20 steps': '0.0148 (0)'}
+   radiation  {'one step': '0.029 (0)', 'one step, noise corrected': '0.0439 (0)', 'rates': '0.0414 (0)', 'whole forecast, 5 steps': '0.0315 (0)', 'whole forecast, 20 steps': '0.0287 (0)'}
+   swing      {'one step': '0.073 (0)', 'one step, noise corrected': '0.0231 (0)', 'rates': '0.0209 (0)', 'whole forecast, 5 steps': '0.0229 (0)', 'whole forecast, 20 steps': '0.0202 (0)'}
+   circuit    {'one step': '0.0194 (0)', 'one step, noise corrected': '0.00893 (0)', 'rates': '0.00805 (0)', 'whole forecast, 5 steps': '0.0096 (0)', 'whole forecast, 20 steps': '0.00935 (0)'}

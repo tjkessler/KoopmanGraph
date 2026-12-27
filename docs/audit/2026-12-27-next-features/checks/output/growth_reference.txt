@@ -1,0 +1,8 @@
+(family: 'str', nodes: 'int', seed: 'int') -> 'np.ndarray'
+360 runs of 360
+all sensors : 0 failed forecasts (error above 1): warned today 0, proposed 0 | 180 good: false alarms today 0, proposed 0
+    error above 10: 0 today 0 proposed 0
+    false alarms: []
+hub without sensor : 1 failed forecasts (error above 1): warned today 0, proposed 1 | 179 good: false alarms today 0, proposed 0
+    error above 10: 1 today 0 proposed 1
+    false alarms: []

@@ -1,0 +1,225 @@
+
+asta ridge 1e-06 burn-in 60s, 8 drives, source 114 min
+  unadapted       last  2.23 all  1.54 gap  7.99 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  1.65 all  1.14 gap  5.62 | gain all cars   25.8% (-1 to 41), without outlier   -0.6% | better on 5/8 worst ratio 1.05
+  offset per car  last  1.60 all  1.09 gap  5.03 | gain all cars   28.8% (-2 to 47), without outlier   -1.1% | better on 1/8 worst ratio 1.04
+  w=0.003         last  1.94 all  1.32 gap  5.59 | gain all cars   14.2% (-45 to 44), without outlier  -27.4% | better on 4/8 worst ratio 1.89
+  w=0.01          last  1.73 all  1.17 gap  4.94 | gain all cars   23.6% (-23 to 47), without outlier  -10.8% | better on 5/8 worst ratio 1.53
+  w=0.03          last  1.65 all  1.12 gap  4.80 | gain all cars   26.8% (-10 to 46), without outlier   -3.4% | better on 5/8 worst ratio 1.28
+  w=0.1           last  1.69 all  1.17 gap  5.28 | gain all cars   23.9% (-3 to 38), without outlier   -0.8% | better on 5/8 worst ratio 1.11
+  w=0.3           last  1.84 all  1.28 gap  6.16 | gain all cars   16.5% (-1 to 25), without outlier   -0.2% | better on 5/8 worst ratio 1.04
+  w=1             last  2.02 all  1.40 gap  7.05 | gain all cars    8.5% (-0 to 13), without outlier   -0.1% | better on 5/8 worst ratio 1.01
+  source=1x       last  1.74 all  1.18 gap  4.98 | gain all cars   23.0% (-24 to 47), without outlier  -11.7% | better on 5/8 worst ratio 1.56
+  source=3x       last  1.65 all  1.12 gap  4.78 | gain all cars   26.9% (-11 to 46), without outlier   -3.6% | better on 5/8 worst ratio 1.30
+  source=10x      last  1.68 all  1.16 gap  5.20 | gain all cars   24.5% (-4 to 39), without outlier   -0.8% | better on 5/8 worst ratio 1.12
+  own only        last  5.62 all  3.47 gap 23.52 | gain all cars -125.8% (-368 to -3), without outlier -254.6% | better on 1/8 worst ratio 6.96
+
+asta ridge 1e-06 burn-in 120s, 8 drives, source 114 min
+  unadapted       last  2.27 all  1.56 gap  8.10 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  1.68 all  1.16 gap  5.68 | gain all cars   25.8% (-0 to 41), without outlier   -0.0% | better on 6/8 worst ratio 1.02
+  offset per car  last  1.62 all  1.10 gap  4.76 | gain all cars   29.3% (-0 to 48), without outlier    0.0% | better on 5/8 worst ratio 1.02
+  w=0.003         last  1.88 all  1.28 gap  5.37 | gain all cars   17.9% (-33 to 45), without outlier  -21.0% | better on 4/8 worst ratio 1.61
+  w=0.01          last  1.73 all  1.18 gap  4.90 | gain all cars   24.7% (-18 to 48), without outlier   -8.1% | better on 5/8 worst ratio 1.41
+  w=0.03          last  1.66 all  1.13 gap  4.75 | gain all cars   27.6% (-8 to 47), without outlier   -2.5% | better on 5/8 worst ratio 1.24
+  w=0.1           last  1.67 all  1.14 gap  4.94 | gain all cars   26.9% (-3 to 44), without outlier   -0.6% | better on 5/8 worst ratio 1.10
+  w=0.3           last  1.76 all  1.22 gap  5.60 | gain all cars   21.8% (-1 to 35), without outlier   -0.2% | better on 5/8 worst ratio 1.04
+  w=1             last  1.95 all  1.36 gap  6.62 | gain all cars   13.1% (-0 to 20), without outlier   -0.0% | better on 5/8 worst ratio 1.01
+  source=1x       last  1.68 all  1.14 gap  4.78 | gain all cars   26.8% (-11 to 48), without outlier   -4.2% | better on 5/8 worst ratio 1.31
+  source=3x       last  1.65 all  1.13 gap  4.78 | gain all cars   27.8% (-5 to 46), without outlier   -1.1% | better on 5/8 worst ratio 1.16
+  source=10x      last  1.71 all  1.18 gap  5.23 | gain all cars   24.7% (-2 to 40), without outlier   -0.2% | better on 5/8 worst ratio 1.06
+  own only        last  2.85 all  2.10 gap 13.63 | gain all cars  -34.3% (-131 to 26), without outlier -107.1% | better on 1/8 worst ratio 2.78
+
+asta ridge 1e-06 burn-in 300s, 8 drives, source 114 min
+  unadapted       last  2.38 all  1.64 gap  8.46 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  1.79 all  1.24 gap  6.03 | gain all cars   24.5% (-0 to 40), without outlier    0.0% | better on 5/8 worst ratio 1.02
+  offset per car  last  1.73 all  1.18 gap  5.05 | gain all cars   28.1% (-0 to 47), without outlier    0.1% | better on 5/8 worst ratio 1.01
+  w=0.003         last  1.93 all  1.31 gap  5.25 | gain all cars   19.7% (-24 to 46), without outlier  -16.7% | better on 2/8 worst ratio 1.31
+  w=0.01          last  1.81 all  1.23 gap  4.96 | gain all cars   24.8% (-11 to 47), without outlier   -6.4% | better on 4/8 worst ratio 1.20
+  w=0.03          last  1.75 all  1.19 gap  4.90 | gain all cars   27.5% (-4 to 47), without outlier   -0.8% | better on 5/8 worst ratio 1.14
+  w=0.1           last  1.74 all  1.19 gap  5.02 | gain all cars   27.5% (-1 to 45), without outlier    0.4% | better on 5/8 worst ratio 1.07
+  w=0.3           last  1.78 all  1.22 gap  5.32 | gain all cars   25.4% (-0 to 41), without outlier    0.3% | better on 5/8 worst ratio 1.03
+  w=1             last  1.91 all  1.32 gap  6.13 | gain all cars   19.2% (-0 to 31), without outlier    0.1% | better on 5/8 worst ratio 1.01
+  source=1x       last  1.74 all  1.18 gap  4.92 | gain all cars   27.8% (-3 to 46), without outlier    0.1% | better on 5/8 worst ratio 1.11
+  source=3x       last  1.75 all  1.19 gap  5.07 | gain all cars   27.2% (-1 to 45), without outlier    0.5% | better on 5/8 worst ratio 1.05
+  source=10x      last  1.81 all  1.25 gap  5.55 | gain all cars   23.8% (-0 to 38), without outlier    0.2% | better on 5/8 worst ratio 1.02
+  own only        last  2.53 all  1.72 gap  8.19 | gain all cars   -5.1% (-63 to 27), without outlier  -50.1% | better on 1/8 worst ratio 1.89
+
+zala ridge 1e-06 burn-in 60s, 14 drives, source 117 min
+  unadapted       last  0.66 all  0.53 gap  2.28 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/14 worst ratio 1.00
+  offset shared   last  0.65 all  0.49 gap  2.28 | gain all cars    6.4% (1 to 12), without outlier    6.4% | better on 10/14 worst ratio 1.23
+  offset per car  last  0.65 all  0.49 gap  2.22 | gain all cars    7.0% (1 to 13), without outlier    7.0% | better on 10/14 worst ratio 1.11
+  w=0.003         last  0.55 all  0.48 gap  2.16 | gain all cars    9.6% (1 to 18), without outlier    9.6% | better on 10/14 worst ratio 1.14
+  w=0.01          last  0.56 all  0.48 gap  2.17 | gain all cars   10.1% (3 to 17), without outlier   10.1% | better on 10/14 worst ratio 1.14
+  w=0.03          last  0.58 all  0.48 gap  2.21 | gain all cars    8.8% (4 to 15), without outlier    8.8% | better on 10/14 worst ratio 1.07
+  w=0.1           last  0.60 all  0.50 gap  2.24 | gain all cars    5.8% (3 to 9), without outlier    5.8% | better on 11/14 worst ratio 1.01
+  w=0.3           last  0.63 all  0.51 gap  2.26 | gain all cars    2.9% (2 to 5), without outlier    2.9% | better on 13/14 worst ratio 1.00
+  w=1             last  0.65 all  0.52 gap  2.27 | gain all cars    1.1% (1 to 2), without outlier    1.1% | better on 13/14 worst ratio 1.00
+  source=1x       last  0.56 all  0.48 gap  2.19 | gain all cars    9.7% (4 to 17), without outlier    9.7% | better on 10/14 worst ratio 1.12
+  source=3x       last  0.59 all  0.49 gap  2.22 | gain all cars    7.8% (4 to 13), without outlier    7.8% | better on 10/14 worst ratio 1.04
+  source=10x      last  0.62 all  0.50 gap  2.25 | gain all cars    4.5% (2 to 7), without outlier    4.5% | better on 11/14 worst ratio 1.00
+  own only        last  0.67 all  0.54 gap  2.45 | gain all cars   -1.4% (-11 to 10), without outlier   -1.4% | better on 7/14 worst ratio 1.36
+
+zala ridge 1e-06 burn-in 120s, 8 drives, source 117 min
+  unadapted       last  0.61 all  0.50 gap  2.11 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  0.51 all  0.45 gap  2.05 | gain all cars   11.6% (5 to 21), without outlier   11.6% | better on 8/8 worst ratio 1.00
+  offset per car  last  0.52 all  0.45 gap  1.86 | gain all cars   11.7% (3 to 25), without outlier   11.7% | better on 6/8 worst ratio 1.04
+  w=0.003         last  0.56 all  0.45 gap  2.01 | gain all cars   10.1% (3 to 23), without outlier   10.1% | better on 6/8 worst ratio 1.04
+  w=0.01          last  0.55 all  0.45 gap  2.00 | gain all cars   10.3% (3 to 23), without outlier   10.3% | better on 6/8 worst ratio 1.03
+  w=0.03          last  0.53 all  0.45 gap  2.02 | gain all cars   10.3% (3 to 21), without outlier   10.3% | better on 6/8 worst ratio 1.02
+  w=0.1           last  0.54 all  0.46 gap  2.05 | gain all cars    8.4% (3 to 17), without outlier    8.4% | better on 6/8 worst ratio 1.01
+  w=0.3           last  0.57 all  0.48 gap  2.08 | gain all cars    5.1% (2 to 10), without outlier    5.1% | better on 6/8 worst ratio 1.00
+  w=1             last  0.59 all  0.49 gap  2.10 | gain all cars    2.1% (1 to 4), without outlier    2.1% | better on 6/8 worst ratio 1.00
+  source=1x       last  0.53 all  0.45 gap  2.02 | gain all cars   10.3% (4 to 21), without outlier   10.3% | better on 6/8 worst ratio 1.02
+  source=3x       last  0.54 all  0.46 gap  2.05 | gain all cars    8.5% (3 to 17), without outlier    8.5% | better on 6/8 worst ratio 1.01
+  source=10x      last  0.57 all  0.48 gap  2.08 | gain all cars    4.9% (2 to 9), without outlier    4.9% | better on 6/8 worst ratio 1.00
+  own only        last  0.58 all  0.46 gap  2.14 | gain all cars    8.6% (2 to 19), without outlier    8.6% | better on 7/8 worst ratio 1.09
+
+asta ridge 0.0001 burn-in 60s, 8 drives, source 114 min
+  unadapted       last  2.04 all  1.41 gap  7.03 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  1.82 all  1.24 gap  6.26 | gain all cars   12.0% (-2 to 25), without outlier   -1.3% | better on 4/8 worst ratio 1.07
+  offset per car  last  1.77 all  1.18 gap  5.47 | gain all cars   16.1% (-2 to 33), without outlier   -0.6% | better on 4/8 worst ratio 1.06
+  w=0.003         last  2.03 all  1.38 gap  5.90 | gain all cars    2.1% (-41 to 31), without outlier  -21.8% | better on 3/8 worst ratio 1.90
+  w=0.01          last  1.85 all  1.25 gap  5.25 | gain all cars   11.3% (-21 to 33), without outlier   -7.6% | better on 5/8 worst ratio 1.60
+  w=0.03          last  1.78 all  1.20 gap  5.16 | gain all cars   15.0% (-10 to 33), without outlier   -1.4% | better on 5/8 worst ratio 1.34
+  w=0.1           last  1.79 all  1.22 gap  5.59 | gain all cars   13.4% (-4 to 27), without outlier   -0.2% | better on 5/8 worst ratio 1.14
+  w=0.3           last  1.86 all  1.29 gap  6.18 | gain all cars    8.9% (-1 to 17), without outlier   -0.1% | better on 6/8 worst ratio 1.05
+  w=1             last  1.95 all  1.35 gap  6.66 | gain all cars    4.3% (-0 to 8), without outlier   -0.0% | better on 6/8 worst ratio 1.02
+  source=1x       last  1.86 all  1.26 gap  5.28 | gain all cars   10.6% (-23 to 32), without outlier   -8.7% | better on 5/8 worst ratio 1.62
+  source=3x       last  1.77 all  1.20 gap  5.12 | gain all cars   15.1% (-11 to 33), without outlier   -1.4% | better on 5/8 worst ratio 1.35
+  source=10x      last  1.79 all  1.22 gap  5.52 | gain all cars   13.9% (-4 to 28), without outlier   -0.0% | better on 5/8 worst ratio 1.15
+  own only        last  4.55 all  2.89 gap 18.61 | gain all cars -104.6% (-220 to -19), without outlier -162.6% | better on 1/8 worst ratio 4.36
+
+asta ridge 0.0001 burn-in 120s, 8 drives, source 114 min
+  unadapted       last  2.08 all  1.44 gap  7.16 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  1.85 all  1.26 gap  6.33 | gain all cars   12.3% (-1 to 24), without outlier   -0.2% | better on 5/8 worst ratio 1.02
+  offset per car  last  1.81 all  1.21 gap  5.24 | gain all cars   16.3% (-0 to 33), without outlier    0.1% | better on 5/8 worst ratio 1.02
+  w=0.003         last  1.96 all  1.34 gap  5.64 | gain all cars    6.8% (-27 to 32), without outlier  -15.4% | better on 3/8 worst ratio 1.61
+  w=0.01          last  1.84 all  1.25 gap  5.15 | gain all cars   13.5% (-15 to 33), without outlier   -4.3% | better on 5/8 worst ratio 1.44
+  w=0.03          last  1.80 all  1.21 gap  5.11 | gain all cars   15.9% (-6 to 33), without outlier   -0.1% | better on 5/8 worst ratio 1.28
+  w=0.1           last  1.82 all  1.22 gap  5.37 | gain all cars   15.1% (-3 to 30), without outlier    0.1% | better on 5/8 worst ratio 1.13
+  w=0.3           last  1.86 all  1.27 gap  5.87 | gain all cars   12.1% (-1 to 24), without outlier    0.0% | better on 6/8 worst ratio 1.05
+  w=1             last  1.95 all  1.34 gap  6.50 | gain all cars    6.8% (-0 to 13), without outlier   -0.0% | better on 6/8 worst ratio 1.02
+  source=1x       last  1.81 all  1.22 gap  5.06 | gain all cars   15.4% (-10 to 33), without outlier   -1.0% | better on 5/8 worst ratio 1.35
+  source=3x       last  1.80 all  1.21 gap  5.18 | gain all cars   16.0% (-5 to 32), without outlier    0.5% | better on 5/8 worst ratio 1.19
+  source=10x      last  1.83 all  1.24 gap  5.60 | gain all cars   13.9% (-2 to 27), without outlier    0.2% | better on 5/8 worst ratio 1.08
+  own only        last  3.15 all  2.10 gap 13.09 | gain all cars  -45.6% (-105 to 1), without outlier  -79.8% | better on 1/8 worst ratio 2.40
+
+asta ridge 0.0001 burn-in 300s, 8 drives, source 114 min
+  unadapted       last  2.21 all  1.53 gap  7.56 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  1.99 all  1.36 gap  6.75 | gain all cars   11.1% (-0 to 22), without outlier    0.0% | better on 6/8 worst ratio 1.01
+  offset per car  last  1.94 all  1.30 gap  5.60 | gain all cars   15.2% (-0 to 31), without outlier    0.1% | better on 5/8 worst ratio 1.01
+  w=0.003         last  1.99 all  1.36 gap  5.36 | gain all cars   10.6% (-17 to 35), without outlier   -9.7% | better on 4/8 worst ratio 1.26
+  w=0.01          last  1.92 all  1.30 gap  5.15 | gain all cars   14.7% (-8 to 34), without outlier   -2.4% | better on 5/8 worst ratio 1.19
+  w=0.03          last  1.90 all  1.28 gap  5.27 | gain all cars   16.2% (-2 to 32), without outlier    1.2% | better on 5/8 worst ratio 1.14
+  w=0.1           last  1.93 all  1.29 gap  5.54 | gain all cars   15.3% (-1 to 30), without outlier    0.8% | better on 5/8 worst ratio 1.08
+  w=0.3           last  1.95 all  1.32 gap  5.84 | gain all cars   13.8% (-1 to 28), without outlier    0.3% | better on 5/8 worst ratio 1.04
+  w=1             last  2.01 all  1.37 gap  6.40 | gain all cars   10.2% (-0 to 21), without outlier    0.1% | better on 5/8 worst ratio 1.01
+  source=1x       last  1.91 all  1.28 gap  5.34 | gain all cars   16.2% (-2 to 32), without outlier    1.5% | better on 5/8 worst ratio 1.12
+  source=3x       last  1.93 all  1.30 gap  5.60 | gain all cars   15.1% (-1 to 30), without outlier    0.8% | better on 5/8 worst ratio 1.06
+  source=10x      last  1.97 all  1.33 gap  6.00 | gain all cars   12.9% (-0 to 26), without outlier    0.2% | better on 5/8 worst ratio 1.02
+  own only        last  2.69 all  1.80 gap  9.63 | gain all cars  -17.7% (-45 to -2), without outlier  -30.7% | better on 2/8 worst ratio 1.89
+
+zala ridge 0.0001 burn-in 60s, 14 drives, source 117 min
+  unadapted       last  0.62 all  0.52 gap  2.27 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/14 worst ratio 1.00
+  offset shared   last  0.61 all  0.50 gap  2.26 | gain all cars    5.3% (1 to 10), without outlier    5.3% | better on 10/14 worst ratio 1.08
+  offset per car  last  0.61 all  0.50 gap  2.21 | gain all cars    5.2% (1 to 10), without outlier    5.2% | better on 10/14 worst ratio 1.14
+  w=0.003         last  0.53 all  0.47 gap  2.17 | gain all cars   10.0% (5 to 15), without outlier   10.0% | better on 12/14 worst ratio 1.11
+  w=0.01          last  0.54 all  0.47 gap  2.19 | gain all cars    9.3% (5 to 14), without outlier    9.3% | better on 13/14 worst ratio 1.06
+  w=0.03          last  0.55 all  0.48 gap  2.22 | gain all cars    7.5% (5 to 11), without outlier    7.5% | better on 13/14 worst ratio 1.02
+  w=0.1           last  0.57 all  0.50 gap  2.24 | gain all cars    4.7% (3 to 7), without outlier    4.7% | better on 14/14 worst ratio 1.00
+  w=0.3           last  0.59 all  0.51 gap  2.25 | gain all cars    2.2% (2 to 3), without outlier    2.2% | better on 14/14 worst ratio 1.00
+  w=1             last  0.61 all  0.52 gap  2.26 | gain all cars    0.8% (1 to 1), without outlier    0.8% | better on 14/14 worst ratio 1.00
+  source=1x       last  0.54 all  0.48 gap  2.20 | gain all cars    8.7% (5 to 13), without outlier    8.7% | better on 13/14 worst ratio 1.04
+  source=3x       last  0.56 all  0.49 gap  2.23 | gain all cars    6.6% (5 to 9), without outlier    6.6% | better on 13/14 worst ratio 1.01
+  source=10x      last  0.58 all  0.50 gap  2.25 | gain all cars    3.6% (3 to 5), without outlier    3.6% | better on 14/14 worst ratio 0.99
+  own only        last  0.60 all  0.51 gap  2.38 | gain all cars    2.9% (-5 to 9), without outlier    2.9% | better on 10/14 worst ratio 1.58
+
+zala ridge 0.0001 burn-in 120s, 8 drives, source 117 min
+  unadapted       last  0.55 all  0.49 gap  2.12 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  0.49 all  0.45 gap  2.09 | gain all cars    8.0% (3 to 16), without outlier    8.0% | better on 7/8 worst ratio 1.00
+  offset per car  last  0.50 all  0.45 gap  1.84 | gain all cars    8.1% (1 to 21), without outlier    8.1% | better on 7/8 worst ratio 1.04
+  w=0.003         last  0.52 all  0.45 gap  2.01 | gain all cars    8.7% (4 to 17), without outlier    8.7% | better on 7/8 worst ratio 1.00
+  w=0.01          last  0.51 all  0.45 gap  2.00 | gain all cars    8.7% (5 to 18), without outlier    8.7% | better on 8/8 worst ratio 0.98
+  w=0.03          last  0.50 all  0.45 gap  2.03 | gain all cars    8.0% (4 to 17), without outlier    8.0% | better on 8/8 worst ratio 0.98
+  w=0.1           last  0.50 all  0.46 gap  2.07 | gain all cars    6.1% (3 to 12), without outlier    6.1% | better on 8/8 worst ratio 1.00
+  w=0.3           last  0.52 all  0.47 gap  2.10 | gain all cars    3.6% (2 to 7), without outlier    3.6% | better on 8/8 worst ratio 1.00
+  w=1             last  0.54 all  0.48 gap  2.11 | gain all cars    1.5% (1 to 3), without outlier    1.5% | better on 8/8 worst ratio 1.00
+  source=1x       last  0.50 all  0.45 gap  2.03 | gain all cars    8.0% (4 to 17), without outlier    8.0% | better on 8/8 worst ratio 0.98
+  source=3x       last  0.50 all  0.46 gap  2.07 | gain all cars    6.2% (3 to 13), without outlier    6.2% | better on 8/8 worst ratio 1.00
+  source=10x      last  0.52 all  0.47 gap  2.10 | gain all cars    3.5% (1 to 7), without outlier    3.5% | better on 8/8 worst ratio 1.00
+  own only        last  0.54 all  0.45 gap  2.14 | gain all cars    8.0% (3 to 13), without outlier    8.0% | better on 7/8 worst ratio 1.03
+
+asta ridge 0.01 burn-in 60s, 8 drives, source 114 min
+  unadapted       last  3.00 all  2.00 gap 11.01 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  2.14 all  1.45 gap  6.87 | gain all cars   27.5% (-7 to 50), without outlier   -4.6% | better on 2/8 worst ratio 1.12
+  offset per car  last  2.14 all  1.46 gap  6.61 | gain all cars   27.2% (-7 to 50), without outlier   -5.1% | better on 1/8 worst ratio 1.13
+  w=0.003         last  2.16 all  1.51 gap  6.04 | gain all cars   24.5% (-21 to 53), without outlier  -11.9% | better on 3/8 worst ratio 1.32
+  w=0.01          last  2.12 all  1.47 gap  6.01 | gain all cars   26.7% (-14 to 53), without outlier   -8.0% | better on 3/8 worst ratio 1.25
+  w=0.03          last  2.10 all  1.45 gap  6.21 | gain all cars   27.5% (-9 to 51), without outlier   -4.7% | better on 3/8 worst ratio 1.17
+  w=0.1           last  2.18 all  1.50 gap  6.99 | gain all cars   25.2% (-4 to 43), without outlier   -1.9% | better on 4/8 worst ratio 1.08
+  w=0.3           last  2.37 all  1.62 gap  8.28 | gain all cars   19.3% (-1 to 31), without outlier   -0.6% | better on 4/8 worst ratio 1.03
+  w=1             last  2.63 all  1.78 gap  9.71 | gain all cars   11.1% (-0 to 17), without outlier   -0.1% | better on 4/8 worst ratio 1.01
+  source=1x       last  2.12 all  1.47 gap  5.98 | gain all cars   26.6% (-15 to 53), without outlier   -8.2% | better on 3/8 worst ratio 1.25
+  source=3x       last  2.10 all  1.45 gap  6.15 | gain all cars   27.6% (-9 to 51), without outlier   -5.0% | better on 3/8 worst ratio 1.17
+  source=10x      last  2.16 all  1.49 gap  6.88 | gain all cars   25.6% (-4 to 44), without outlier   -2.0% | better on 4/8 worst ratio 1.08
+  own only        last  2.66 all  1.97 gap  6.98 | gain all cars    1.6% (-60 to 38), without outlier  -45.7% | better on 2/8 worst ratio 1.77
+
+asta ridge 0.01 burn-in 120s, 8 drives, source 114 min
+  unadapted       last  3.04 all  2.03 gap 11.16 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  2.12 all  1.44 gap  6.73 | gain all cars   29.3% (-2 to 51), without outlier   -1.2% | better on 2/8 worst ratio 1.05
+  offset per car  last  2.12 all  1.44 gap  6.23 | gain all cars   29.4% (-3 to 51), without outlier   -1.4% | better on 2/8 worst ratio 1.06
+  w=0.003         last  2.26 all  1.58 gap  6.08 | gain all cars   22.2% (-23 to 51), without outlier  -14.9% | better on 3/8 worst ratio 1.30
+  w=0.01          last  2.20 all  1.52 gap  6.09 | gain all cars   25.3% (-17 to 52), without outlier  -10.0% | better on 3/8 worst ratio 1.25
+  w=0.03          last  2.15 all  1.48 gap  6.14 | gain all cars   27.3% (-10 to 53), without outlier   -5.9% | better on 2/8 worst ratio 1.17
+  w=0.1           last  2.15 all  1.48 gap  6.49 | gain all cars   27.4% (-4 to 49), without outlier   -2.3% | better on 2/8 worst ratio 1.08
+  w=0.3           last  2.26 all  1.55 gap  7.45 | gain all cars   23.7% (-1 to 39), without outlier   -0.7% | better on 3/8 worst ratio 1.03
+  w=1             last  2.51 all  1.70 gap  8.98 | gain all cars   16.2% (-0 to 26), without outlier   -0.2% | better on 3/8 worst ratio 1.01
+  source=1x       last  2.17 all  1.50 gap  6.09 | gain all cars   26.5% (-13 to 53), without outlier   -7.7% | better on 3/8 worst ratio 1.20
+  source=3x       last  2.13 all  1.47 gap  6.23 | gain all cars   27.8% (-7 to 51), without outlier   -3.9% | better on 2/8 worst ratio 1.12
+  source=10x      last  2.19 all  1.51 gap  6.93 | gain all cars   25.9% (-2 to 44), without outlier   -1.3% | better on 3/8 worst ratio 1.05
+  own only        last  2.80 all  2.04 gap  6.62 | gain all cars   -0.4% (-63 to 36), without outlier  -47.7% | better on 2/8 worst ratio 1.92
+
+asta ridge 0.01 burn-in 300s, 8 drives, source 114 min
+  unadapted       last  3.19 all  2.13 gap 11.66 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  2.25 all  1.52 gap  7.05 | gain all cars   28.6% (-1 to 50), without outlier   -0.2% | better on 4/8 worst ratio 1.02
+  offset per car  last  2.24 all  1.52 gap  6.52 | gain all cars   28.9% (-1 to 51), without outlier   -0.2% | better on 4/8 worst ratio 1.02
+  w=0.003         last  2.45 all  1.70 gap  6.56 | gain all cars   20.2% (-24 to 49), without outlier  -15.2% | better on 3/8 worst ratio 1.37
+  w=0.01          last  2.43 all  1.67 gap  6.52 | gain all cars   21.5% (-19 to 49), without outlier  -13.3% | better on 3/8 worst ratio 1.28
+  w=0.03          last  2.36 all  1.62 gap  6.55 | gain all cars   24.0% (-12 to 50), without outlier   -9.1% | better on 1/8 worst ratio 1.17
+  w=0.1           last  2.29 all  1.57 gap  6.61 | gain all cars   26.5% (-5 to 49), without outlier   -3.9% | better on 1/8 worst ratio 1.07
+  w=0.3           last  2.30 all  1.58 gap  7.03 | gain all cars   25.9% (-2 to 46), without outlier   -1.4% | better on 2/8 worst ratio 1.03
+  w=1             last  2.46 all  1.68 gap  8.21 | gain all cars   21.2% (-1 to 35), without outlier   -0.4% | better on 3/8 worst ratio 1.01
+  source=1x       last  2.33 all  1.60 gap  6.55 | gain all cars   25.1% (-9 to 50), without outlier   -7.1% | better on 1/8 worst ratio 1.13
+  source=3x       last  2.28 all  1.56 gap  6.68 | gain all cars   26.6% (-4 to 50), without outlier   -3.1% | better on 1/8 worst ratio 1.05
+  source=10x      last  2.34 all  1.61 gap  7.37 | gain all cars   24.7% (-1 to 42), without outlier   -0.9% | better on 3/8 worst ratio 1.02
+  own only        last  2.64 all  1.88 gap  6.87 | gain all cars   11.8% (-47 to 42), without outlier  -25.7% | better on 4/8 worst ratio 2.26
+
+zala ridge 0.01 burn-in 60s, 14 drives, source 117 min
+  unadapted       last  0.72 all  0.60 gap  2.43 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/14 worst ratio 1.00
+  offset shared   last  0.72 all  0.59 gap  2.40 | gain all cars    0.8% (-3 to 8), without outlier    0.8% | better on 6/14 worst ratio 1.11
+  offset per car  last  0.73 all  0.60 gap  2.45 | gain all cars   -0.0% (-5 to 9), without outlier   -0.0% | better on 7/14 worst ratio 1.13
+  w=0.003         last  0.68 all  0.56 gap  2.45 | gain all cars    5.6% (-1 to 11), without outlier    5.6% | better on 7/14 worst ratio 1.11
+  w=0.01          last  0.68 all  0.57 gap  2.42 | gain all cars    4.4% (-1 to 9), without outlier    4.4% | better on 9/14 worst ratio 1.08
+  w=0.03          last  0.69 all  0.58 gap  2.41 | gain all cars    3.4% (0 to 7), without outlier    3.4% | better on 9/14 worst ratio 1.06
+  w=0.1           last  0.70 all  0.58 gap  2.42 | gain all cars    2.1% (0 to 5), without outlier    2.1% | better on 9/14 worst ratio 1.03
+  w=0.3           last  0.71 all  0.59 gap  2.42 | gain all cars    1.0% (0 to 3), without outlier    1.0% | better on 10/14 worst ratio 1.01
+  w=1             last  0.72 all  0.59 gap  2.43 | gain all cars    0.4% (0 to 1), without outlier    0.4% | better on 10/14 worst ratio 1.00
+  source=1x       last  0.69 all  0.57 gap  2.42 | gain all cars    4.1% (-1 to 9), without outlier    4.1% | better on 9/14 worst ratio 1.07
+  source=3x       last  0.69 all  0.58 gap  2.41 | gain all cars    3.0% (-0 to 7), without outlier    3.0% | better on 9/14 worst ratio 1.05
+  source=10x      last  0.71 all  0.59 gap  2.42 | gain all cars    1.6% (0 to 4), without outlier    1.6% | better on 9/14 worst ratio 1.02
+  own only        last  0.72 all  0.57 gap  2.64 | gain all cars    4.7% (-5 to 12), without outlier    4.7% | better on 6/14 worst ratio 1.28
+
+zala ridge 0.01 burn-in 120s, 8 drives, source 117 min
+  unadapted       last  0.57 all  0.53 gap  2.30 | gain all cars    0.0% (0 to 0), without outlier    0.0% | better on 0/8 worst ratio 1.00
+  offset shared   last  0.53 all  0.49 gap  2.23 | gain all cars    7.0% (-1 to 11), without outlier    7.0% | better on 5/8 worst ratio 1.05
+  offset per car  last  0.54 all  0.49 gap  1.92 | gain all cars    6.8% (1 to 10), without outlier    6.8% | better on 6/8 worst ratio 1.05
+  w=0.003         last  0.54 all  0.49 gap  2.31 | gain all cars    7.9% (1 to 11), without outlier    7.9% | better on 6/8 worst ratio 1.02
+  w=0.01          last  0.55 all  0.49 gap  2.22 | gain all cars    6.5% (0 to 10), without outlier    6.5% | better on 6/8 worst ratio 1.04
+  w=0.03          last  0.55 all  0.50 gap  2.21 | gain all cars    5.4% (-0 to 8), without outlier    5.4% | better on 6/8 worst ratio 1.05
+  w=0.1           last  0.54 all  0.50 gap  2.24 | gain all cars    4.2% (-1 to 7), without outlier    4.2% | better on 6/8 worst ratio 1.04
+  w=0.3           last  0.55 all  0.51 gap  2.27 | gain all cars    2.5% (-0 to 4), without outlier    2.5% | better on 6/8 worst ratio 1.02
+  w=1             last  0.56 all  0.52 gap  2.29 | gain all cars    1.0% (-0 to 2), without outlier    1.0% | better on 6/8 worst ratio 1.01
+  source=1x       last  0.55 all  0.50 gap  2.21 | gain all cars    5.4% (-1 to 8), without outlier    5.4% | better on 6/8 worst ratio 1.05
+  source=3x       last  0.54 all  0.50 gap  2.24 | gain all cars    4.2% (-1 to 7), without outlier    4.2% | better on 6/8 worst ratio 1.04
+  source=10x      last  0.55 all  0.51 gap  2.27 | gain all cars    2.4% (-0 to 4), without outlier    2.4% | better on 6/8 worst ratio 1.02
+  own only        last  0.54 all  0.46 gap  2.52 | gain all cars   12.3% (-0 to 20), without outlier   12.3% | better on 5/8 worst ratio 1.03

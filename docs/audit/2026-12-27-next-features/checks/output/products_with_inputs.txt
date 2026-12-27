@@ -1,0 +1,17 @@
+(a) swing, constants spread by factor 1.5; median relative squared error over 40 steps, 5 seeds
+   shared                                   0.06809   range 0.0542 to 0.0938
+   scale_by_node (inertia)                  0.008533   range 0.0063 to 0.0155
+   constants as channels, quadratic         0.06108   range 0.0483 to 0.0933
+   modulated by 1/m and d/m, 1 hop          0.006234   range 0.0028 to 0.013
+   modulated by 1/m and d/m, 2 hop          0.004191   range 0.00222 to 0.013
+(a) swing, constants spread by factor 4.1; median relative squared error over 40 steps, 5 seeds
+   shared                                   0.4859   range 0.384 to 0.562
+   scale_by_node (inertia)                  0.05046   range 0.0457 to 0.0534
+   constants as channels, quadratic         0.4032   range 0.319 to 0.423
+   modulated by 1/m and d/m, 1 hop          0.005238   range 0.00382 to 0.0143
+   modulated by 1/m and d/m, 2 hop          0.005059   range 0.00341 to 0.0141
+(b) heat network, flow multiplies temperature, 60 steps
+   additive inputs                          0.04461   range 0.0412 to 0.054
+   inputs times state                       0.0003184   range 0.000299 to 0.000464
+   and u^2 x                                0.0002875   range 0.000256 to 0.000388
+   library today, best of affine and quadratic 0.04461   range 0.0412 to 0.054

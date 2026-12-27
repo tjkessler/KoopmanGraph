@@ -1,0 +1,6 @@
+GraphDMDBaseline: 45 of 60 forecasts failed; warned today 0, with the growth of the recordings 45 | 15 good: false alarms today 0, then 0
+   missed: []
+   false: []
+GraphRateBaseline: 3 of 60 forecasts failed; warned today 0, with the growth of the recordings 3 | 57 good: false alarms today 0, then 0
+   missed: []
+   false: []

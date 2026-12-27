@@ -1,0 +1,7 @@
+6 of 20 failed; noticed today 0, after the repair 5 | 14 good, false alarms today 0, after 0
+   ('sympy 1.14.0', 'swing', 1) error 7.09e+31, radius here 7.575, training 7.574, recordings 1.238 noticed
+   ('sympy 1.14.0', 'swing', 2) error 1.72e+109, radius here 677.6, training 677.5, recordings 1.227 noticed
+   ('sympy 1.14.0', 'swing', 3) error 5.38e+05, radius here 1.688, training 1.688, recordings 1.243 noticed
+   ('sympy 1.14.0', 'swing', 4) error 2.45e+51, radius here 26.16, training 26.16, recordings 1.269 noticed
+   ('sympy 1.14.0', 'swing', 5) error 3.78e+54, radius here 29.9, training 29.9, recordings 1.203 noticed
+   ('torch-geometric 2.8.0.post1', 'swing', 1) error 1.9, radius here 1.082, training 1.082, recordings 1.057 missed

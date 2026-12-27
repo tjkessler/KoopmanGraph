@@ -1,0 +1,93 @@
+all three networks
+   diffusion  rate, laplacian, part only                         median 0.0368 failed 0/9 warned 0
+   diffusion  rate, laplacian, unrecorded neighbours marked      median 4.08e-05 failed 0/9 warned 0
+   diffusion  step, laplacian, part only                         median 6.22e+26 failed 6/9 warned 6
+   diffusion  step, laplacian, unrecorded neighbours marked      median 1.17e+16 failed 6/9 warned 0
+   diffusion  step, random_walk, part only                       median 0.175 failed 0/9 warned 0
+   diffusion  step, random_walk, unrecorded neighbours marked    median 0.153 failed 0/9 warned 0
+   kuramoto   rate, laplacian, part only                         median 0.0497 failed 0/9 warned 0
+   kuramoto   rate, laplacian, unrecorded neighbours marked      median 0.00648 failed 0/9 warned 0
+   kuramoto   step, laplacian, part only                         median 1.57e+29 failed 6/9 warned 6
+   kuramoto   step, laplacian, unrecorded neighbours marked      median 1.6e+25 failed 6/9 warned 0
+   kuramoto   step, random_walk, part only                       median 0.223 failed 0/9 warned 0
+   kuramoto   step, random_walk, unrecorded neighbours marked    median 0.212 failed 0/9 warned 0
+   radiation  rate, laplacian, part only                         median 0.0345 failed 0/9 warned 0
+   radiation  rate, laplacian, unrecorded neighbours marked      median 0.0905 failed 0/9 warned 0
+   radiation  step, laplacian, part only                         median 7e+23 failed 6/9 warned 6
+   radiation  step, laplacian, unrecorded neighbours marked      median 1.01e+15 failed 6/9 warned 0
+   radiation  step, random_walk, part only                       median 0.208 failed 0/9 warned 0
+   radiation  step, random_walk, unrecorded neighbours marked    median 0.177 failed 0/9 warned 0
+   swing      rate, laplacian, part only                         median 2.65e+04 failed 6/9 warned 3
+   swing      rate, laplacian, unrecorded neighbours marked      median 0.0478 failed 0/9 warned 0
+   swing      step, laplacian, part only                         median 9.88e+47 failed 6/9 warned 6
+   swing      step, laplacian, unrecorded neighbours marked      median 8.2e+17 failed 6/9 warned 0
+   swing      step, random_walk, part only                       median 0.913 failed 0/9 warned 0
+   swing      step, random_walk, unrecorded neighbours marked    median 1 failed 5/9 warned 0
+   circuit    rate, laplacian, part only                         median 0.0214 failed 0/9 warned 0
+   circuit    rate, laplacian, unrecorded neighbours marked      median 0.00115 failed 0/9 warned 0
+   circuit    step, laplacian, part only                         median 4.44e+31 failed 6/9 warned 6
+   circuit    step, laplacian, unrecorded neighbours marked      median 5.6e+27 failed 6/9 warned 0
+   circuit    step, random_walk, part only                       median 0.121 failed 0/9 warned 0
+   circuit    step, random_walk, unrecorded neighbours marked    median 0.0953 failed 0/9 warned 0
+IEEE 118-bus only
+   diffusion  rate, laplacian, part only                         median 0.00187 failed 0/3 warned 0
+   diffusion  rate, laplacian, unrecorded neighbours marked      median 3.99e-05 failed 0/3 warned 0
+   diffusion  step, laplacian, part only                         median 0.00297 failed 0/3 warned 0
+   diffusion  step, laplacian, unrecorded neighbours marked      median 0.000142 failed 0/3 warned 0
+   diffusion  step, random_walk, part only                       median 0.074 failed 0/3 warned 0
+   diffusion  step, random_walk, unrecorded neighbours marked    median 0.0845 failed 0/3 warned 0
+   kuramoto   rate, laplacian, part only                         median 0.015 failed 0/3 warned 0
+   kuramoto   rate, laplacian, unrecorded neighbours marked      median 0.00705 failed 0/3 warned 0
+   kuramoto   step, laplacian, part only                         median 0.0192 failed 0/3 warned 0
+   kuramoto   step, laplacian, unrecorded neighbours marked      median 0.0122 failed 0/3 warned 0
+   kuramoto   step, random_walk, part only                       median 0.106 failed 0/3 warned 0
+   kuramoto   step, random_walk, unrecorded neighbours marked    median 0.11 failed 0/3 warned 0
+   radiation  rate, laplacian, part only                         median 0.0602 failed 0/3 warned 0
+   radiation  rate, laplacian, unrecorded neighbours marked      median 0.0653 failed 0/3 warned 0
+   radiation  step, laplacian, part only                         median 0.0479 failed 0/3 warned 0
+   radiation  step, laplacian, unrecorded neighbours marked      median 0.0522 failed 0/3 warned 0
+   radiation  step, random_walk, part only                       median 0.0935 failed 0/3 warned 0
+   radiation  step, random_walk, unrecorded neighbours marked    median 0.0925 failed 0/3 warned 0
+   swing      rate, laplacian, part only                         median 0.0193 failed 0/3 warned 0
+   swing      rate, laplacian, unrecorded neighbours marked      median 0.00568 failed 0/3 warned 0
+   swing      step, laplacian, part only                         median 0.023 failed 0/3 warned 0
+   swing      step, laplacian, unrecorded neighbours marked      median 0.00543 failed 0/3 warned 0
+   swing      step, random_walk, part only                       median 0.487 failed 0/3 warned 0
+   swing      step, random_walk, unrecorded neighbours marked    median 0.521 failed 0/3 warned 0
+   circuit    rate, laplacian, part only                         median 0.00207 failed 0/3 warned 0
+   circuit    rate, laplacian, unrecorded neighbours marked      median 0.00104 failed 0/3 warned 0
+   circuit    step, laplacian, part only                         median 0.00598 failed 0/3 warned 0
+   circuit    step, laplacian, unrecorded neighbours marked      median 0.00188 failed 0/3 warned 0
+   circuit    step, random_walk, part only                       median 0.0343 failed 0/3 warned 0
+   circuit    step, random_walk, unrecorded neighbours marked    median 0.0334 failed 0/3 warned 0
+import graphs only
+   diffusion  rate, laplacian, part only                         median 0.0458 failed 0/6 warned 0
+   diffusion  rate, laplacian, unrecorded neighbours marked      median 4.98e-05 failed 0/6 warned 0
+   diffusion  step, laplacian, part only                         median 6.56e+29 failed 6/6 warned 6
+   diffusion  step, laplacian, unrecorded neighbours marked      median 1.74e+20 failed 6/6 warned 0
+   diffusion  step, random_walk, part only                       median 0.224 failed 0/6 warned 0
+   diffusion  step, random_walk, unrecorded neighbours marked    median 0.205 failed 0/6 warned 0
+   kuramoto   rate, laplacian, part only                         median 0.072 failed 0/6 warned 0
+   kuramoto   rate, laplacian, unrecorded neighbours marked      median 0.00566 failed 0/6 warned 0
+   kuramoto   step, laplacian, part only                         median 3.81e+31 failed 6/6 warned 6
+   kuramoto   step, laplacian, unrecorded neighbours marked      median 3.77e+26 failed 6/6 warned 0
+   kuramoto   step, random_walk, part only                       median 0.269 failed 0/6 warned 0
+   kuramoto   step, random_walk, unrecorded neighbours marked    median 0.246 failed 0/6 warned 0
+   radiation  rate, laplacian, part only                         median 0.0337 failed 0/6 warned 0
+   radiation  rate, laplacian, unrecorded neighbours marked      median 0.189 failed 0/6 warned 0
+   radiation  step, laplacian, part only                         median 7.88e+26 failed 6/6 warned 6
+   radiation  step, laplacian, unrecorded neighbours marked      median 1.22e+19 failed 6/6 warned 0
+   radiation  step, random_walk, part only                       median 0.215 failed 0/6 warned 0
+   radiation  step, random_walk, unrecorded neighbours marked    median 0.185 failed 0/6 warned 0
+   swing      rate, laplacian, part only                         median inf failed 6/6 warned 3
+   swing      rate, laplacian, unrecorded neighbours marked      median 0.0643 failed 0/6 warned 0
+   swing      step, laplacian, part only                         median 8.79e+48 failed 6/6 warned 6
+   swing      step, laplacian, unrecorded neighbours marked      median 1.7e+19 failed 6/6 warned 0
+   swing      step, random_walk, part only                       median 0.928 failed 0/6 warned 0
+   swing      step, random_walk, unrecorded neighbours marked    median 1.13 failed 5/6 warned 0
+   circuit    rate, laplacian, part only                         median 0.026 failed 0/6 warned 0
+   circuit    rate, laplacian, unrecorded neighbours marked      median 0.00124 failed 0/6 warned 0
+   circuit    step, laplacian, part only                         median 3.9e+32 failed 6/6 warned 6
+   circuit    step, laplacian, unrecorded neighbours marked      median 6.89e+28 failed 6/6 warned 0
+   circuit    step, random_walk, part only                       median 0.126 failed 0/6 warned 0
+   circuit    step, random_walk, unrecorded neighbours marked    median 0.114 failed 0/6 warned 0

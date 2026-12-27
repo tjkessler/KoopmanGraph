@@ -1,0 +1,4 @@
+0% of readings missing: growth per step, only nodes without gaps [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], nodes measured at both moments [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+2% of readings missing: growth per step, only nodes without gaps [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], nodes measured at both moments [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+10% of readings missing: growth per step, only nodes without gaps [1.805, 1.453, 1.042, 1.0, 1.333, 2.071], nodes measured at both moments [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+30% of readings missing: growth per step, only nodes without gaps [1.0, 1.0, 1.0, 1.0, 1.0, 1.0], nodes measured at both moments [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]

@@ -1,0 +1,7 @@
+{'torch 2.13.0': (2147, 1393), 'sympy 1.14.0': (1434, 568), 'scipy 1.18.0': (921, 200), 'torch-geometric 2.8.0.post1': (649, 256), 'IEEE 118-bus': (118, 9)} ['diffusion', 'kuramoto', 'radiation', 'swing', 'circuit']
+20 cells 424 s
+swing        GraphDMDBaseline                 failed 15/20  median 8.13e+18 warned 0
+swing        GraphRateBaseline                failed  6/20  median 0.0472 warned 0
+swing        plain rate (benchmark code)      failed  5/20  median 0.111 
+swing        dissipative (benchmark code)     failed  0/20  median 0.0138 
+[]
