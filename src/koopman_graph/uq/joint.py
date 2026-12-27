@@ -21,7 +21,7 @@ from torch import Tensor
 from torch_geometric.data import Data
 
 from koopman_graph.data import GraphSnapshotSequence, MultiTrajectory
-from koopman_graph.data.missing import forward_fill
+from koopman_graph.data.missing import all_edges, fill_silent_nodes, forward_fill
 from koopman_graph.data.scaling import replace_sequence_features, stack_loss_masks
 from koopman_graph.graph_utils.topology import resolve_edge_index, snapshot_edge_weight
 from koopman_graph.operators._kinds import graph_changes
@@ -162,8 +162,9 @@ class JointForecastUQ:
         Where a reading is missing at the start of a forecast, the last one before it
         takes its place, so do the same when you forecast. Forecasts that start before
         the first reading of a node are left out. A node without any reading in a
-        recording gets the mean of the others. Its own errors stay unknown, and its
-        interval is infinite.
+        recording gets the mean of the nodes around it, as in
+        :meth:`~koopman_graph.data.GraphSnapshotSequence.part`. Its own errors stay
+        unknown, and its interval is infinite.
 
         Parameters
         ----------
@@ -225,8 +226,9 @@ class JointForecastUQ:
                 started = (masks.cummax(dim=0).values | silent).all(dim=1)
                 readings = torch.stack([graph.x.cpu() for graph in recording])
                 readings = forward_fill(readings, masks)
-                usual = readings[:, ~silent].mean(dim=1, keepdim=True)
-                readings = torch.where(silent[:, None], usual, readings)
+                if bool(silent.any()):
+                    edges = all_edges(recording)
+                    readings = fill_silent_nodes(readings, ~silent, edges)
                 recording = replace_sequence_features(recording, readings)
             for start in range(window - 1, len(recording) - steps, every):
                 if started is not None and not bool(started[start - window + 1]):

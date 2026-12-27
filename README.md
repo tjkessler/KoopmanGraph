@@ -49,7 +49,7 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 pip install git+https://github.com/tjkessler/KoopmanGraph.git
 ```
 
-This page describes the next release. Version 0.21.0 on PyPI (`pip install koopman-graph`) does not warn if a model explodes on its own training graph, for example at a hub without a sensor. It has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
+This page describes the next release. Version 0.21.0 on PyPI (`pip install koopman-graph`) does not warn if a model explodes on its own training graph, for example at a hub without a sensor, and has no tools for networks with sensors at some nodes only. It has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
 
 **Upgrading?** Earlier versions could give wrong results without a warning in some cases, for example for a node that never changes. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to fit again if you used 0.18, and what else to retrain or recompute if you used 0.16 or earlier.
 

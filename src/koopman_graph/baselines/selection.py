@@ -30,8 +30,8 @@ from koopman_graph.baselines.growth import grows_beyond_training
 from koopman_graph.data import (
     GraphSnapshotSequence,
     MultiTrajectory,
-    forward_fill,
 )
+from koopman_graph.data.missing import all_edges, known_so_far
 from koopman_graph.data.scaling import stack_loss_masks
 from koopman_graph.graph_utils.topology import snapshot_edge_weight
 from koopman_graph.operators._growth import (
@@ -57,6 +57,12 @@ _EQUAL_ERROR = 0.05
 # Wider dictionaries are not tried: they need much data and rarely win.
 _MAX_OBSERVABLES = 64
 _MAX_ORIGINS = 8
+# Share of the nodes with complete neighborhoods that has to be left if the search looks
+# farther than one hop for nodes without readings.
+_ENOUGH_NODES = 0.25
+# The nodes that can be judged say nothing about others with more links than this many
+# times theirs.
+_UNLIKE = 3.0
 _DEFAULT_HORIZON = 20
 # With one recording, the share of time before the first held-out block.
 _FIRST_SHARE = 0.5
@@ -152,7 +158,13 @@ class GraphDMDSelection:
         on the target graph.
     table : list of dict
         Settings and error of every combination, best first.
-        ``pandas.DataFrame(result.table)`` shows it.
+        ``pandas.DataFrame(result.table)`` shows it. If :attr:`compared_share` is below
+        1, these errors leave out the nodes that nobody can forecast, so they are
+        usually smaller than :attr:`error`.
+    compared_share : float
+        Share of the nodes with readings on which the settings were compared, ``1.0``
+        unless some nodes have no reading at all. See
+        :func:`~koopman_graph.baselines.select_graph_dmd`.
     """
 
     model: GraphDMDBaseline
@@ -163,6 +175,7 @@ class GraphDMDSelection:
     folds: int
     rejected: int
     table: list[dict[str, Any]] = field(repr=False)
+    compared_share: float = 1.0
 
     def __str__(self) -> str:
         """Describe the result.
@@ -180,10 +193,28 @@ class GraphDMDSelection:
             f"{len(self.table)} settings)",
         ]
         if self.error_without_graph is not None:
+            meaning = (
+                "A lower error with the graph helps forecasts, but does not show that "
+                "nodes influence each other"
+            )
+            coupled = self.settings["filter_degree"] > 0
+            if (
+                self.compared_share < 1
+                and coupled
+                and self.error_without_graph < self.error
+            ):
+                meaning = (
+                    "It is lower here, because forecasts with the graph rest on "
+                    "guesses for nodes without readings"
+                )
             lines.append(
-                f"best without the graph: {self.error_without_graph:.2g}. A lower "
-                "error with the graph helps forecasts, but does not show that nodes "
-                "influence each other"
+                f"best without the graph: {self.error_without_graph:.2g}. {meaning}"
+            )
+        if self.compared_share < 1:
+            lines.append(
+                f"settings compared on {self.compared_share:.0%} of the measured "
+                "nodes, because the others are close to a node without any reading; "
+                "the errors above count all of them"
             )
         if self.rejected:
             lines.append(
@@ -225,6 +256,13 @@ def select_graph_dmd(
 
     Among settings whose error is within 5% of the lowest, the one with the fewest terms
     wins.
+
+    If some nodes of a recording have no reading at all, nobody can forecast the nodes
+    close to them. The settings are then compared on the others, while the nodes close
+    by follow their readings. The error of the result counts all measured nodes, with
+    guesses for those without readings, so it is that of a real forecast. If only nodes
+    with few links are left although others have many, the settings are compared on all
+    nodes, with a warning, because coupling that suits the few can be far off at hubs.
 
     A low held-out error does not protect against larger hubs. Give the graphs that you
     want to forecast as ``target``: settings whose modes grow there, but not on the
@@ -273,14 +311,16 @@ def select_graph_dmd(
     Raises
     ------
     ValueError
-        If the recordings are too short or at rest, no setting forecasts better than
-        repeating the last value, or all settings grow on ``target``.
+        If the recordings are too short or at rest, no setting forecasts the nodes on
+        which the settings are compared better than repeating the last value, or all
+        settings grow on ``target``.
 
     Warns
     -----
     UserWarning
         If the held-out error exceeds a third of that of repeating the last value. Noisy
-        or driven systems may not allow better forecasts.
+        or driven systems may not allow better forecasts. Also if nodes without any
+        reading keep the search from judging nodes with many links.
 
     Examples
     --------
@@ -327,40 +367,36 @@ def select_graph_dmd(
     steps = _resolve_horizon(moving, horizon, longest_delay)
     parts, splits = _split(readings, scale, steps, longest_delay, max_folds)
     problems = _Problems([part.sequence for part in parts], candidates, num_inputs)
-    folds, tests = [], []
-    for train, held_out in splits:
-        if not any(problems.can_fit(choice, train) for choice in candidates):
-            continue
-        forecasts = [
-            _HeldOut(parts[index], scale, steps, longest_delay)
-            for index in held_out
-            if len(parts[index]) >= longest_delay + steps
-        ]
-        if any(part.moves for part in forecasts):
-            folds.append(train)
-            tests.append(forecasts)
-    if not folds:
+    splits = [
+        (train, held_out)
+        for train, held_out in splits
+        if any(problems.can_fit(choice, train) for choice in candidates)
+    ]
+    nothing = [torch.zeros_like(part.started[-1]) for part in parts]
+    everywhere = _hold_out(parts, splits, scale, steps, longest_delay, nothing)
+    if not everywhere[0]:
         msg = (
             f"no stretch of {steps} steps can be held out: the system is at rest in "
             "each, or missing readings leave no data for the fit. Use recordings, or a "
             "part of this one, in which the system moves and is measured"
         )
         raise ValueError(msg)
-    logs = torch.stack(
-        [
-            torch.stack(
-                [
-                    _log_error(
-                        problems.fit(choice, train),
-                        choice,
-                        held_out,
-                        problems.reader(choice),
-                    )
-                    for train, held_out in zip(folds, tests, strict=True)
-                ]
+    # Forecasts of nodes close to one without any reading say little about the settings,
+    # so these are compared on the others. The error is that of a forecast of all nodes.
+    compared, doubt = everywhere, None
+    follows = _near_silent_nodes(parts, candidates)
+    if any(bool(nodes.any()) for nodes in follows):
+        doubt = _why_not_to_judge(parts, follows)
+        known = _hold_out(parts, splits, scale, steps, longest_delay, follows)
+        if doubt is None and known[0]:
+            compared = known
+        elif doubt is None:
+            doubt = (
+                "No recording that can be held out has a moving node whose "
+                "surroundings have readings"
             )
-            for choice in candidates
-        ]
+    logs = torch.stack(
+        [_errors_of_folds(problems, choice, *compared) for choice in candidates]
     )
     means = logs.mean(dim=1)
     for index, choice in enumerate(candidates):
@@ -410,21 +446,56 @@ def select_graph_dmd(
             "you expect growth"
         )
         raise ValueError(msg)
-    error = math.exp(float(means[chosen]))
-    if error > WEAK_ERROR:
+    actual = means
+    if compared is not everywhere:
+        actual = means.clone()
+        for index, choice in enumerate(candidates):
+            needed = index == chosen or choice.filter_degree == 0
+            # A setting that lacks data for a kind stays out.
+            if needed and math.isfinite(means[index]):
+                actual[index] = _errors_of_folds(problems, choice, *everywhere).mean()
+    error = math.exp(float(actual[chosen]))
+    if doubt is not None:
         warnings.warn(
-            f"The best settings leave {error:.0%} of the squared error of repeating "
-            "the last value. If the system is noisy or driven from outside, forecasts "
-            "may not get better. Otherwise try more delays, other channels, or known "
-            "inputs before you interpret the model.",
+            f"{doubt}. So the settings were compared by forecasts that rest on guesses "
+            "for nodes without readings, and the search may ignore the graph although "
+            "it matters. If the influence of neighbors adds up over links, as in "
+            'diffusion, compare with GraphRateBaseline(adjacency="laplacian").',
             UserWarning,
             stacklevel=2,
         )
     without = [
-        float(means[index])
+        math.exp(float(actual[index]))
         for index, choice in enumerate(candidates)
         if choice.filter_degree == 0
     ]
+    error_without_graph = min(without) if without else None
+    if error > WEAK_ERROR:
+        reason = (
+            "If the system is noisy or driven from outside, forecasts may not get "
+            "better. Otherwise try more delays, other channels, or known inputs before "
+            "you interpret the model."
+        )
+        if compared is not everywhere:
+            if (
+                candidates[chosen].filter_degree > 0
+                and error_without_graph is not None
+                and error_without_graph < error
+            ):
+                reason = (
+                    f"Without the graph it is {error_without_graph:.0%}, although the "
+                    f"nodes with known surroundings favor the coupling. {reason}"
+                )
+            reason = (
+                "Part of that comes from nodes close to one without any reading, whose "
+                f"surroundings nobody knows. {reason}"
+            )
+        warnings.warn(
+            f"The chosen settings leave {error:.0%} of the squared error of repeating "
+            f"the last value. {reason}",
+            UserWarning,
+            stacklevel=2,
+        )
     settings = candidates[chosen].as_arguments()
     return GraphDMDSelection(
         model=GraphDMDBaseline(time_step=time_step, **settings).fit(
@@ -432,14 +503,49 @@ def select_graph_dmd(
         ),
         settings=settings,
         error=error,
-        error_without_graph=math.exp(min(without)) if without else None,
+        error_without_graph=error_without_graph,
         horizon=steps,
-        folds=len(folds),
+        folds=len(everywhere[0]),
         rejected=rejected,
         table=[
             {**candidates[index].as_arguments(), "error": math.exp(float(means[index]))}
             for index in means.argsort().tolist()
         ],
+        compared_share=sum(part.scored_nodes for test in compared[1] for part in test)
+        / sum(part.measured_nodes for test in compared[1] for part in test),
+    )
+
+
+def _errors_of_folds(
+    problems: _Problems,
+    choice: _Settings,
+    folds: Sequence[Sequence[int]],
+    tests: Sequence[Sequence[_HeldOut]],
+) -> Tensor:
+    """Fit a combination for every fold and forecast what is held out.
+
+    Parameters
+    ----------
+    problems : _Problems
+        Regressions of all parts.
+    choice : _Settings
+        The combination.
+    folds : sequence
+        For each fold the parts to fit.
+    tests : sequence
+        For each fold the forecasts to make.
+
+    Returns
+    -------
+    Tensor
+        Results of :func:`_log_error`, one per fold.
+    """
+    reader = problems.reader(choice)
+    return torch.stack(
+        [
+            _log_error(problems.fit(choice, train), choice, held_out, reader)
+            for train, held_out in zip(folds, tests, strict=True)
+        ]
     )
 
 
@@ -524,6 +630,35 @@ class _Part:
     known: Tensor
     started: Tensor
 
+    def near_silent_nodes(self, hops: int, both_ways: bool) -> list[Tensor]:
+        """Return which nodes depend on a node that never had a reading.
+
+        Parameters
+        ----------
+        hops : int
+            Largest number of hops that a step reaches.
+        both_ways : bool
+            Whether nodes also read the nodes whose edges point to them.
+
+        Returns
+        -------
+        list of Tensor
+            For one hop, two hops, and so on, a boolean mask with shape ``(N,)``.
+        """
+        reached = ~self.started[-1]
+        if not bool(reached.any()):
+            return [reached] * hops
+        node, read = all_edges(self.sequence)
+        silent, result = reached, []
+        for _ in range(hops):
+            further = reached.clone()
+            further[node[reached[read]]] = True
+            if both_ways:
+                further[read[reached[node]]] = True
+            reached = further
+            result.append(reached & ~silent)
+        return result
+
     @classmethod
     def of(cls, sequence: GraphSnapshotSequence) -> _Part:
         """Read a whole recording.
@@ -544,12 +679,7 @@ class _Part:
             seen = torch.ones(truth.shape[:2], dtype=torch.bool)
         else:
             seen = mask.cpu().bool()
-        started = seen.long().cummax(dim=0).values.bool()
-        known = forward_fill(truth, seen)
-        others = started[..., None].to(truth)
-        mean = (others * known).sum(dim=1, keepdim=True)
-        mean = mean / others.sum(dim=1, keepdim=True).clamp_min(1.0)
-        known = torch.where(started[..., None], known, mean)
+        known, started = known_so_far(truth, seen)
         return cls(sequence, truth, seen, known, started)
 
     def moving_length(self, scale: Tensor) -> int:
@@ -682,6 +812,123 @@ def _split(
             ([k for k in range(len(recordings)) if k not in held_out], held_out)
         )
     return list(recordings), folds
+
+
+def _hold_out(
+    parts: Sequence[_Part],
+    splits: Sequence[tuple[list[int], list[int]]],
+    scale: Tensor,
+    steps: int,
+    delay: int,
+    follows: Sequence[Tensor],
+) -> tuple[list[list[int]], list[list[_HeldOut]]]:
+    """Prepare the forecasts of every fold in which something moves.
+
+    Parameters
+    ----------
+    parts : sequence of _Part
+        Parts of the data.
+    splits : sequence of tuple
+        For each fold the parts to fit and to forecast.
+    scale : Tensor
+        Variance of each channel.
+    steps : int
+        Number of steps to forecast.
+    delay : int
+        Largest number of delays.
+    follows : sequence of Tensor
+        For each part the nodes that follow their readings.
+
+    Returns
+    -------
+    tuple of list
+        For each fold the parts to fit, and the forecasts.
+    """
+    folds, tests = [], []
+    for train, held_out in splits:
+        forecasts = [
+            _HeldOut(parts[index], scale, steps, delay, follows[index])
+            for index in held_out
+            if len(parts[index]) >= delay + steps
+        ]
+        if any(part.moves for part in forecasts):
+            folds.append(train)
+            tests.append(forecasts)
+    return folds, tests
+
+
+def _near_silent_nodes(
+    parts: Sequence[_Part], candidates: Sequence[_Settings]
+) -> list[Tensor]:
+    """Find the nodes whose forecasts depend on a node that was never read.
+
+    They are those within as many hops as the settings reach. If that leaves too few
+    nodes to judge the settings on, it takes fewer hops. Settings that reach farther
+    then look worse than they are.
+
+    Parameters
+    ----------
+    parts : sequence of _Part
+        Parts of the data.
+    candidates : sequence of _Settings
+        Combinations to try.
+
+    Returns
+    -------
+    list of Tensor
+        One boolean mask with shape ``(N,)`` per part.
+    """
+    hops = max(choice.filter_degree for choice in candidates)
+    if hops == 0:
+        return [torch.zeros_like(part.started[-1]) for part in parts]
+    coupled = {choice.adjacency for choice in candidates if choice.filter_degree}
+    near = [
+        part.near_silent_nodes(hops, "dual_random_walk" in coupled) for part in parts
+    ]
+    left = [
+        sum(
+            int((part.started[-1] & ~masks[hop]).sum())
+            for part, masks in zip(parts, near, strict=True)
+        )
+        for hop in range(hops)
+    ]
+    chosen = max(hop for hop in range(hops) if left[hop] >= _ENOUGH_NODES * left[0])
+    return [masks[chosen] for masks in near]
+
+
+def _why_not_to_judge(parts: Sequence[_Part], follows: Sequence[Tensor]) -> str | None:
+    """Tell why the nodes that can be judged say too little about the network.
+
+    Coupling that suits nodes with few links can be far off at hubs.
+
+    Parameters
+    ----------
+    parts : sequence of _Part
+        Parts of the data.
+    follows : sequence of Tensor
+        For each part the nodes that cannot be judged.
+
+    Returns
+    -------
+    str or None
+        The reason, without a full stop. ``None`` if there is none.
+    """
+    judged: list[int] = []
+    others: list[int] = []
+    for part, nodes in zip(parts, follows, strict=True):
+        reading = part.sequence[0].edge_index[0].cpu()
+        links = torch.bincount(reading, minlength=part.sequence.num_nodes)
+        measured = part.started[-1]
+        judged += links[measured & ~nodes].tolist()
+        others += links[measured].tolist()
+    if not judged:
+        return "Every measured node is close to a node without any reading"
+    if max(others) <= _UNLIKE * max(1, *judged):
+        return None
+    return (
+        "The nodes whose surroundings have readings have at most "
+        f"{max(judged)} links, other measured nodes up to {max(others)}"
+    )
 
 
 def _candidates(
@@ -1184,9 +1431,19 @@ class _HeldOut:
         Number of steps to forecast.
     delay : int
         Largest number of delays. All settings start at the same times.
+    follows : Tensor or None, optional
+        Nodes that follow their readings instead of the forecast, with shape ``(N,)``.
+        They are not scored. Default is none.
     """
 
-    def __init__(self, part: _Part, scale: Tensor, steps: int, delay: int) -> None:
+    def __init__(
+        self,
+        part: _Part,
+        scale: Tensor,
+        steps: int,
+        delay: int,
+        follows: Tensor | None = None,
+    ) -> None:
         """Choose starting points and score the repeated last value.
 
         Parameters
@@ -1199,7 +1456,12 @@ class _HeldOut:
             Number of steps to forecast.
         delay : int
             Largest number of delays.
+        follows : Tensor or None, optional
+            Nodes that follow their readings. Default is none.
         """
+        if follows is None:
+            follows = torch.zeros_like(part.started[-1])
+        self.follows = torch.nonzero(follows)[:, 0]
         self.sequence, self.scale, self.steps = part.sequence, scale, steps
         self.truth, self.known = part.truth, part.known
         last = len(self.truth) - 1 - steps
@@ -1210,7 +1472,9 @@ class _HeldOut:
         # that any setting starts from.
         ahead = self.origins + 1 + torch.arange(steps)[:, None]
         oldest = (self.origins - (delay - 1)).clamp_min(0)
-        self.scored = part.seen[ahead] & part.started[oldest]
+        self.scored = part.seen[ahead] & part.started[oldest] & ~follows
+        self.measured_nodes = int(part.started[-1].sum())
+        self.scored_nodes = int((part.started[-1] & ~follows).sum())
         held = self.known[self.origins].expand(steps, -1, -1, -1)
         self.reference = self._score(held)
         count = int(self.scored.sum())
@@ -1266,15 +1530,7 @@ class _HeldOut:
         if len(factors) > 1:
             kind = reader.rows_of(sequence[0], sequence.num_nodes)
         lift = GraphDMDBaseline(**choice.as_arguments())._lift
-        state = lift(
-            torch.cat(
-                [
-                    self.known[(self.origins - lag).clamp_min(0)]
-                    for lag in range(choice.delays)
-                ],
-                dim=-1,
-            )
-        )
+        state = lift(self._history(self.origins, choice.delays))
         coupling: Any = SimpleNamespace(
             adjacency=choice.adjacency, filter_degree=choice.filter_degree
         )
@@ -1306,8 +1562,30 @@ class _HeldOut:
                 present = sequence.presence_masks.cpu().bool()[self.origins + step + 1]
                 advanced = torch.where(present[..., None], advanced, state)
             state = advanced
+            if len(self.follows):
+                read = self._history(self.origins + step + 1, choice.delays)
+                state[:, self.follows] = lift(read[:, self.follows])
             forecast.append(state[..., :channels])
         return self._score(torch.stack(forecast))
+
+    def _history(self, times: Tensor, delays: int) -> Tensor:
+        """Return what is known at some times and shortly before.
+
+        Parameters
+        ----------
+        times : Tensor
+            Positions of the snapshots, with shape ``(K,)``.
+        delays : int
+            Number of successive snapshots, of which these are the last.
+
+        Returns
+        -------
+        Tensor
+            Values with shape ``(K, N, delays * F)``, newest first.
+        """
+        return torch.cat(
+            [self.known[(times - lag).clamp_min(0)] for lag in range(delays)], dim=-1
+        )
 
     def _weight(self, index: int) -> Tensor | None:
         """Return the edge weights of a snapshot in double precision.

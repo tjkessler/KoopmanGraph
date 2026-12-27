@@ -149,6 +149,14 @@ Fill the gaps and mark them in ``observation_masks``. Neural models,
 fill. The :doc:`data page <data>` has the code. With a pandas table,
 ``GraphSnapshotSequence.from_frame`` does both.
 
+Some nodes have no sensor at all
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Do not remove them from the graph. Their neighbors would seem to have fewer links than they have,
+and the coupling comes out wrong without a warning. Pass ``allow_unrecorded=True`` to
+``from_frame``, or use :meth:`~koopman_graph.data.GraphSnapshotSequence.part`. The
+:ref:`data page <partly-recorded>` has an example.
+
 I can only measure part of the state
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

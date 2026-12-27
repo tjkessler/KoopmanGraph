@@ -18,11 +18,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   among 1,337 good ones. Models with control inputs are checked as before. So are models fitted
   mostly to recordings too short to show growth, such as pairs of snapshots, and those saved by an
   earlier version until you fit them again.
+- `GraphRateBaseline` gave wrong rates if a node next to the recorded ones had no reading at all,
+  because the values that filled its place entered the fit. For heat at a level of 300, filled with
+  zeros, the coupling came out as -0.75 instead of -0.5. Fit such data again. The fit now guesses
+  the values from the neighbors and ignores the fill. `GraphDMDBaseline` was right.
+- `select_graph_dmd` compared settings also at nodes close to one that has no reading at all, which
+  nobody can forecast, and often chose the wrong coupling. Such nodes now follow their readings,
+  and the settings are compared on the others. The reported error still counts all measured nodes.
+  In 40 simulated cases without large hubs, the squared forecast error for the whole network fell by
+  a factor of 1.5 or more in 20. It rose by such a factor in 9, up to 40 times where both errors were
+  small. If the others all have few links and some measured nodes have many, the search chooses as
+  before and warns.
+- The message of `GraphDMDBaseline` for data without a usable row no longer advises to remove nodes
+  without data from the graph. That biases the coupling.
 
 ### Added
 
+- `GraphSnapshotSequence.part(nodes)` cuts the recorded part out of a network and keeps its
+  unrecorded neighbors as nodes without readings. If they are simply left out, nodes at the edge
+  seem to have fewer links than they have, and the coupling comes out wrong. The
+  [data page](https://koopmangraph.readthedocs.io/en/latest/data.html) shows an example.
+- `GraphSnapshotSequence.from_frame(..., allow_unrecorded=True)` accepts a graph in which some nodes
+  have no column in the table.
+- `summary()` of the least-squares models tells how many measured nodes were left out because they
+  depend on a node without any reading. `GraphDMDSelection.compared_share` is the share of the
+  measured nodes on which the settings were compared.
 - `GrowthReport.recorded_growth`, the largest growth per step in the training data, if it is
   known.
+
+### Changed
+
+- `JointForecastUQ.calibrate` starts nodes without any reading at the mean of the nodes around them,
+  as `part` does, instead of the mean of all.
 
 ## [0.21.0] - 2026-12-27
 

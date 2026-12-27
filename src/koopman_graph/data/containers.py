@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import torch
@@ -327,12 +327,16 @@ class GraphSnapshotSequence:
         edge_type: str | None = None,
         time_unit: str = "s",
         origin: Any = None,
+        allow_unrecorded: bool = False,
         dtype: torch.dtype = torch.float32,
     ) -> GraphSnapshotSequence:
         """Build a sequence from a table and a graph, matched by node names.
 
         The order of the nodes does not matter. If the table and the graph do not have
         the same names, an error lists the difference. Needs pandas.
+
+        If some nodes of the graph have no sensor, do not remove them from the graph.
+        Pass ``allow_unrecorded=True`` instead.
 
         Parameters
         ----------
@@ -341,7 +345,8 @@ class GraphSnapshotSequence:
             pass one table per channel, such as ``{"angle": angles, "speed": speeds}``.
             Missing values become ``observation_masks``. They are filled with the last
             reading of the node, or before its first reading with the mean of the nodes
-            measured at that time.
+            measured at that time. A node without any reading gets the mean of the
+            nodes around it.
         graph : networkx.Graph, networkx.DiGraph, or pandas.DataFrame
             Graph with the same node names, or its adjacency matrix with the names on
             both axes and 0 for no edge.
@@ -376,6 +381,12 @@ class GraphSnapshotSequence:
             time of day matters, as for :class:`~koopman_graph.data.SeasonalProfile`,
             pass the same date to all tables, one before their first rows. A date
             without a time zone takes that of the rows.
+        allow_unrecorded : bool, optional
+            Whether the graph may have nodes without a column in ``frame``. They follow
+            after the others, as nodes without readings. ``inputs``, ``node_scale``, and
+            ``node_type`` must name them, too. If they are many, :meth:`part` keeps only
+            those next to a reading. Default is ``False``, because a node without a
+            column is often just misspelled.
         dtype : torch.dtype, optional
             Type of the features, weights, and inputs. Default is ``torch.float32``.
 
@@ -420,6 +431,7 @@ class GraphSnapshotSequence:
             edge_type=edge_type,
             time_unit=time_unit,
             origin=origin,
+            allow_unrecorded=allow_unrecorded,
             dtype=dtype,
         )
 
@@ -1173,6 +1185,61 @@ class GraphSnapshotSequence:
             entity_ids=self.entity_ids,
             allow_node_churn=self.allow_node_churn,
         )
+
+    def part(self, nodes: Iterable[Any] | None = None) -> GraphSnapshotSequence:
+        """Return the part of the network that some nodes recorded.
+
+        The neighbors of these nodes stay in the graph, as nodes without readings.
+        Without them, nodes at the edge of the part would seem to have fewer neighbors
+        than they have, and a fit would get the coupling wrong. A
+        :class:`~koopman_graph.baselines.GraphDMDBaseline` or
+        :class:`~koopman_graph.baselines.GraphRateBaseline` leaves out the nodes that
+        depend on them, and ``summary()`` tells how many.
+
+        Parameters
+        ----------
+        nodes : iterable or None, optional
+            The recorded nodes: names if the sequence has ``entity_ids``, otherwise
+            positions. Default is every node with at least one reading, which only
+            removes nodes that are far from all readings.
+
+        Returns
+        -------
+        GraphSnapshotSequence
+            The given nodes, in this order, and then their neighbors in either direction
+            of an edge. All edges among them are kept. ``observation_masks`` is
+            ``False`` for the neighbors, also if the sequence has readings of them.
+            Their features are the mean of the readings around them, as a guess to start
+            forecasts from. ``entity_ids`` holds the names, or the positions in the
+            whole network.
+
+        Raises
+        ------
+        TypeError
+            If ``nodes`` is a mask or a single node.
+        ValueError
+            If a node does not exist or occurs twice, no node is left, or the sequence
+            has hyperedges.
+
+        Examples
+        --------
+        Six nodes in a row, of which the first three have a sensor:
+
+        >>> import torch
+        >>> from koopman_graph import GraphSnapshotSequence
+        >>> node = torch.arange(5)
+        >>> row = torch.stack([node, node + 1])
+        >>> row = torch.cat([row, row.flip(0)], dim=1)
+        >>> whole = GraphSnapshotSequence.from_arrays(torch.randn(50, 6, 1), row)
+        >>> part = whole.part([0, 1, 2])
+        >>> part.entity_ids
+        (0, 1, 2, 3)
+        >>> part.observation_masks[0]
+        tensor([ True,  True,  True, False])
+        """
+        from koopman_graph.data.partial import recorded_part
+
+        return recorded_part(self, nodes)
 
     def windowed(
         self,
