@@ -44,7 +44,12 @@ from koopman_graph.baselines._graph_lift import (
 )
 from koopman_graph.baselines._mode_intervals import ModeIntervals, mode_sensitivities
 from koopman_graph.baselines.base import check_training_data, copy_topology
-from koopman_graph.baselines.growth import GrowthReport, warn_about_growth
+from koopman_graph.baselines.growth import (
+    GrowthReport,
+    Moments,
+    recorded_growth,
+    warn_about_growth,
+)
 from koopman_graph.baselines.noise import NoiseLevels, estimate_noise
 from koopman_graph.baselines.state_space import StateSpace
 from koopman_graph.data import (
@@ -86,6 +91,10 @@ _READABLE_VERSIONS = ("1", "2", "3")
 _MAX_TRAINING_GRAPHS = 16
 _MAX_KNOWN_GRAPHS = 32
 _MAX_FUTURE_GRAPHS = 8
+# Moments of a recording at which its growth is measured, and the numbers held for that.
+_MAX_MOMENTS = 200
+_MIN_MOMENTS = 32
+_MAX_MOMENT_VALUES = 2**22
 # Ridge penalty, relative to the variance of an observable, that changes results.
 _DISTORTING = 1e-3
 # An input whose square is explained by the state up to this share has no effect of
@@ -145,6 +154,8 @@ class _Training:
         ``"recordings"`` or ``"blocks of time"``.
     problem : str or None
         Why there are no reliable standard errors.
+    recorded_growth : float or None
+        Largest growth of the observables per step in the data. ``None`` if unknown.
     """
 
     recordings: int
@@ -160,6 +171,7 @@ class _Training:
     groups: int = 0
     grouping: str = ""
     problem: str | None = None
+    recorded_growth: float | None = None
 
 
 class KnownGraph(NamedTuple):
@@ -1582,6 +1594,7 @@ correct_noise, node_kinds, edge_kinds
             residual=tuple(error.tolist()),
             change=tuple(change.tolist()),
             shared_inputs=controls is not None and controls.ndim == 2,
+            recorded_growth=self._recorded_growth(trajectories),
         )
         self._known_radii = []
         self._training_graphs = self._known_graphs(
@@ -1664,6 +1677,100 @@ correct_noise, node_kinds, edge_kinds
             The number of steps.
         """
         return len(trajectory) - 1
+
+    def _recorded_growth(
+        self, trajectories: Sequence[GraphSnapshotSequence]
+    ) -> float | None:
+        """Measure how fast the observables of this model grew in the data.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+
+        Returns
+        -------
+        float or None
+            Largest factor per step. ``None`` with control inputs, because feedback can
+            hold an unstable system still, and if most snapshots lie in recordings that
+            are too short to show growth.
+        """
+        # A search also passes recordings too short for a fit with these delays.
+        trajectories = [part for part in trajectories if len(part) > self.delays]
+        if any(trajectory.control_inputs is not None for trajectory in trajectories):
+            return None
+        stretches = [
+            (trajectory, first, stop, times)
+            for trajectory in trajectories
+            for first, stop, times in self._stretches_of(trajectory)
+        ]
+        # Two changes, one after the other, are the least that can grow.
+        long = [part for part in stretches if part[2] - part[1] >= self.delays + 2]
+        if 2 * sum(part[2] - part[1] for part in long) < sum(map(len, trajectories)):
+            return None
+        return recorded_growth([self._moments_of(*part) for part in long])
+
+    def _stretches_of(
+        self, trajectory: GraphSnapshotSequence
+    ) -> list[tuple[int, int, Tensor]]:
+        """Return the uninterrupted parts of a trajectory.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+
+        Returns
+        -------
+        list of (int, int, Tensor)
+            First snapshot, the one after the last, and the times of all snapshots of
+            the trajectory in steps.
+        """
+        steps = len(trajectory)
+        return [(0, steps, torch.arange(steps, dtype=torch.float64))]
+
+    def _moments_of(
+        self, trajectory: GraphSnapshotSequence, first: int, stop: int, times: Tensor
+    ) -> Moments:
+        """Evaluate the observables at some moments of a trajectory.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+        first, stop : int
+            Its first snapshot to use, and the one after the last.
+        times : Tensor
+            Times of all its snapshots.
+
+        Returns
+        -------
+        Moments
+            At most 200 moments, fewer for large networks.
+        """
+        windows = stop - first - self.delays + 1
+        size = trajectory.num_nodes * trajectory.in_channels * self.delays
+        chosen = first + self.delays - 1 + _spaced(windows, size)
+        lagged = [
+            torch.stack([trajectory[int(t) - lag].x.detach().cpu() for t in chosen])
+            for lag in range(self.delays)
+        ]
+        readings = torch.cat(lagged, dim=-1).double()
+        measured = stack_loss_masks(trajectory)
+        known = torch.ones(readings.shape[:2], dtype=torch.bool)
+        if measured is not None:
+            measured = measured.cpu().bool().reshape(len(trajectory), -1)
+            known = torch.stack([measured[chosen - k] for k in range(self.delays)])
+            known = known.all(dim=0)
+            if not bool(known.any()):
+                return Moments(readings, known, times[chosen])
+            # A dictionary may not be defined at the filler of a missing reading.
+            typical = readings[known].mean(dim=0)
+            readings = torch.where(known[..., None], readings, typical)
+        width = self._lift(readings[0, :1]).shape[-1]
+        kept = _spaced(len(chosen), trajectory.num_nodes * width)
+        readings, known, chosen = readings[kept], known[kept], chosen[kept]
+        return Moments(self._lift(readings), known, times[chosen])
 
     def _lift(self, states: Tensor) -> Tensor:
         """Evaluate the dictionary on stacked node states.
@@ -2049,7 +2156,8 @@ correct_noise, node_kinds, edge_kinds
         Warns
         -----
         GraphGrowthWarning
-            If modes grow on this graph that did not grow on the training graphs.
+            If modes grow on this graph that did not grow on the training graphs, or
+            much faster than anything in the recordings.
         UserWarning
             If ``history`` is shorter than the model needs.
         """
@@ -2202,8 +2310,9 @@ future_presence, history
         Warns
         -----
         GraphGrowthWarning
-            If modes grow on this graph that did not grow on the training graphs, judged
-            over the length of the longest training recording.
+            If modes grow on this graph that did not grow on the training graphs, or
+            much faster than anything in the recordings, judged over the length of the
+            longest training recording.
         """
         self._require_operator()
         graph = self._as_graph(edge_index, num_nodes, edge_weight)
@@ -2398,6 +2507,7 @@ future_presence, history
             radius,
             self._training_radius(),
             steps,
+            recorded=self._require_training().recorded_growth,
             selectable=not self.is_continuous,
             stacklevel=stacklevel + 1,
         )
@@ -2462,6 +2572,7 @@ future_presence, history
             training_spectral_radius=self._training_radius(),
             amplification=largest,
             amplification_step=step,
+            recorded_growth=self._require_training().recorded_growth,
         )
 
     def state_space(
@@ -3151,6 +3262,9 @@ future_presence, history
         operator = self._require_operator()
         self._training_radius()
         custom = callable(self.dictionary)
+        # Version 0.21 passes the entries of "training" on as arguments.
+        training = asdict(self._require_training())
+        recorded = training.pop("recorded_growth")
         config = {
             **self._settings(),
             "names_time_step": getattr(self, "_names_time_step", True),
@@ -3158,7 +3272,8 @@ future_presence, history
             "in_channels": self.in_channels,
             "latent_dim": operator.latent_dim,
             "control_dim": operator.control_dim,
-            "training": asdict(self._require_training()),
+            "training": training,
+            "recorded_growth": recorded,
             "node_labels": self._node_labels,
             "edge_labels": self._edge_labels,
         }
@@ -3269,8 +3384,29 @@ future_presence, history
         training = config["training"]
         for name in ("residual", "change"):
             training[name] = tuple(training[name])
-        model._training = _Training(**training)
+        model._training = _Training(
+            **training, recorded_growth=config.get("recorded_growth")
+        )
         return model
+
+
+def _spaced(count: int, values: int) -> Tensor:
+    """Choose evenly spaced positions, fewer if each holds many values.
+
+    Parameters
+    ----------
+    count : int
+        Number of positions to choose from.
+    values : int
+        Numbers held for each position.
+
+    Returns
+    -------
+    Tensor
+        At most 200 positions, the first and the last among them.
+    """
+    most = max(_MAX_MOMENT_VALUES // values, _MIN_MOMENTS)
+    return torch.linspace(0, count - 1, min(most, _MAX_MOMENTS, count)).round().long()
 
 
 def as_trajectories(

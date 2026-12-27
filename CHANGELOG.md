@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The growth check of `GraphDMDBaseline` and `GraphRateBaseline` stayed silent if the model
+  exploded on its own training graphs. This happens if a hub has no readings, because nothing
+  constrains the model there. Forecasts could then reach millions without a warning. `predict`,
+  `spectrum`, and `growth` now also compare with how fast the observables grew in the recordings,
+  and `select_graph_dmd(..., target=graph)` passes over such settings. In 1,816 test forecasts,
+  the check noticed 218 of 223 that exploded, instead of 170, with 25 instead of 13 false alarms
+  among 1,337 good ones. Models with control inputs are checked as before. So are models fitted
+  mostly to recordings too short to show growth, such as pairs of snapshots, and those saved by an
+  earlier version until you fit them again.
+
+### Added
+
+- `GrowthReport.recorded_growth`, the largest growth per step in the training data, if it is
+  known.
+
 ## [0.21.0] - 2026-12-27
 
 This release says how sure it is. The least-squares model now estimates how strongly unknown

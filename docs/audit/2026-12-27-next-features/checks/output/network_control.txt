@@ -1,0 +1,3 @@
+unseen 60-node grid, 15 nodes with input: squared frequency deviations over 15 s {'no control': 1096.8, 'LQR from the fitted model': 461.1, 'same, inputs limited to 0.3': 680.83}
+unseen 60-node grid, 15 nodes with input: squared frequency deviations over 15 s {'no control': 1112.67, 'LQR from the fitted model': 425.98, 'same, inputs limited to 0.3': 686.93}
+unseen 60-node grid, 15 nodes with input: squared frequency deviations over 15 s {'no control': 1020.48, 'LQR from the fitted model': 511.21, 'same, inputs limited to 0.3': 724.69}

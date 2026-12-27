@@ -1,0 +1,9 @@
+asta ridge 1e-06, levels from the first 60 s, 8 drives: speed error of all cars 1.53 -> 1.18 m/s (-23%), better on 1
+asta ridge 0.0001, levels from the first 60 s, 8 drives: speed error of all cars 1.40 -> 1.25 m/s (-11%), better on 2
+asta ridge 0.01, levels from the first 60 s, 8 drives: speed error of all cars 2.04 -> 1.42 m/s (-31%), better on 4
+zala ridge 1e-06, levels from the first 60 s, 14 drives: speed error of all cars 0.54 -> 0.50 m/s (-7%), better on 9
+zala ridge 0.0001, levels from the first 60 s, 14 drives: speed error of all cars 0.52 -> 0.49 m/s (-6%), better on 12
+zala ridge 0.01, levels from the first 60 s, 14 drives: speed error of all cars 0.52 -> 0.51 m/s (-2%), better on 9
+strict ridge 1e-06, levels from the first 60 s, 14 drives: speed error of all cars 0.57 -> 0.56 m/s (-1%), better on 10
+strict ridge 0.0001, levels from the first 60 s, 14 drives: speed error of all cars 0.54 -> 0.52 m/s (-3%), better on 10
+strict ridge 0.01, levels from the first 60 s, 14 drives: speed error of all cars 0.51 -> 0.53 m/s (+3%), better on 7

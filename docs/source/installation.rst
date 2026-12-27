@@ -5,7 +5,12 @@ You need Python 3.10 to 3.14.
 
 .. code-block:: bash
 
-   pip install koopman-graph
+   pip install git+https://github.com/tjkessler/KoopmanGraph.git
+
+These pages describe the next release, so this command installs from the repository. Version
+0.21.0 on PyPI (``pip install koopman-graph``) does not warn if a model explodes on its own
+training graph, for example at a hub without a sensor. It has
+`its own documentation <https://koopmangraph.readthedocs.io/en/stable/>`_.
 
 This also installs PyTorch (2.8 to 2.15) and PyTorch Geometric. Check that it works:
 
@@ -76,7 +81,8 @@ Optional extras
 
 The core package covers least squares, neural models, spectra, intervals, and training on
 several GPUs. An extra adds the packages for one more feature. Install it by name, for
-example ``pip install "koopman-graph[mpc]"``; combine several with commas.
+example ``pip install "koopman-graph[mpc] @ git+https://github.com/tjkessler/KoopmanGraph.git"``;
+combine several with commas.
 
 .. list-table::
    :header-rows: 1

@@ -1,0 +1,5 @@
+796 fits, 1816 forecasts. Failed: worse than the mean and than the last value. Exploded: error above 10
+predict, version 0.21    exploded 170/223, failed 178/479, false alarms 13/1337
+predict, now             exploded 218/223, failed 226/479, false alarms 25/1337
+search, version 0.21     exploded 180/223, failed 198/479, false alarms 57/1337
+search, now              exploded 218/223, failed 236/479, false alarms 67/1337

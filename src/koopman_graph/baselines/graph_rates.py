@@ -13,6 +13,7 @@ so every interval may have its own length, and the coefficients have physical un
 
 from __future__ import annotations
 
+import itertools
 import math
 import warnings
 from collections.abc import Sequence
@@ -301,6 +302,34 @@ optional
         length = float(intervals[intervals <= self._longest].sum())
         return max(1, math.ceil(length / self.time_step - 1e-9))
 
+    def _stretches_of(
+        self, trajectory: GraphSnapshotSequence
+    ) -> list[tuple[int, int, Tensor]]:
+        """Split a trajectory at its pauses.
+
+        A burst of readings within less than a usual interval is left out. Noise would
+        make it seem to grow without bound.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+
+        Returns
+        -------
+        list of (int, int, Tensor)
+            First snapshot of each part, the one after its last, and the times of all
+            snapshots in units of ``time_step``.
+        """
+        intervals = self._intervals_of(trajectory).double().cpu()
+        times = torch.cat([intervals.new_zeros(1), intervals.cumsum(dim=0)])
+        ends = torch.nonzero(intervals > self._longest)[:, 0] + 1
+        return [
+            (first, stop, times / self.time_step)
+            for first, stop in itertools.pairwise([0, *ends.tolist(), len(trajectory)])
+            if float(times[stop - 1] - times[first]) >= self._usual
+        ]
+
     def _estimate(
         self,
         trajectories: Sequence[GraphSnapshotSequence],
@@ -386,6 +415,9 @@ optional
             float(used.weights().max())
             for used in recordings_used
             if len(used.regression.design)
+        )
+        self._usual = float(
+            torch.cat([used.intervals.cpu() for used in recordings_used]).median()
         )
         self._too_long = sum(
             len(all_.regression.design) - len(used.regression.design)

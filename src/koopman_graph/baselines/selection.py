@@ -228,7 +228,7 @@ def select_graph_dmd(
 
     A low held-out error does not protect against larger hubs. Give the graphs that you
     want to forecast as ``target``: settings whose modes grow there, but not on the
-    training graphs, are passed over.
+    training graphs, or much faster than anything in the recordings, are passed over.
 
     Parameters
     ----------
@@ -404,8 +404,9 @@ def select_graph_dmd(
     if chosen is None:
         msg = (
             "modes grow on the target graph with every setting that forecasts the "
-            "held-out data, although they do not on the training graphs. Train on "
-            "graphs with hubs like those of the target, or pass allow_growth=True if "
+            "held-out data, more than on the training graphs or in the recordings. "
+            "Train on graphs with hubs like those of the target, whose hubs have "
+            'readings, try adjacency=("random_walk",), or pass allow_growth=True if '
             "you expect growth"
         )
         raise ValueError(msg)
@@ -1450,6 +1451,27 @@ class _Guard:
         self._target = _distinct_graphs(self._snapshots, 8)
         self._training = _distinct_graphs(self._known, 16)
         self._eigenvalues: dict[tuple[str, int, bool], Tensor | None] = {}
+        self._trajectories = trajectories
+        self._recorded: dict[tuple[int, GraphDictionary], float | None] = {}
+
+    def _recorded_growth(self, choice: _Settings) -> float | None:
+        """Return how fast the observables of some settings grew in the recordings.
+
+        Parameters
+        ----------
+        choice : _Settings
+            Settings.
+
+        Returns
+        -------
+        float or None
+            Largest factor per step, if it is known.
+        """
+        key = (choice.delays, choice.dictionary)
+        if key not in self._recorded:
+            model = GraphDMDBaseline(delays=choice.delays, dictionary=choice.dictionary)
+            self._recorded[key] = model._recorded_growth(self._trajectories)
+        return self._recorded[key]
 
     def _radius(self, operator: GraphKoopmanOperator, target: bool) -> float:
         """Return the largest spectral radius on a set of graphs.
@@ -1518,7 +1540,7 @@ class _Guard:
     def grows(
         self, choice: _Settings, factors: Tensor, steps: int, reader: Any = None
     ) -> bool:
-        """Return whether modes grow on the target and not in training.
+        """Return whether modes grow on the target more than in training.
 
         Parameters
         ----------
@@ -1555,6 +1577,7 @@ class _Guard:
                 self._kind_radius(kinds, choice, True),
                 self._kind_radius(kinds, choice, False),
                 steps,
+                recorded=self._recorded_growth(choice),
                 limit=_GUARD_LIMIT,
             )
         factors = factors[0]
@@ -1570,5 +1593,6 @@ class _Guard:
             self._radius(operator, True),
             self._radius(operator, False),
             steps,
+            recorded=self._recorded_growth(choice),
             limit=_GUARD_LIMIT,
         )

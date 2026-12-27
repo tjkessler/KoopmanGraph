@@ -125,10 +125,12 @@ Operators and spectra
   the wrong one raises the error from 0.005 to 0.37. Let
   :func:`~koopman_graph.baselines.select_graph_dmd` choose it.
 * **Larger hubs can make a good model explode.** With ``adjacency="laplacian"`` or several hops, a
-  node with more links than any training node can turn a decaying mode into a growing one.
+  node with more links than any training node can turn a decaying mode into a growing one. So can a
+  hub of the training graphs that has no readings, because nothing constrains the model there.
   :class:`~koopman_graph.baselines.GraphDMDBaseline` warns before it forecasts, but it cannot see
-  forecasts that stay bounded and are wrong. Neural graph models have no such check; use
-  ``"stable"`` for them.
+  forecasts that stay bounded and are wrong, or errors that grow no faster than the recordings did,
+  for which one jump is enough. With control inputs, it does not notice a hub without readings.
+  Neural graph models have no such check; use ``"stable"`` for them.
 * **Noise makes least-squares decay rates too fast.** More data do not help. Fit with
   ``correct_noise=True``, which also gives intervals (:doc:`spectral_diagnostics`). They assume
   the right terms, the right graph, and noise that is independent between snapshots.
