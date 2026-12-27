@@ -369,3 +369,59 @@ def test_the_mean_is_the_forecast() -> None:
     forecast = model.predict(item[1], 3, history=[item[0]])
     assert torch.equal(band.mean[-1].x, forecast[-1].x)
     assert evaluate_forecast(model, item, horizons=(3,), history_len=2).horizons
+
+
+@pytest.mark.parametrize("delays", [1, 2])
+def test_calibration_hands_on_inputs_and_history(delays: int) -> None:
+    """Forecasts of a perfect model only fit if inputs and earlier readings are used."""
+    recordings = []
+    for seed in range(3):
+        generator = torch.Generator().manual_seed(seed)
+        drive = torch.randn(60, 1, generator=generator, dtype=torch.float64)
+        x = torch.zeros(60, 10, dtype=torch.float64)
+        x[:2] = torch.randn(2, 10, generator=generator, dtype=torch.float64)
+        for t in range(1, 59):
+            x[t + 1] = matrix(10) @ x[t] - 0.5 * (delays - 1) * x[t - 1] + drive[t]
+        recordings.append(
+            GraphSnapshotSequence.from_arrays(
+                x[1:, :, None], ring(10), control_inputs=drive[1:], dtype=torch.float64
+            )
+        )
+    model = GraphDMDBaseline(adjacency="laplacian", delays=delays).fit(recordings)
+    uq = JointForecastUQ(model).calibrate(recordings, steps=4)
+    assert uq._errors is not None and uq._errors.shape[1:] == (4, 10, 1)
+    assert float(uq._errors.abs().max()) < 1e-5
+
+
+def test_a_tensor_with_edges_is_enough() -> None:
+    """The start may be given as a snapshot or as readings with edges and weights."""
+    model, item = fitted(), record(80)
+    uq = JointForecastUQ(model)
+    edges = item.edge_index
+    weight = torch.linspace(0.5, 1.5, edges.shape[1], dtype=torch.float64)
+    graph = item[0].clone()
+    graph.edge_weight = weight
+    whole = uq.predict_sum(graph, 3)
+    parts = uq.predict_sum(item[0].x, 3, edge_index=edges, edge_weight=weight)
+    assert torch.allclose(whole.mean, parts.mean)
+    assert torch.allclose(whole.std, parts.std)
+    plain = uq.predict_sum(item[0].x, 3, edge_index=edges)
+    assert torch.allclose(plain.std, uq.predict_sum(item[0], 3).std)
+
+
+def test_more_unsuitable_use() -> None:
+    """Mistakes in calibration and weights are refused with a reason."""
+    model, item = fitted(), record(80)
+    uq = JointForecastUQ(model)
+    with pytest.raises(ValueError, match="steps and every must be >= 1"):
+        uq.calibrate(item, steps=0)
+    with pytest.raises(ValueError, match="at least one recording"):
+        uq.calibrate([], steps=2)
+    with pytest.raises(ValueError, match="need the same nodes"):
+        uq.calibrate([item, record(1, nodes=12)], steps=2)
+    with pytest.raises(ValueError, match="weights must be finite"):
+        uq.predict_sum(item[0], 2, torch.full((10,), float("inf")))
+    with pytest.raises(ValueError, match="future_presence needs calibrate"):
+        uq.predict_sum(item[0], 2, future_presence=torch.ones(2, 10, dtype=torch.bool))
+    with pytest.raises(TypeError, match="does not know its errors"):
+        JointForecastUQ(DMDBaseline().fit(item)).predict_sum(item[0], 2)

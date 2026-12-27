@@ -19,11 +19,14 @@ from koopman_graph import (
 )
 from koopman_graph.adaptation import KoopmanObserver
 from koopman_graph.analysis import koopman_spectral_clustering
+from koopman_graph.analysis.residuals import spectral_residuals
+from koopman_graph.analysis.spectrum import decode_mode_shapes
 from koopman_graph.baselines import graph_dmd
+from koopman_graph.export import export_inference_module
 from koopman_graph.identification.graph_operator import _regressors
 from koopman_graph.metrics import evaluate_forecast
 from koopman_graph.operators._growth import linear_step_radius
-from koopman_graph.operators._kinds import KindGraphOperator
+from koopman_graph.operators._kinds import KindGraphOperator, graph_changes
 
 # Own matrix, coupling along edges of kind 5, along edges of kind 9, and offset, for
 # nodes of kind 2 and nodes of kind 7.
@@ -646,3 +649,161 @@ def test_the_search_names_a_kind_without_data() -> None:
     options = {"horizon": 5, "delays": (1,), "dictionary": ("affine",)}
     with pytest.raises(ValueError, match="some node kind has no usable reading"):
         select_graph_dmd(recordings, node_kinds=(True,), **options)
+
+
+def test_modes_and_their_residuals_with_kinds() -> None:
+    """Both read the kinds from the snapshot. The modes of the truth leave no error."""
+    model = GraphDMDBaseline(adjacency="laplacian", node_kinds=True).fit(train())
+    target, matrix = record(12, 31, steps=40)
+    shapes = decode_mode_shapes(model, target[0])
+    values = model.spectrum(target[0]).eigenvalues
+    moving = (values - 1.0).abs() > 1e-9  # the constant has the eigenvalue 1
+    assert shapes.shape == (len(values), 12, 2)
+    for value, shape in zip(values[moving], shapes[moving], strict=True):
+        flat = shape.reshape(-1).to(torch.complex128)
+        assert torch.allclose(matrix.to(flat) @ flat, value * flat, atol=1e-5)
+    residuals = spectral_residuals(model, target)
+    assert float(residuals.residuals.max()) < 1e-5
+
+
+@pytest.mark.parametrize("inputs", ["own", "common"])
+def test_observer_with_kinds_and_inputs(inputs: str) -> None:
+    """The filter follows known inputs, which act on each kind in its own way."""
+    model = GraphDMDBaseline(adjacency="laplacian", node_kinds=True)
+    model.fit(train(6, inputs=inputs))
+    target = record(12, 31, steps=60, inputs=inputs)[0]
+    x = torch.stack([snapshot.x for snapshot in target])
+    masks = torch.ones(60, 12, dtype=torch.bool)
+    masks[1:, [3, 8]] = False
+    seen = GraphSnapshotSequence.from_arrays(
+        torch.where(masks[..., None], x, 99.0),
+        target.edge_index,
+        node_type=target[0].node_type,
+        control_inputs=target.control_inputs,
+        observation_masks=masks,
+        dtype=torch.float64,
+    )
+    observer = KoopmanObserver(model, process_noise=1e-8, observation_noise=1e-8)
+    assert torch.allclose(observer.filter(seen).latents[..., :2], x, atol=1e-3)
+    space = model.state_space(target[0])
+    state = x[4].reshape(-1)
+    push = target.control_at(4).reshape(-1)
+    after = space.A @ state + space.B @ push + space.offset
+    assert torch.allclose(after, x[5].reshape(-1), atol=1e-6)
+
+
+def test_kinds_come_with_a_snapshot() -> None:
+    """Edges alone do not tell the kinds, and other functions say so."""
+    model = GraphDMDBaseline(adjacency="laplacian", node_kinds=True).fit(train())
+    target = record(12, 31)[0][0]
+    with pytest.raises(ValueError, match="Pass a snapshot with node_type"):
+        model.spectrum(target.edge_index, num_nodes=12)
+    with pytest.raises(ValueError, match="refuses node_kinds"):
+        export_inference_module(model, target)
+    with pytest.raises(ValueError, match="filter_degree"):
+        KindGraphOperator(2, adjacency="laplacian", filter_degree=2, edge_kinds=(0, 1))
+
+
+def test_kinds_of_edges_without_neighbors() -> None:
+    """Models without hops, and graphs without edges, need no kinds of edges."""
+    data = train(4, edges=True)
+    alone = GraphDMDBaseline(filter_degree=0, edge_kinds=True, node_kinds=True)
+    plain = GraphDMDBaseline(filter_degree=0, node_kinds=True)
+    start = data[0][0]
+    left, right = (model.fit(data).predict(start, 3) for model in (alone, plain))
+    assert torch.allclose(left[-1].x, right[-1].x)
+    model = GraphDMDBaseline(adjacency="laplacian", edge_kinds=True, node_kinds=True)
+    model.fit(data)
+    single = Data(
+        x=start.x[:3],
+        edge_index=torch.zeros(2, 0, dtype=torch.long),
+        edge_type=torch.zeros(0, dtype=torch.long),
+        node_type=torch.tensor([2, 2, 7]),
+    )
+    pairs = zip((2, 2, 7), single.x, strict=True)
+    expected = [OWN[kind] @ x + OFFSET[kind] for kind, x in pairs]
+    found = model.predict(single, 1)[0].x
+    assert torch.allclose(found, torch.stack(expected), atol=1e-6)
+
+
+def test_a_snapshot_without_kinds_counts_as_a_change() -> None:
+    """One snapshot cannot stand for all if only some have kinds."""
+    snapshots = [snapshot.clone() for snapshot in record(10, 1, edges=True)[0]]
+    assert not graph_changes(GraphSnapshotSequence(snapshots), edge_kinds=True)
+    del snapshots[5].edge_type
+    assert graph_changes(GraphSnapshotSequence(snapshots), edge_kinds=True)
+
+
+def test_problems_of_the_correction_name_the_kind() -> None:
+    """Too few groups for one kind are reported with its number."""
+    model = GraphDMDBaseline(adjacency="laplacian", node_kinds=True, correct_noise=True)
+    model.fit(train(1, noise=0.01))
+    problem = model._require_training().problem
+    assert problem is not None and problem.startswith("for node kind ")
+    with pytest.raises(ValueError, match="for node kind"):
+        model.standard_errors()
+
+
+def test_kinds_of_edges_in_tables_need_a_clear_meaning() -> None:
+    """Mistakes in the attributes of edges are explained."""
+    table = pd.DataFrame({"a": [1.0, 2.0], "b": [3.0, 2.0]})
+    both = nx.DiGraph()
+    both.add_edge("a", "b", kind=1)
+    both.add_edge("b", "a", kind=1)
+    sequence = GraphSnapshotSequence.from_frame(table, both, edge_type="kind")
+    assert sequence[0].edge_type.tolist() == [1, 1]
+    both["b"]["a"]["kind"] = 2
+    with pytest.raises(ValueError, match="Say what an edge from u to v means"):
+        GraphSnapshotSequence.from_frame(table, both, edge_type="kind")
+    del both["b"]["a"]["kind"]
+    with pytest.raises(ValueError, match="has no attribute 'kind'"):
+        GraphSnapshotSequence.from_frame(
+            table, both, edge_type="kind", edge_meaning="depends_on"
+        )
+    with pytest.raises(TypeError, match="needs a networkx graph"):
+        GraphSnapshotSequence.from_frame(
+            table, pd.DataFrame([[0, 1], [1, 0]], list("ab"), list("ab")), node_type="k"
+        )
+
+
+def test_observer_takes_the_levels_of_each_kind() -> None:
+    """A kind that is pushed harder is followed faster, without any settings."""
+    kinds = torch.tensor([0, 1] * 5)
+    first = torch.arange(10)
+    ring = torch.stack([first, (first + 1) % 10])
+    ring = torch.cat([ring, ring.flip(0)], dim=1)
+    size = torch.tensor([0.05, 0.5], dtype=torch.float64)[kinds]
+
+    def run(seed: int) -> tuple[GraphSnapshotSequence, torch.Tensor]:
+        generator = torch.Generator().manual_seed(seed)
+        draws = torch.randn(2, 400, 10, generator=generator, dtype=torch.float64)
+        x = torch.zeros(400, 10, dtype=torch.float64)
+        for t in range(399):
+            x[t + 1] = 0.9 * x[t] + size * draws[0, t]
+        readings = (x + 0.2 * draws[1])[..., None]
+        sequence = GraphSnapshotSequence.from_arrays(
+            readings, ring, node_type=kinds, dtype=torch.float64
+        )
+        return sequence, x
+
+    options = {"adjacency": "random_walk", "node_kinds": True, "correct_noise": True}
+    model = GraphDMDBaseline(**options).fit([run(seed)[0] for seed in range(4)])
+    target, truth = run(9)
+    found = KoopmanObserver(model).filter(target)
+    wrong = (found.latents[50:, :, 0] - truth[50:]).square().mean(dim=0).sqrt()
+    # The errors of a filter that knows the truth, from its steady state.
+    for kind, best in ((0, 0.0807), (1, 0.187)):
+        assert float(wrong[kinds == kind].mean()) == pytest.approx(best, rel=0.15)
+
+
+def test_a_rare_kind_among_many_recordings_is_read() -> None:
+    """The levels come from a part of the data, which includes every kind."""
+    recordings = []
+    for seed in range(210):
+        sequence = record(10, seed, steps=12, noise=0.01, alike=seed != 1)[0]
+        recordings.append(sequence)
+    model = GraphDMDBaseline(adjacency="laplacian", node_kinds=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("koopman_graph.baselines.noise._ROWS", 5000)
+        levels = model.fit(MultiTrajectory(recordings)).noise_levels()
+    assert bool((levels.process_std > 0).all())

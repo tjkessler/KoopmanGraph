@@ -376,9 +376,7 @@ class _Products:
         part : _Products
             Their products.
         """
-        if part._later is None:
-            return
-        assert part._pairs is not None
+        assert part._later is not None and part._pairs is not None
         if self._later is None:
             self._later = torch.zeros_like(part._later)
             self._pairs = torch.zeros_like(part._pairs)
@@ -1459,9 +1457,6 @@ def _measurement_noise(
     nothing = torch.zeros(channels, dtype=torch.float64)
     unknown = torch.full_like(nothing, math.inf)
     used = [place for place, block in enumerate(blocks) if float(block.rows.sum()) > 0]
-    if len(used) < _MIN_BLOCKS:
-        reason = "the data are too short to tell how successive errors are related"
-        return nothing, unknown, reason
     whole, limit = _largest_levels(clean, answers, telling)
     scale = torch.where(size > 0, 1.0 / size.clamp_min(1e-300), 0.0).sqrt()
     rows = clean.rows * telling

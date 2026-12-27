@@ -719,3 +719,71 @@ def test_guessed_neighbors_do_not_look_like_noise() -> None:
         model = GraphDMDBaseline(adjacency="random_walk").fit(recordings)
         fired += float(model.noise_levels().measurement) > 0
     assert fired <= 1
+
+
+def test_recordings_that_say_nothing_are_left_out() -> None:
+    """Recordings shorter than the delays, or without readings, change no level."""
+    data = [forgetful(seed, 0.9, noise=0.1) for seed in range(4)]
+    silent = GraphSnapshotSequence.from_arrays(
+        torch.zeros(50, 10, 1),
+        RING,
+        observation_masks=torch.zeros(50, 10, dtype=torch.bool),
+        dtype=torch.float64,
+    )
+    model = GraphDMDBaseline(adjacency="random_walk")
+    levels = model.fit(data).noise_levels()
+    more = model.fit([*data, forgetful(9, 0.9, steps=2), silent]).noise_levels()
+    assert torch.allclose(levels.measurement, more.measurement, rtol=0.02)
+    assert more.problem is None
+
+
+@pytest.mark.parametrize("name", ["_unbiased_factors", "_clean_errors"])
+def test_any_failing_part_leaves_the_fit(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """The errors of the fit then count as disturbances, and the reason is given."""
+
+    def fail(*_: object) -> None:
+        raise RuntimeError("out of luck")
+
+    monkeypatch.setattr(noise_module, name, fail)
+    data = forgetful(0, 0.9)
+    model = GraphDMDBaseline(adjacency="random_walk").fit(data)
+    levels = model.noise_levels()
+    assert levels.problem is not None and "out of luck" in levels.problem
+    assert bool(torch.isinf(levels.measurement_error).all())
+    assert float(levels.process_std) == pytest.approx(0.1, rel=0.05)
+
+
+def test_infinite_levels_are_not_passed_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If the products of the errors overflow, the size of the errors is used."""
+    original = noise_module._Products.own
+
+    def broken(self: object) -> torch.Tensor:
+        return original(self) * float("inf")
+
+    monkeypatch.setattr(noise_module._Products, "own", broken)
+    model = GraphDMDBaseline(adjacency="random_walk").fit(forgetful(0, 0.9))
+    levels = model.noise_levels()
+    assert levels.problem is not None
+    assert float(levels.process_std) == pytest.approx(0.1, rel=0.05)
+
+
+def test_a_kind_without_readings_in_the_stretches() -> None:
+    """Its disturbances count as those of the loudest kind, and the fit says so."""
+    kinds = torch.zeros(10, dtype=torch.long)
+    kinds[8:] = 1
+    x = torch.stack([g.x for g in forgetful(0, 0.8, steps=4000)])
+    masks = torch.ones(4000, 10, dtype=torch.bool)
+    masks[:, 8:] = False
+    # Two readings in a row, far from the stretches that the estimate reads.
+    masks[1000:1012, 8:] = True
+    data = GraphSnapshotSequence.from_arrays(
+        x, RING, node_type=kinds, observation_masks=masks, dtype=torch.float64
+    )
+    model = GraphDMDBaseline(adjacency="random_walk", node_kinds=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(noise_module, "_ROWS", 8000)
+        levels = model.fit(data).noise_levels()
+    assert levels.problem is not None
+    assert levels.process_std[1].tolist() == levels.process_std[0].tolist()
