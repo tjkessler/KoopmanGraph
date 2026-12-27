@@ -8,6 +8,7 @@ number quoted in the README or the documentation.
 | `network_transfer/` | Does a model trained on small graphs forecast larger, unseen ones? | about 10 min, one CPU core |
 | `size_transfer/` | Why do forecasts explode on larger networks with hubs, and can that be predicted? | see its README |
 | `anonymous_crowds/` | Why does a fit to anonymous counts of a crowd get worse with more people, and what helps? | see its README |
+| `measured_networks/` | Does a rule fitted to some measured networks forecast others? Car platoons and electronic circuits | hours, needs downloads |
 | `pems07/` | How do the models compare on real traffic, against simple references? | see below |
 | `v0.15/`, `v0.16/` | Protocol manifests and payload checks. They verify data and settings; they do not train or rank models. | seconds |
 
@@ -93,3 +94,13 @@ of one sensor repeats the training data and leaves nothing to fit, so that entry
 coefficients of the daily deviations. Holding the last value gives
 35.2. The record is `pems07/results/pems07_seasonal_profile.json`.
 
+`intervals.py` checks 90% intervals of the next hour on three groups of 50 sensors, after
+training on four weeks. For the total of a group, they contain 55 to 69% of the values if
+sensors are taken for independent, 84 to 93% with the common errors that the fit has found,
+and 88 to 93% after calibration on one more week. If the weekly profile comes from the same
+weeks as the fit, the second number drops to 76 to 85%. With `--full-fit` the script also
+fits the whole record, 24.7 million rows, and reports time and memory.
+
+```bash
+python benchmarks/pems07/intervals.py --full-fit    # results/intervals.json, about 5 min
+```

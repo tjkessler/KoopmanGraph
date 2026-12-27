@@ -30,6 +30,10 @@ horizon. Always compare with holding the last value, which
        that explode on your target graph
      - You do not know the right settings
      - :doc:`identification`
+   * - ``node_kinds=True``, ``edge_kinds=True``
+     - One least-squares rule per known kind of node or edge
+     - Generators and loads, lines and transformers, or different cars differ
+     - :ref:`kinds`
    * - :class:`~koopman_graph.baselines.DMDBaseline`
      - One large matrix with a coefficient for every pair of nodes, without the graph
      - You recorded the network and need no other
@@ -228,7 +232,8 @@ interval, also through the network.
      - Gymnasium environment for reinforcement learning
      - `15 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/15_closed_loop_voltage_control_rl.ipynb>`__
    * - :class:`~koopman_graph.adaptation.KoopmanObserver`
-     - Kalman filter for noisy or missing readings, also for models with delays
+     - Kalman filter for noisy or missing readings, also for models with delays. Takes the noise
+       levels from the fit of ``GraphDMDBaseline``
      - `25 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/25_kalman_koopman_state_estimation.ipynb>`__
    * - :class:`~koopman_graph.adaptation.RecursiveKoopmanAdapter`
      - Updates the operator as data arrive
@@ -247,6 +252,10 @@ Quantify uncertainty
    * - ``ConformalKoopmanUQ``
      - You need intervals with a stated coverage and have calibration recordings
      - `30 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/30_conformal_uncertainty.ipynb>`__
+   * - ``JointForecastUQ``
+     - You need intervals for the total of a network or region, or for a least-squares model
+       without further data
+     - Below
    * - ``EnsembleGraphKoopmanModel``
      - You can train several models
      - `21 <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/21_uncertainty_quantification.ipynb>`__
@@ -256,6 +265,49 @@ Quantify uncertainty
    * - ``BayesianKoopmanUQ``
      - You want the uncertainty of the operator itself
      - –
+
+If the weather or another common cause moves all nodes, their errors add up in a total. Intervals
+that treat nodes as independent are then far too narrow. On PEMS07 traffic, such 90% intervals of
+the total of 50 sensors contained 55 to 69% of the values, and with common errors 84 to 93%
+(:ref:`if the seasonal profile comes from other weeks than those of the fit <other-periods>`).
+:class:`~koopman_graph.uq.JointForecastUQ` keeps track of common errors:
+
+.. code-block:: python
+
+   import torch
+   from koopman_graph import GraphDMDBaseline, GraphSnapshotSequence
+   from koopman_graph.uq import JointForecastUQ
+
+   generator = torch.Generator().manual_seed(0)
+   first = torch.arange(20)
+   after = (first + 1) % 20
+   ring = torch.stack([torch.cat([first, after]), torch.cat([after, first])])
+   x = torch.zeros(1500, 20, 1)
+   for t in range(1499):
+       weather, own = torch.randn(1, 1, generator=generator), torch.randn(20, 1, generator=generator)
+       x[t + 1] = 0.9 * x[t] + 0.5 * weather + own
+   data = GraphSnapshotSequence.from_arrays(x, ring)
+
+   model = GraphDMDBaseline(adjacency="random_walk").fit(data.slice(0, 1000))
+   print(model.noise_levels())
+   north = torch.zeros(20)
+   north[:8] = 1.0  # the first eight nodes, in the order of the data
+   total = JointForecastUQ(model).predict_sum(
+       data[1000], steps=5, weights=torch.stack([torch.ones(20), north]), level=0.9
+   )
+   for name, low, high in zip(("all", "north"), total.lower[-1, :, 0], total.upper[-1, :, 0]):
+       print(f"{name} after 5 steps: between {low:.0f} and {high:.0f}")
+
+.. code-block:: text
+
+     x0: 1.13 per step, 21% of its variance common to all nodes; readings below 0.25
+   all after 5 steps: between -26 and 43
+   north after 5 steps: between -15 and 16
+
+``weights`` selects regions, one row per region with a weight for each node, in the order of the
+nodes (``sequence.entity_ids`` for data from a table). If you have recordings of the same network that
+were not used for the fit, call ``calibrate`` first: the intervals then rest on measured errors, and
+work for any model with ``predict``.
 
 Work with unusual graphs
 ------------------------

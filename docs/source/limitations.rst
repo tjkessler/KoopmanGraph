@@ -43,8 +43,10 @@ When to use something else
 Data
 ----
 
-* **All nodes follow the same rules.** Every node shares the same matrices. If nodes differ,
-  add their properties as features, use ``koopman="hetero_graph"``, or expect an average.
+* **All nodes follow the same rules.** Every node shares the same matrices. If nodes come in
+  known kinds, use ``GraphDMDBaseline(node_kinds=True)`` (:ref:`kinds`) or
+  ``koopman="hetero_graph"``. If you know a constant that makes them differ, use
+  :func:`~koopman_graph.graph_utils.scale_by_node`. Otherwise expect an average.
 * **Discrete models assume equal time steps.** They warn when timestamps are uneven and then
   treat every step as equal. Use :class:`~koopman_graph.baselines.GraphRateBaseline`,
   ``dynamics_mode="continuous"``, or resample.
@@ -111,6 +113,12 @@ Operators and spectra
   of PEMS07 traffic flow no coupling improved on the sensors' own history. On one day of METR-LA
   speeds, with twelve lags, the graph lowered the root mean square error by 2 to 4%. The graph
   matters most when coupling drives the dynamics, or when you change the network.
+* **Transfer to another network is not guaranteed.** On measured data, four of nine criteria that we had
+  set beforehand failed. A rule for short car platoons forecast longer ones about as well as a rule
+  fitted to them. But for five cars in another order it missed the mark on all three orders, mainly
+  because of one drive with two to three times the usual time gaps. On electronic circuits, knowing the
+  wiring lowered the error by a few percent on three networks and raised it on the fourth
+  (:doc:`benchmarks`). Hold out a network of your own.
 * **The form of the coupling matters.** An average over neighbors and a sum of differences are
   different models on graphs with unequal degrees. In `tutorial 57
   <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/57_grid_waves_unseen_network.ipynb>`_
@@ -206,12 +214,24 @@ Uncertainty and control
   that calibration and test recordings are exchangeable. Overlapping windows of one recording are not, and coverage
   can fall well below the target. If the system drifts, use ``method="adaptive"`` and call
   ``update`` with each outcome.
+* **Intervals of nodes do not add up.** For the total of a network or a region use
+  :class:`~koopman_graph.uq.JointForecastUQ`. From the fit alone, it takes the coefficients for
+  exact and disturbances for independent from step to step. On PEMS07 traffic, 90% intervals of
+  the total of 50 sensors contained 84 to 93% of the values, and 76 to 85% if the seasonal profile
+  came from the same weeks as the fit (:ref:`how to avoid that <other-periods>`). On car platoons that the model had
+  not seen, they contained 64 to 90% of the speeds of the last car. With ``calibrate`` on
+  held-out data of the same network, intervals rest on measured errors.
+* **Sensor noise is not always known.** If a model has more delays than needed, there are few data,
+  or nodes forget their state within a step or two, noise of the readings cannot be told from other
+  disturbances. ``noise_levels().problem`` says so. The observer then warns and takes the readings
+  for exact, unless you pass ``observation_noise``. More recordings help. This is not always noticed: if nodes kept 5 to
+  20% of their state per step, up to 7% of the fits in our tests stated too much noise with noisy
+  sensors, and about 1% with exact ones. All sensors of a channel count as equally good.
 * **An ensemble shows disagreement, not noise**, until you call ``calibrate_residuals`` on
   held-out data. Bayesian intervals cover the operator, not the encoder.
-* **Noise levels are often yours to choose.**
-  :class:`~koopman_graph.adaptation.KoopmanObserver` and
-  :class:`~koopman_graph.uq.LatentGaussianKoopmanUQ` take them as inputs and do not estimate
-  them. ``dynamics_mode="stochastic"`` learns one Gaussian scale per latent coordinate, and
+* **Noise levels of neural models are yours to choose.** ``GraphDMDBaseline`` estimates them,
+  and :class:`~koopman_graph.adaptation.KoopmanObserver` uses what it found. For other models,
+  the observer and :class:`~koopman_graph.uq.LatentGaussianKoopmanUQ` take them as inputs. ``dynamics_mode="stochastic"`` learns one Gaussian scale per latent coordinate, and
   ``predict`` returns the mean unless ``sample=True``.
 * **Predictive control** needs a per-node operator in discrete time and inputs shared by all
   nodes, and it bounds and tracks the *average* over nodes. It carries no proof of closed-loop stability, also in its
@@ -238,6 +258,11 @@ are sparse and have no fixed limit. :doc:`matrix_free` gives alternatives.
        above :math:`Nd = 4096`. It warns when it is skipped
    * - ``stability_certificate``
      - :math:`Nd \le 4096` (``"schur"``), :math:`Nd \le 64` (``"lyapunov"``)
+   * - Rows of ``GraphDMDBaseline.fit``
+     - None: large data are read in pieces. With ``correct_noise=True`` or for rates about 2 KB
+       per node and step with 12 delays
+   * - Growth check with ``node_kinds`` or ``edge_kinds``
+     - Exact for :math:`Nd \le 1500`, above that an estimate
    * - Growth check of ``GraphDMDBaseline``
      - Exact if no more than 1024 nodes reach each other, so also on river-like graphs of any
        size. For larger undirected graphs slightly too high. For larger one-way groups, and
@@ -267,7 +292,7 @@ Saving and exporting
   ``GraphKoopmanOperator(adjacency="laplacian")``, switched and mixture operators with more
   than two matrices, and constraint decoders. Save ``state_dict()`` for those.
 * ``export_inference_module`` freezes one graph and exports one step. It refuses controls,
-  delays, physics observables, continuous time, typed graphs, hypergraphs, learned or predicted
+  delays, node and edge kinds, physics observables, continuous time, typed graphs, hypergraphs, learned or predicted
   edges, and switched, mixture, or parametric operators.
 * Load only checkpoints you trust, in particular ``legacy_pt`` files. See ``SECURITY.md``.
 

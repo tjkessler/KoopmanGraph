@@ -590,6 +590,19 @@ def koopman_spectral_clustering(
             "and pass its node coordinates as modes"
         )
         raise ValueError(msg)
+    elif getattr(source, "node_kinds", False) or getattr(source, "edge_kinds", False):
+        if not isinstance(x_or_data, Data):
+            msg = (
+                "the model tells nodes or edges apart by their kind. Pass a snapshot "
+                "with node_type and edge_type as x_or_data"
+            )
+            raise ValueError(msg)
+        spectrum = source.spectrum(x_or_data)
+        embedding = _embedding_from_effective_eigenvectors(
+            spectrum.eigenvectors,
+            num_nodes=int(x_or_data.num_nodes),
+            n_modes=resolved_n_modes,
+        )
     elif _is_graph_koopman_model(source):
         if num_nodes is None:
             msg = "num_nodes is required for networked Koopman spectral clustering"

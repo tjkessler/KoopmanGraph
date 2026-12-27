@@ -439,9 +439,11 @@ def test_fit_warns_about_one_way_edges_and_feature_scale() -> None:
     with pytest.warns(FeatureScaleWarning):
         model().fit(speeds, epochs=1)
     clean = GraphSnapshotSequence([Data(x=x, edge_index=_ring(5)) for x in states])
+    # On Python 3.13, PyTorch Geometric causes a warning when a layer is created.
+    quiet = model()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        model().fit(clean, epochs=1)
+        quiet.fit(clean, epochs=1)
 
 
 def test_stochastic_forecasts_are_repeatable_unless_sampled() -> None:

@@ -31,6 +31,7 @@ from koopman_graph.data.missing import forward_fill
 from koopman_graph.data.scaling import stack_loss_masks, stack_sequence_features
 from koopman_graph.data.validation import warn_about_ignored_times
 from koopman_graph.losses import masked_mse_loss
+from koopman_graph.operators._kinds import graph_changes
 from koopman_graph.protocols import TrainableKoopmanModel
 
 if TYPE_CHECKING:
@@ -1177,7 +1178,8 @@ def _predict_origin(
     controls = None
     if int(getattr(model, "control_dim", 0)) > 0:
         controls = sequence.rollout_controls(start, steps)
-    inject_oracle = sequence.is_dynamic_topology
+    edge_kinds = bool(getattr(model, "edge_kinds", False))
+    inject_oracle = graph_changes(sequence, edge_kinds=edge_kinds)
     if inject_oracle:
         from koopman_graph.nn.predicted_topology import resolve_topology_policy
 

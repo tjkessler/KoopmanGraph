@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This release says how sure it is. The least-squares model now estimates how strongly unknown
+influences and sensor noise act, turns that into intervals for sensors, regions, and whole
+networks, and passes it on to the observer. Nodes and edges of different kinds can follow
+rules of their own, and data of any length can be fitted.
+
+### Migration
+
+- `KoopmanObserver` gives other estimates for a `GraphDMDBaseline`, because the defaults of
+  `process_noise`, `observation_noise`, and `initial_covariance` now come from the fit instead
+  of being 0.001, 0.01, and 1, which knew nothing about the data. With noise levels far from
+  these numbers, the estimates could be several times worse than the raw readings. Nodes without
+  a first reading start at the mean of the others instead of 0. This also changes estimates if
+  you pass both noise levels. For the old estimates pass
+  `process_noise=1e-3, observation_noise=1e-2, initial_covariance=1.0`. If the fit cannot tell the
+  noise of the readings, as with few data or more delays than needed, the observer warns, takes
+  the readings for exact, and no longer smooths them. Pass `observation_noise` then. Nothing
+  changes for neural models.
+- `LatentGaussianKoopmanUQ` refuses a `GraphDMDBaseline`. It used to accept it and then failed
+  in `predict_interval`. Use `JointForecastUQ`.
+- Files written by `GraphDMDBaseline.save` cannot be read by version 0.20 or earlier. This
+  version reads theirs, but such models have no noise levels until you fit them again.
+
+### Added
+
+- `GraphDMDBaseline.noise_levels()` tells disturbances, which add up over a forecast, from
+  measurement noise, which does not, and says how much of the disturbances all nodes share.
+  Noise that is not clearly above zero gets an upper bound, and noise that the data cannot tell
+  counts as unknown. `summary` shows it.
+- `JointForecastUQ` gives intervals for nodes, regions, and the total of a network. If all nodes
+  err together, intervals that treat them as independent are far too narrow for a total: on
+  PEMS07 traffic, such 90% intervals contained 55 to 69% of the values. `JointForecastUQ`
+  needs no further data for a `GraphDMDBaseline` and then covered 84 to 93%, or 76 to 85% if the
+  seasonal profile came from the same weeks as the fit. It also works on
+  networks that the model has not seen: on car platoons, 90% intervals contained 64 to 90% of
+  the speeds of the last car. `calibrate` uses held-out data of the same network and works for
+  any model with `predict`.
+- `GraphDMDBaseline(node_kinds=True)` and `edge_kinds=True` fit one rule per kind of node or
+  edge. The kinds are whole numbers in `node_type` and `edge_type`, which
+  `GraphSnapshotSequence.from_arrays` and `from_frame` accept. `select_graph_dmd` tries them if
+  the data have them, and warns if it cannot use them.
+- `GraphDMDBaseline.fit` reads large data in pieces. The full PEMS07 record with 12 delays, for
+  which a fit used to need roughly 57 GB, now takes less than 3 GB and one to three
+  minutes.
+- Python 3.13 and 3.14 are tested. The `msm` extra installs nothing on 3.14, because deeptime
+  does not build there.
+- `benchmarks/measured_networks` tests on measured data whether a rule transfers to other
+  networks. Four of nine criteria set beforehand failed. From platoons of 3 to 7 cars to platoons of
+  9 to 11 a rule does transfer. For five cars in another order it missed the mark on all three
+  orders, and on electronic circuits knowing the wiring helps by a few percent on three networks and
+  hurts on the fourth.
+
+### Changed
+
+- Forecast snapshots of the baselines keep `node_type` and `edge_type`.
+- Fits of `GraphDMDBaseline` take longer, because each one estimates its noise levels. Small
+  ones take about 20 milliseconds instead of 2, a fit to 240,000 rows about one second instead
+  of half of one.
+
 ## [0.20.0] - 2026-12-26
 
 This release adds what measured data need most often: the daily or weekly course of every

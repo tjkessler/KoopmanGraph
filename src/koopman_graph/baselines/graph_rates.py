@@ -28,7 +28,6 @@ from koopman_graph._linalg import lstsq
 from koopman_graph.baselines._graph_lift import GraphDictionary
 from koopman_graph.baselines.graph_dmd import (
     GraphDMDBaseline,
-    _as_graph,
     _edges_of,
     _places,
 )
@@ -49,6 +48,7 @@ if TYPE_CHECKING:
         RateSolution,
         Solver,
     )
+    from koopman_graph.identification._running import DesignSummary
 
 __all__ = ["GraphRateBaseline"]
 
@@ -238,7 +238,8 @@ optional
             One entry per argument.
         """
         settings = super()._settings()
-        del settings["delays"]
+        for name in ("delays", "node_kinds", "edge_kinds"):
+            del settings[name]
         return settings
 
     def _intervals_of(self, trajectory: GraphSnapshotSequence) -> Tensor:
@@ -264,15 +265,16 @@ optional
         self,
         trajectories: Sequence[GraphSnapshotSequence],
         regressions: Sequence[GraphRegression],
+        summary: DesignSummary,
     ) -> None:
         """Store what later calls need to know about the training data.
 
         Parameters
         ----------
-        trajectories, regressions
+        trajectories, regressions, summary
             As in the base class.
         """
-        super()._remember(trajectories, regressions)
+        super()._remember(trajectories, regressions, summary)
         training = self._require_training()
         self._training = replace(
             training,
@@ -356,7 +358,7 @@ optional
                 "needs about three snapshots per cycle. Sample faster, or fit steps "
                 "with GraphDMDBaseline if the snapshots are evenly spaced.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=4,
             )
         elif self._disputed:
             warnings.warn(
@@ -365,7 +367,7 @@ optional
                 "reason is an oscillation that is too fast for most of the intervals. "
                 "Record more short ones, or fit only them.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=4,
             )
         elif (corrected is None or corrected.problem is not None) and (
             self._contradicts(recordings_used, reader, solution.factors)
@@ -375,7 +377,7 @@ optional
                 "at all, so do not use them. A mode may be too fast for the time "
                 "between snapshots, or the model lacks a term that matters.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=4,
             )
         else:
             self._warn_about_sampling(solution.factors, trajectories)
@@ -680,7 +682,8 @@ optional
             inputs = inputs[:steps].detach().cpu().double()
             if inputs.ndim == 2:
                 inputs = inputs[:, None].expand(-1, trajectory.num_nodes, -1)
-        states = self._lift_trajectory(trajectory)[0]
+        readings = self._fill_gaps(trajectory).readings
+        states = self._lift_windows(readings, 0, len(trajectory))
         return RateRecording(
             first=states[:-1],
             last=states[1:],
@@ -824,7 +827,7 @@ optional
                 "like this one, above all if the snapshots are evenly spaced. Sample "
                 "faster, or check the frequency against what you know.",
                 UserWarning,
-                stacklevel=4,
+                stacklevel=5,
             )
         elif gone > _LARGEST_TURN:
             factor = math.exp(min(gone, 99.0))
@@ -834,7 +837,7 @@ optional
                 "oscillation that is too fast for these snapshots looks the same. "
                 "Sample faster, or do not rely on this mode.",
                 UserWarning,
-                stacklevel=4,
+                stacklevel=5,
             )
 
     def _network_rates(
@@ -1136,14 +1139,20 @@ optional
             lambda state: step(state, edges, weight), start / start.norm()
         )
 
-    def _step_operator(self) -> _RateSteps:
+    def _step_operator(self, graph: Data | None = None) -> _RateSteps:
         """Return an operator that advances by one ``time_step``.
+
+        Parameters
+        ----------
+        graph : Data or None, optional
+            Not used, because all nodes and edges are alike.
 
         Returns
         -------
         _RateSteps
             The operator.
         """
+        del graph
         return _RateSteps(self)
 
     def _network_matrix(self, graph: Data) -> Tensor:
@@ -1202,7 +1211,8 @@ optional
             msg = f"time_step must be positive, got {time_step}"
             raise ValueError(msg)
         rates = super().state_space(
-            _as_graph(edge_index, num_nodes, edge_weight), feature_names=feature_names
+            self._as_graph(edge_index, num_nodes, edge_weight),
+            feature_names=feature_names,
         )
         size, inputs = rates.B.shape
         joint = torch.zeros(size + inputs + 1, size + inputs + 1, dtype=torch.float64)

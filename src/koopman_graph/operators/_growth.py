@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from itertools import pairwise
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -42,6 +43,8 @@ _MAX_EXACT_NODES = 1024
 _MAX_EXACT_STATES = 512
 # Coupling in one direction below this share of the other is rounding.
 _NEGLIGIBLE = 1e-8
+# Largest network whose matrix is decomposed if nothing is known about its structure.
+_MAX_DENSE_STATES = 1500
 _RANGE_POINTS = 513
 _LANCZOS_STEPS = 80
 _REPEATED_STEPS = 256
@@ -722,6 +725,44 @@ def _largest_eigenvalue(apply: Callable[[Tensor], Tensor], size: int) -> float:
             break
     values, vectors = torch.linalg.eigh(0.5 * (projected + projected.T))
     return float(values[-1] + norm * vectors[-1, -1].abs())
+
+
+def linear_step_radius(
+    step: Any, edge_index: Tensor, num_nodes: int, edge_weight: Tensor | None = None
+) -> float:
+    """Return the spectral radius of a step without a special structure.
+
+    Parameters
+    ----------
+    step : callable
+        Linear step with the attributes ``latent_dim``, ``control_dim``, and ``K_self``
+        and the method ``effective_matrix`` of a graph operator.
+    edge_index : Tensor
+        Edges.
+    num_nodes : int
+        Number of nodes.
+    edge_weight : Tensor or None, optional
+        Edge weights.
+
+    Returns
+    -------
+    float
+        The radius, for more than 1500 states an estimate from many steps.
+    """
+    size = num_nodes * step.latent_dim
+    with torch.no_grad():
+        if size <= _MAX_DENSE_STATES:
+            matrix = step.effective_matrix(
+                edge_index, num_nodes, edge_weight=_as(edge_weight, step.K_self)
+            )
+            return float(torch.linalg.eigvals(matrix).abs().max())
+        generator = torch.Generator().manual_seed(0)
+        state = torch.randn(num_nodes, step.latent_dim, generator=generator)
+        state = state.to(step.K_self)
+        return _growth_rate(
+            lambda current: _linear_step(step, current, edge_index, edge_weight),
+            state / state.norm(),
+        )
 
 
 def _growth_rate(step: Callable[[Tensor], Tensor], state: Tensor) -> float:

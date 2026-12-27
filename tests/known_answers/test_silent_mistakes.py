@@ -521,9 +521,11 @@ def test_continuous_graph_penalty_accepts_changing_graphs() -> None:
 def test_uneven_times_are_judged_by_the_model() -> None:
     every_300 = _random_sequence(timestamps=300.0 * torch.arange(12))
     uneven = _random_sequence(timestamps=torch.arange(12.0) ** 1.5)
+    # On Python 3.13, PyTorch Geometric causes a warning when a layer is created.
+    model = _small_model()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        spectral_residuals(_small_model(), every_300)
+        spectral_residuals(model, every_300)
     with pytest.warns(UserWarning, match="ignores timestamps"):
         spectral_residuals(_small_model(), uneven)
     continuous = _small_model(dynamics_mode="continuous")

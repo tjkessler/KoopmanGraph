@@ -48,7 +48,8 @@ reason:
      - ``dynamics_mode="continuous"`` with either of the above, or
        :class:`~koopman_graph.baselines.GraphRateBaseline` without training
    * - Several kinds of nodes or links
-     - ``koopman="hetero_graph"``
+     - :class:`~koopman_graph.baselines.GraphDMDBaseline` with ``node_kinds=True`` or
+       ``edge_kinds=True`` (:ref:`kinds`), or ``koopman="hetero_graph"``
    * - Interactions among groups of nodes
      - ``koopman="hypergraph"``
    * - Dynamics that depend on a known parameter, such as temperature
@@ -368,7 +369,7 @@ containers live at the top level. Everything else is in a submodule:
    from koopman_graph.metrics import evaluate_forecast, reference_forecasts
    from koopman_graph.mpc import KoopmanMPC
    from koopman_graph.training import LossWeights
-   from koopman_graph.uq import ConformalKoopmanUQ
+   from koopman_graph.uq import ConformalKoopmanUQ, JointForecastUQ
 
 The :doc:`api` lists every name with its module.
 

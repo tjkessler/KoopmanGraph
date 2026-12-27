@@ -26,7 +26,7 @@ import warnings
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import torch
@@ -45,6 +45,7 @@ from koopman_graph.baselines._graph_lift import (
 from koopman_graph.baselines._mode_intervals import ModeIntervals, mode_sensitivities
 from koopman_graph.baselines.base import check_training_data, copy_topology
 from koopman_graph.baselines.growth import GrowthReport, warn_about_growth
+from koopman_graph.baselines.noise import NoiseLevels, estimate_noise
 from koopman_graph.baselines.state_space import StateSpace
 from koopman_graph.data import (
     GraphSnapshotSequence,
@@ -59,21 +60,27 @@ from koopman_graph.graph_utils.topology import (
     resolve_edge_index,
     snapshot_edge_weight,
 )
-from koopman_graph.operators._growth import amplification, network_spectral_radius
+from koopman_graph.operators._growth import (
+    amplification,
+    linear_step_radius,
+    network_spectral_radius,
+)
+from koopman_graph.operators._kinds import KindGraphOperator, graph_changes, read_kinds
 from koopman_graph.operators.graph import GraphKoopmanOperator
 from koopman_graph.operators.graph_types import GraphAdjacency
-from koopman_graph.spectrum_types import KoopmanSpectrum
+from koopman_graph.spectrum_types import KoopmanSpectrum, compute_spectrum
 
 if TYPE_CHECKING:
     from typing_extensions import Self
 
     from koopman_graph.identification import GraphRegression
     from koopman_graph.identification._instruments import CorrectedFit
+    from koopman_graph.identification._running import DesignSummary
 
 __all__ = ["GraphDMDBaseline", "GraphDictionary"]
 
-_FORMAT_VERSION = "2"
-_READABLE_VERSIONS = ("1", "2")
+_FORMAT_VERSION = "3"
+_READABLE_VERSIONS = ("1", "2", "3")
 # Graphs on which the growth of the training data is measured, and graphs whose
 # spectral radius is remembered.
 _MAX_TRAINING_GRAPHS = 16
@@ -87,6 +94,13 @@ _DEPENDENT_INPUT = 1e-6
 _MAX_INPUT_ROWS = 20_000
 # A missing reading of a neighbor is interpolated if a reading is this close in time.
 _LONGEST_BRIDGE = 5
+# A regression with more numbers than this (256 MB) is read in pieces of about this size
+# (32 MB). A fit needs about twelve times the memory of what it holds at once.
+_MAX_VALUES_AT_ONCE = 2**25
+_VALUES_PER_PIECE = 2**22
+# Smallest ridge weight for rows that were compressed and hold rounding errors.
+_SMALLEST_RIDGE = 1e-13
+_NOISE_TENSORS = ("process", "shared", "measurement", "measurement_error")
 # Smallest contribution to a printed equation, relative to the predicted value.
 _VISIBLE_SHARE = 1e-4
 _COUPLING_LEGEND = {
@@ -148,6 +162,69 @@ class _Training:
     problem: str | None = None
 
 
+class KnownGraph(NamedTuple):
+    """What a model needs to know about a graph.
+
+    Attributes
+    ----------
+    edges : Tensor
+        Edges on the CPU.
+    weight : Tensor or None
+        Edge weights in double precision.
+    nodes : int
+        Number of nodes.
+    node_type, edge_type : Tensor or None
+        Kinds of nodes and edges, if the model uses them.
+    """
+
+    edges: Tensor
+    weight: Tensor | None
+    nodes: int
+    node_type: Tensor | None = None
+    edge_type: Tensor | None = None
+
+    def as_data(self) -> Data:
+        """Return the graph as a snapshot without readings.
+
+        Returns
+        -------
+        Data
+            The graph.
+        """
+        graph = Data(edge_index=self.edges, num_nodes=self.nodes)
+        for name, value in (
+            ("edge_weight", self.weight),
+            ("node_type", self.node_type),
+            ("edge_type", self.edge_type),
+        ):
+            if value is not None:
+                setattr(graph, name, value)
+        return graph
+
+
+@dataclass(frozen=True)
+class _Filled:
+    """Readings of a trajectory without gaps.
+
+    Attributes
+    ----------
+    readings : Tensor
+        Values with shape ``(T, N, F)`` in double precision. Missing ones are guesses.
+    complete : Tensor or None
+        Which windows of ``delays`` readings were measured, with shape
+        ``(T - delays + 1, N)``. ``None`` without masks, as for the next two.
+    bridged : Tensor or None
+        Which windows contain a guess.
+    unknown : Tensor or None
+        Which windows contain a value that nobody can guess.
+    """
+
+    readings: Tensor
+    complete: Tensor | None
+    bridged: Tensor | None
+    unknown: Tensor | None
+
+
 class GraphDMDBaseline:
     """Fit one linear operator for the whole graph by least squares, without a network.
 
@@ -187,7 +264,8 @@ optional
         Relative ridge weight, see
         :func:`~koopman_graph.identification.identify_graph_operator`. Default is
         ``1e-8``. Raise it, for example to ``1e-4``, when delays repeat the same
-        information: the forecast then grows without bound at the default.
+        information: the forecast then grows without bound at the default. Large data,
+        which are read in pieces, get at least ``1e-13``.
     correct_noise : bool, optional
         Whether to correct the fit for measurement noise, which otherwise makes modes
         seem to decay too fast. The fit then uses earlier readings as instruments, needs
@@ -196,11 +274,26 @@ optional
         decay rates, frequencies, or coefficients. Forecasts gain little, because they
         still start from a noisy reading. The noise must be independent from snapshot to
         snapshot. Default is ``False``.
+    node_kinds : bool, optional
+        Whether nodes of different kinds, such as generators and loads, follow equations
+        of their own. The kinds are whole numbers in ``node_type`` of the snapshots, see
+        :meth:`~koopman_graph.data.GraphSnapshotSequence.from_arrays`. Every kind is
+        fitted to its own rows, so it needs enough nodes and movement in the training
+        data. If you know a constant that makes nodes differ, such as inertia,
+        :func:`~koopman_graph.graph_utils.scale_by_node` needs fewer coefficients.
+        Default is ``False``.
+    edge_kinds : bool, optional
+        Whether edges of different kinds, given as ``edge_type``, act with matrices of
+        their own. To tell neighbors by their kind, use
+        ``edge_type = node_type[edge_index[1]]``. Averages count the neighbors of all
+        kinds, so a model without kinds is a special case. Needs ``filter_degree <= 1``.
+        Default is ``False``.
 
     Attributes
     ----------
-    operator : GraphKoopmanOperator or None
-        Fitted factors in double precision, ``None`` before :meth:`fit`.
+    operator : module or None
+        Fitted factors in double precision, ``None`` before :meth:`fit`. A
+        ``GraphKoopmanOperator``, or with kinds one that needs a graph to tell them.
 
     Examples
     --------
@@ -224,6 +317,12 @@ optional
     # What the tools in analysis, uq, and adaptation ask of a model.
     training = False
     is_continuous = False
+    node_kinds = False
+    edge_kinds = False
+    # Numbers of the kinds in the training data, in ascending order.
+    _node_labels: tuple[int, ...] | None = None
+    _edge_labels: tuple[int, ...] | None = None
+    _noise: NoiseLevels | None = None
     # Set if the fit has already warned not to use its result.
     _distrusted = False
     dynamics_mode: str = "discrete"
@@ -245,12 +344,15 @@ optional
         dictionary: GraphDictionary = "affine",
         ridge: float = 1e-8,
         correct_noise: bool = False,
+        node_kinds: bool = False,
+        edge_kinds: bool = False,
     ) -> None:
         """Validate and store the settings.
 
         Parameters
         ----------
-        time_step, adjacency, filter_degree, delays, dictionary, ridge, correct_noise
+        time_step, adjacency, filter_degree, delays, dictionary, ridge, \
+correct_noise, node_kinds, edge_kinds
             See the class docstring.
 
         Raises
@@ -270,6 +372,14 @@ optional
         if isinstance(dictionary, str) and dictionary not in NAMED_DICTIONARIES:
             msg = f"unknown dictionary {dictionary!r}"
             raise ValueError(msg)
+        if edge_kinds and filter_degree > 1:
+            msg = (
+                "edge_kinds=True needs filter_degree <= 1, because a path over several "
+                f"hops can mix kinds, got {filter_degree}"
+            )
+            raise ValueError(msg)
+        self.node_kinds = bool(node_kinds)
+        self.edge_kinds = bool(edge_kinds)
         self.time_step = float(time_step)
         self._names_adjacency = adjacency is not None
         self.adjacency: GraphAdjacency = adjacency or "symmetric"
@@ -284,8 +394,8 @@ optional
         self._training: _Training | None = None
         self._sizes: dict[str, Tensor] = {}
         self._deviations: Tensor | None = None
-        self._training_graphs: list[tuple[Tensor, Tensor | None, int]] = []
-        self._known_radii: list[tuple[Tensor, Tensor | None, int, float]] = []
+        self._training_graphs: list[KnownGraph] = []
+        self._known_radii: list[tuple[KnownGraph, float]] = []
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         """Restore a pickled model, also one from version 0.18 or earlier.
@@ -300,6 +410,14 @@ optional
         self._deviations = None
         self.__dict__.update(state)
         if "_training" in state:
+            # Version 0.20 and earlier stored graphs as plain tuples.
+            self._training_graphs = [
+                KnownGraph(*graph) for graph in self._training_graphs
+            ]
+            self._known_radii = [
+                known if len(known) == 2 else (KnownGraph(*known[:3]), known[3])
+                for known in self._known_radii
+            ]
             return
         self._names_adjacency = True
         self.encoder = DictionaryLift(self.dictionary, self.delays)
@@ -320,7 +438,7 @@ optional
         """
         settings = []
         for name, value in self._settings().items():
-            if name == "correct_noise" and not value:
+            if name in ("correct_noise", "node_kinds", "edge_kinds") and not value:
                 continue
             shown = f"{value:g}" if isinstance(value, float) else repr(value)
             settings.append(f"{name}={value if callable(value) else shown}")
@@ -348,7 +466,60 @@ optional
             "ridge": self.ridge,
             "time_step": self.time_step,
             "correct_noise": self.correct_noise,
+            "node_kinds": self.node_kinds,
+            "edge_kinds": self.edge_kinds,
         }
+
+    @property
+    def _has_kinds(self) -> bool:
+        """Return whether nodes or edges are told apart by their kind.
+
+        Returns
+        -------
+        bool
+            ``True`` with ``node_kinds`` or ``edge_kinds``.
+        """
+        return self.node_kinds or self.edge_kinds
+
+    def _read_labels(self, trajectories: Sequence[GraphSnapshotSequence]) -> None:
+        """Find the kinds of nodes and edges in the training data.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+
+        Raises
+        ------
+        ValueError
+            If kinds are missing, or a node changes its kind within a trajectory.
+        """
+        self._node_labels = self._edge_labels = None
+        nodes, edges = [], []
+        for trajectory in trajectories:
+            if self.node_kinds:
+                first = read_kinds(trajectory[0], "node_type", trajectory.num_nodes)
+                nodes.append(first)
+                for snapshot in trajectory:
+                    kinds = snapshot.node_type if "node_type" in snapshot else None
+                    if kinds is None or not torch.equal(
+                        torch.as_tensor(kinds).cpu().long(), first
+                    ):
+                        msg = "all snapshots of a recording need the same node_type"
+                        raise ValueError(msg)
+            if self.edge_kinds:
+                snapshots = list(trajectory)
+                if not graph_changes(trajectory, edge_kinds=True):
+                    # The first snapshot stands for all.
+                    snapshots = snapshots[:1]
+                edges += [
+                    read_kinds(snapshot, "edge_type", snapshot.edge_index.shape[1])
+                    for snapshot in snapshots
+                ]
+        if self.node_kinds:
+            self._node_labels = tuple(torch.cat(nodes).unique().tolist())
+        if self.edge_kinds:
+            self._edge_labels = tuple(torch.cat(edges).unique().tolist())
 
     def fit(
         self,
@@ -359,8 +530,13 @@ optional
     ) -> Self:
         """Fit the shared factors from one or more trajectories.
 
+        Data with more than about 34 million numbers in the regression are read in
+        pieces, which gives the same result with little memory. Every fit of steps also
+        estimates how large its errors are and why, see :meth:`noise_levels`.
+
         If the sequences have control inputs, their effect on a node is fitted too, with
-        one input matrix for all nodes. ``predict`` then needs the future inputs.
+        one input matrix for all nodes, or for each kind with ``node_kinds=True``.
+        ``predict`` then needs the future inputs.
 
         A node whose reading is missing is left out. Where it is a neighbor of a
         measured node, its value is interpolated in time if it has a reading at most 5
@@ -406,8 +582,6 @@ optional
 
         trajectories = as_trajectories(sequence)
         num_inputs = _count_inputs(trajectories)
-        operator: GraphKoopmanOperator | None = None
-        regressions = []
         for trajectory in trajectories:
             check_training_data(
                 trajectory,
@@ -416,51 +590,330 @@ optional
                 uses_edge_weights=True,
                 uses_times=self.is_continuous,
             )
-            regression, operator = self._regression(trajectory, operator, num_inputs)
-            regressions.append(regression)
-        assert operator is not None
-        if sum(len(block.design) for block in regressions) == 0:
-            msg = (
-                "missing readings leave no row to fit: no reading is followed by "
-                "another, or every measured node has a neighbor without a reading "
-                f"within {_LONGEST_BRIDGE} steps. Remove nodes without data from the "
-                "graph, or use fewer hops"
-            )
-            if self.correct_noise:
-                msg = (
-                    "missing readings leave no row to fit: the noise correction needs "
-                    "readings of a node and all its neighbors at several successive "
-                    "steps. Use correct_noise=False, which bridges gaps, or fewer hops "
-                    "or delays"
-                )
-            raise ValueError(msg)
-        constant = operator.latent_dim - 1 if self.encoder.has_constant else None
         before = self.__dict__.copy()
-        self.in_channels = trajectories[0].in_channels
-        self.decoder = StateReadOut(self.in_channels)
-        self.operator = operator
         try:
-            stacked, corrected = self._estimate(
-                trajectories, regressions, constant, num_inputs
-            )
+            if self._has_kinds:
+                self._read_labels(trajectories)
+            if self._needs_pieces(trajectories, num_inputs):
+                operator = self._fit_in_pieces(trajectories, num_inputs)
+            else:
+                operator = self._fit_at_once(trajectories, num_inputs)
+            self._noise = None
+            if not self.is_continuous:
+                self._noise = estimate_noise(self, trajectories, num_inputs)
         except BaseException:
             # Keep an earlier fit, and do not look fitted without one.
             self.__dict__ = before
             raise
-        self.operator = self._build_operator(stacked, operator.latent_dim, num_inputs)
-        self._remember(trajectories, regressions)
-        self._remember_uncertainty(corrected)
-        if num_inputs:
-            _warn_about_dependent_inputs(regressions, num_inputs, constant is not None)
-        if constant is None:
-            self._warn_about_offsets(regressions)
-        else:
-            self._warn_about_single_steps(regressions)
         if self.filter_degree > 0:
             if not self._names_adjacency:
                 _warn_about_default_adjacency(trajectories, self)
             warn_about_one_way_edges(operator, trajectories, stacklevel=3)
         return self
+
+    def _fit_at_once(
+        self, trajectories: Sequence[GraphSnapshotSequence], num_inputs: int
+    ) -> GraphKoopmanOperator:
+        """Fit with all rows of the regression in memory.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+        num_inputs : int
+            Number of control inputs.
+
+        Returns
+        -------
+        GraphKoopmanOperator
+            An operator with the settings of the model.
+
+        Raises
+        ------
+        ValueError
+            If missing readings leave no row.
+        """
+        from koopman_graph.identification._running import summarize_design
+
+        operator: GraphKoopmanOperator | None = None
+        regressions = []
+        for trajectory in trajectories:
+            regression, operator = self._regression(trajectory, operator, num_inputs)
+            regressions.append(regression)
+        assert operator is not None
+        if sum(len(block.design) for block in regressions) == 0:
+            raise ValueError(self._no_rows_message())
+        constant = operator.latent_dim - 1 if self.encoder.has_constant else None
+        self.in_channels = trajectories[0].in_channels
+        self.decoder = StateReadOut(self.in_channels)
+        self.operator = operator
+        if self._has_kinds:
+            stacked, corrected = self._estimate_kinds(
+                trajectories, regressions, constant, num_inputs
+            )
+        else:
+            stacked, corrected = self._estimate(
+                trajectories, regressions, constant, num_inputs
+            )
+        self.operator = self._build_operator(stacked, operator.latent_dim, num_inputs)
+        summary = summarize_design(regressions)
+        self._remember(trajectories, regressions, summary)
+        self._remember_uncertainty(corrected)
+        if num_inputs:
+            design = torch.cat([block.design for block in regressions])
+            _warn_about_dependent_inputs(
+                design[:: max(1, len(design) // _MAX_INPUT_ROWS)],
+                summary,
+                num_inputs,
+                constant is not None,
+            )
+        if constant is None:
+            self._warn_about_offsets(summary)
+        else:
+            self._warn_about_single_steps(regressions)
+        return operator
+
+    def _no_rows_message(self) -> str:
+        """Explain why nothing is left to fit.
+
+        Returns
+        -------
+        str
+            The message.
+        """
+        if self.correct_noise:
+            return (
+                "missing readings leave no row to fit: the noise correction needs "
+                "readings of a node and all its neighbors at several successive "
+                "steps. Use correct_noise=False, which bridges gaps, or fewer hops "
+                "or delays"
+            )
+        return (
+            "missing readings leave no row to fit: no reading is followed by "
+            "another, or every measured node has a neighbor without a reading "
+            f"within {_LONGEST_BRIDGE} steps. Remove nodes without data from the "
+            "graph, or use fewer hops"
+        )
+
+    def _width_of(self, trajectories: Sequence[GraphSnapshotSequence]) -> int:
+        """Return the number of observables per node.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+
+        Returns
+        -------
+        int
+            The number.
+        """
+        channels = trajectories[0].in_channels
+        if not callable(self.dictionary):
+            size = channels * self.delays
+            return {
+                "linear": size,
+                "affine": size + 1,
+                "quadratic": size + size * (size + 1) // 2 + 1,
+            }[self.dictionary]
+        # A function may not be defined at zero, so it gets readings.
+        first = next(
+            (item for item in trajectories if len(item) > self.delays), trajectories[0]
+        )
+        window = first.slice(0, min(len(first), self.delays + 1))
+        readings = self._fill_gaps(window).readings[: self.delays]
+        return self._lift(readings.transpose(0, 1).flatten(1)).shape[-1]
+
+    def _columns(
+        self, trajectories: Sequence[GraphSnapshotSequence], num_inputs: int
+    ) -> int:
+        """Return the number of regressors.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+        num_inputs : int
+            Number of control inputs.
+
+        Returns
+        -------
+        int
+            The number.
+        """
+        directions = 2 if self.adjacency == "dual_random_walk" else 1
+        directions *= 1 if self._edge_labels is None else len(self._edge_labels)
+        hops = 1 + directions * self.filter_degree
+        return hops * self._width_of(trajectories) + num_inputs
+
+    def _needs_pieces(
+        self, trajectories: Sequence[GraphSnapshotSequence], num_inputs: int
+    ) -> bool:
+        """Return whether the rows of the regression are too many for the memory.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+        num_inputs : int
+            Number of control inputs.
+
+        Returns
+        -------
+        bool
+            Always ``False`` with the noise correction, which compares all rows, and for
+            rates.
+        """
+        if self.correct_noise or self.is_continuous:
+            return False
+        rows = sum(
+            max(len(trajectory) - self.delays, 0) * trajectory.num_nodes
+            for trajectory in trajectories
+        )
+        if rows <= _MAX_VALUES_AT_ONCE // 4096:
+            return False
+        return rows * self._columns(trajectories, num_inputs) > _MAX_VALUES_AT_ONCE
+
+    def _fit_in_pieces(
+        self, trajectories: Sequence[GraphSnapshotSequence], num_inputs: int
+    ) -> GraphKoopmanOperator:
+        """Fit without ever holding all rows of the regression in memory.
+
+        The result is that of :meth:`_fit_at_once` up to rounding.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+        num_inputs : int
+            Number of control inputs.
+
+        Returns
+        -------
+        GraphKoopmanOperator
+            An operator with the settings of the model.
+
+        Raises
+        ------
+        ValueError
+            If missing readings leave no row.
+        """
+        from koopman_graph.identification._running import RunningRegression
+        from koopman_graph.identification.graph_operator import solve_rows
+
+        channels = trajectories[0].in_channels
+        columns = self._columns(trajectories, num_inputs)
+        width = self._width_of(trajectories)
+        constant = width - 1 if self.encoder.has_constant else None
+        operator = self._new_operator(width, num_inputs)
+        running = RunningRegression(constant)
+        by_kind = [RunningRegression(constant) for _ in range(self._num_node_kinds)]
+        possible = sum(
+            max(len(trajectory) - self.delays, 0) * trajectory.num_nodes
+            for trajectory in trajectories
+        )
+        every = max(1, possible // _MAX_INPUT_ROWS)
+        sample, skipped = [], 0
+        for trajectory in trajectories:
+            for piece in self._pieces(trajectory, operator, num_inputs, columns):
+                running.add(piece, trajectory.num_nodes)
+                if len(by_kind) > 1:
+                    kind = self._kind_of_rows(trajectory, piece)
+                    for position, part in enumerate(by_kind):
+                        part.add(piece.take(kind == position), trajectory.num_nodes)
+                if num_inputs:
+                    sample.append(piece.design[skipped::every].clone())
+                    skipped = (skipped - len(piece.design)) % every
+            for part in (running, *by_kind):
+                part.end_recording()
+        if running.rows == 0:
+            raise ValueError(self._no_rows_message())
+        # Compressed rows hold rounding errors, which must not pass for data.
+        ridge = max(self.ridge, _SMALLEST_RIDGE)
+        parts = by_kind if len(by_kind) > 1 else [running]
+        for position, part in enumerate(parts):
+            self._check_rows_of_kind(position, part.rows)
+        blocks = [part.blocks() for part in parts]
+        solutions = [
+            solve_rows(*pair, ridge=ridge, channels=channels)[0] for pair in blocks
+        ]
+        solution = torch.stack(solutions) if self._has_kinds else solutions[0]
+        self.in_channels = channels
+        self.decoder = StateReadOut(channels)
+        self.operator = self._build_operator(solution, width, num_inputs)
+        summary = running.summary()
+        quality = 0 if any(exact.count for exact, _ in blocks) else 1
+        judged = [pair[quality] for pair in blocks]
+        rows = sum(block.count for block in judged)
+        error = sum(
+            block.squared_residuals(factors)[:channels]
+            for block, factors in zip(judged, solutions, strict=True)
+        )
+        change = sum(
+            (block.design[:, :channels] - block.target[:, :channels]).square().sum(0)
+            for block in judged
+        )
+        self._remember_training(
+            trajectories,
+            summary,
+            error=(torch.as_tensor(error) / rows).sqrt(),
+            change=(torch.as_tensor(change) / rows).sqrt(),
+        )
+        self._remember_uncertainty(None)
+        if num_inputs:
+            _warn_about_dependent_inputs(
+                torch.cat(sample), summary, num_inputs, constant is not None
+            )
+        if constant is None:
+            self._warn_about_offsets(summary)
+        elif running.single_steps:
+            step = sum(
+                (block.target - block.design[:, :width]).square().sum(dim=0)
+                for pair in blocks
+                for block in pair
+            )
+            self._warn_about_level_differences(
+                running.variance[:width], torch.as_tensor(step) / running.rows
+            )
+        return operator
+
+    def _pieces(
+        self,
+        trajectory: GraphSnapshotSequence,
+        operator: GraphKoopmanOperator,
+        num_inputs: int,
+        columns: int,
+    ) -> Iterator[GraphRegression]:
+        """Build the regression of a trajectory for a few steps at a time.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+        operator : GraphKoopmanOperator
+            Operator with the settings of this model.
+        num_inputs : int
+            Number of control inputs.
+        columns : int
+            Number of regressors.
+
+        Yields
+        ------
+        GraphRegression
+            Rows of successive steps.
+        """
+        self._check_length(trajectory)
+        filled = self._fill_gaps(trajectory)
+        steps = len(trajectory) - self.delays
+        length = max(1, _VALUES_PER_PIECE // (trajectory.num_nodes * columns))
+        for start in range(0, steps, length):
+            yield self._regression(
+                trajectory,
+                operator,
+                num_inputs,
+                filled=filled,
+                steps=(start, min(start + length, steps)),
+            )[0]
 
     def _estimate(
         self,
@@ -503,6 +956,155 @@ optional
         )
         return torch.cat(factors, dim=1), None
 
+    def _estimate_kinds(
+        self,
+        trajectories: Sequence[GraphSnapshotSequence],
+        regressions: Sequence[GraphRegression],
+        constant: int | None,
+        num_inputs: int,
+    ) -> tuple[Tensor, CorrectedFit | None]:
+        """Solve for the coefficients of every node kind.
+
+        Parameters
+        ----------
+        trajectories, regressions, constant, num_inputs
+            As in :meth:`_estimate`.
+
+        Returns
+        -------
+        tuple
+            Coefficients with shape ``(G, d, p)``, and the result of the noise
+            correction, whose arrays have such an axis too, or ``None`` without it.
+        """
+        from koopman_graph.identification import identify_graph_operator
+        from koopman_graph.identification._instruments import MIN_GROUPS, group_rows
+
+        kinds = [
+            self._kind_of_rows(trajectory, block)
+            for trajectory, block in zip(trajectories, regressions, strict=True)
+        ]
+        groups = None
+        if self.correct_noise:
+            groups = group_rows(regressions, memory=self.delays)
+        every = torch.cat(kinds)
+        solutions, corrections, places = [], [], []
+        for position in range(self._num_node_kinds):
+            blocks = [
+                block.take(kind == position)
+                for block, kind in zip(regressions, kinds, strict=True)
+            ]
+            self._check_rows_of_kind(position, sum(len(b.design) for b in blocks))
+            if groups is None:
+                factors = identify_graph_operator(
+                    blocks,
+                    ridge=self.ridge,
+                    num_inputs=num_inputs,
+                    constant=constant,
+                    channels=self.in_channels,
+                )
+                solutions.append(torch.cat(factors, dim=1))
+                continue
+            present, own = groups[0][every == position].unique(return_inverse=True)
+            if len(present) >= MIN_GROUPS:
+                mine = (own, len(present), groups[2])
+            else:
+                # A rare kind is cut into blocks of its own.
+                present, mine = None, group_rows(blocks, memory=self.delays)
+            corrected = self._solve_corrected(blocks, constant, num_inputs, groups=mine)
+            corrections.append(corrected)
+            places.append(present)
+            solutions.append(corrected.solution)
+        if not corrections:
+            return torch.stack(solutions), None
+        problem = None
+        for position, corrected in enumerate(corrections):
+            if corrected.problem is not None and problem is None:
+                problem = corrected.problem
+                if self._node_labels is not None:
+                    name = self._node_labels[position]
+                    problem = f"for node kind {name}, {problem}"
+        deviations = None
+        if problem is None and groups is not None:
+            # Errors of kinds from the same group belong together. Blocks of a rare kind
+            # count as further groups, in which the other coefficients stay the same.
+            rows = []
+            for position, corrected in enumerate(corrections):
+                found, place = corrected.deviations, places[position]
+                assert found is not None
+                size = len(found) if place is None else groups[1]
+                full = found.new_zeros(size, len(corrections), *found.shape[1:])
+                full[slice(None) if place is None else place, position] = found
+                rows.append((place is None, full))
+            together = [full for alone, full in rows if not alone]
+            parts = [sum(together[1:], together[0])] if together else []
+            deviations = torch.cat(parts + [full for alone, full in rows if alone])
+        weakest = min(corrections, key=lambda corrected: corrected.groups)
+        return torch.stack(solutions), replace(
+            corrections[0],
+            solution=torch.stack(solutions),
+            deviations=deviations,
+            groups=weakest.groups,
+            grouping=weakest.grouping,
+            strength=min(corrected.strength for corrected in corrections),
+            problem=problem,
+        )
+
+    @property
+    def _num_node_kinds(self) -> int:
+        """Return the number of node kinds in the training data.
+
+        Returns
+        -------
+        int
+            ``1`` if nodes are not told apart.
+        """
+        return 1 if self._node_labels is None else len(self._node_labels)
+
+    def _kind_of_rows(
+        self, trajectory: GraphSnapshotSequence, block: GraphRegression
+    ) -> Tensor:
+        """Return the position of the node kind of every row.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+        block : GraphRegression
+            Its rows.
+
+        Returns
+        -------
+        Tensor
+            Positions with shape ``(M,)``.
+        """
+        assert block.rows is not None
+        reader = self._reader(1)
+        kinds = reader.rows_of(trajectory[0], trajectory.num_nodes)
+        return kinds[block.rows[:, 1].cpu()]
+
+    def _check_rows_of_kind(self, position: int, rows: int) -> None:
+        """Check that there are data for a node kind.
+
+        Parameters
+        ----------
+        position : int
+            Position of the kind.
+        rows : int
+            Number of rows.
+
+        Raises
+        ------
+        ValueError
+            If there are none.
+        """
+        if rows == 0:
+            assert self._node_labels is not None
+            msg = (
+                f"no row is left to fit for node kind {self._node_labels[position]}: "
+                f"{self._no_rows_message()}"
+            )
+            raise ValueError(msg)
+
     def _instrument_lags(self) -> tuple[int, ...]:
         """Return how many steps back the instruments of the noise correction are.
 
@@ -528,6 +1130,8 @@ optional
         *,
         weight: Tensor | None = None,
         with_errors: bool = True,
+        unchecked: bool = False,
+        groups: tuple[Tensor, int, str] | None = None,
     ) -> CorrectedFit:
         """Fit the factors with earlier readings as instruments.
 
@@ -543,6 +1147,11 @@ optional
             Weight of each row.
         with_errors : bool, optional
             Whether to compute the uncertainty. Default is ``True``.
+        unchecked : bool, optional
+            Without ``with_errors``, compute the uncertainty but check nothing.
+        groups : tuple or None, optional
+            Group of each row, number of groups, and what they are. Default is the
+            result of ``group_rows``.
 
         Returns
         -------
@@ -560,7 +1169,7 @@ optional
             design,
             torch.cat([block.target for block in regressions]),
             torch.cat([block.instruments for block in regressions]),
-            group_rows(regressions, memory=self.delays),
+            groups or group_rows(regressions, memory=self.delays),
             movement=moved.double().square().mean(dim=0),
             ridge=self.ridge,
             constant=constant,
@@ -571,6 +1180,7 @@ optional
             memory=self.delays,
             channels=self.in_channels,
             with_errors=with_errors,
+            unchecked=unchecked,
         )
 
     def _build_operator(self, stacked: Tensor, width: int, num_inputs: int) -> Any:
@@ -591,6 +1201,9 @@ optional
             Operator in double precision that does not require gradients.
         """
         operator = self._reader(width, num_inputs)
+        if self._has_kinds:
+            operator.factors.copy_(stacked)
+            return operator
         modules = [operator._self]
         if self.filter_degree > 0:
             modules += operator._coupling_factors()
@@ -603,7 +1216,7 @@ optional
                 control_matrix.copy_(stacked[:, len(modules) * width :].T)
         return operator.requires_grad_(False)
 
-    def _reader(self, width: int, num_inputs: int = 0) -> GraphKoopmanOperator:
+    def _reader(self, width: int, num_inputs: int = 0) -> Any:
         """Create an operator without advancing the random numbers of the user.
 
         Parameters
@@ -622,7 +1235,7 @@ optional
         with torch.random.fork_rng(devices=[]):
             return self._new_operator(width, num_inputs)
 
-    def _new_operator(self, width: int, num_inputs: int) -> GraphKoopmanOperator:
+    def _new_operator(self, width: int, num_inputs: int) -> Any:
         """Create an operator with the settings of this model.
 
         Parameters
@@ -634,9 +1247,18 @@ optional
 
         Returns
         -------
-        GraphKoopmanOperator
+        GraphKoopmanOperator or KindGraphOperator
             The operator, not fitted.
         """
+        if self._has_kinds:
+            return KindGraphOperator(
+                width,
+                adjacency=self.adjacency,
+                filter_degree=self.filter_degree,
+                control_dim=num_inputs,
+                node_kinds=self._node_labels,
+                edge_kinds=self._edge_labels,
+            )
         return GraphKoopmanOperator(
             width,
             adjacency=self.adjacency,
@@ -666,7 +1288,7 @@ optional
             warnings.warn(
                 f"No standard errors are available: {corrected.problem}.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=4,
             )
 
     def _regression(
@@ -674,6 +1296,9 @@ optional
         trajectory: GraphSnapshotSequence,
         operator: GraphKoopmanOperator | None,
         num_inputs: int,
+        *,
+        filled: _Filled | None = None,
+        steps: tuple[int, int] | None = None,
     ) -> tuple[GraphRegression, GraphKoopmanOperator]:
         """Lift a trajectory and build its least-squares problem.
 
@@ -685,11 +1310,15 @@ optional
             Operator with the settings of this model, or ``None`` to create one.
         num_inputs : int
             Number of control inputs.
+        filled : _Filled or None, optional
+            Result of :meth:`_fill_gaps`, if it is known already.
+        steps : tuple of int or None, optional
+            First step, and the one after the last. Default is all.
 
         Returns
         -------
         tuple
-            The problem, and the operator.
+            The problem, and the operator. Its steps are counted from the first one.
 
         Raises
         ------
@@ -698,14 +1327,21 @@ optional
         """
         from koopman_graph.identification import graph_regression
 
-        lifted, bridged, unknown = self._lift_trajectory(trajectory)
+        self._check_length(trajectory)
+        filled = self._fill_gaps(trajectory) if filled is None else filled
+        first, last = steps or (0, len(trajectory) - self.delays)
+        lifted = self._lift_windows(filled.readings, first, last + 1)
         if operator is None:
             operator = self._new_operator(lifted.shape[-1], num_inputs)
+        valid, bridged, unknown = (
+            None if mask is None else mask[first : last + 1]
+            for mask in (filled.complete, filled.bridged, filled.unknown)
+        )
         regression = graph_regression(
             operator,
             lifted,
-            trajectory.slice(self.delays - 1, trajectory.num_timesteps),
-            valid=self._complete_windows(trajectory),
+            trajectory.slice(self.delays - 1 + first, self.delays + last),
+            valid=valid,
             bridged=bridged,
             unknown=unknown,
             inputs=num_inputs > 0,
@@ -713,28 +1349,19 @@ optional
         )
         return regression, operator
 
-    def _lift_trajectory(
-        self, trajectory: GraphSnapshotSequence
-    ) -> tuple[Tensor, Tensor | None, Tensor | None]:
-        """Fill the gaps of a trajectory and evaluate the observables.
+    def _check_length(self, trajectory: GraphSnapshotSequence) -> None:
+        """Check that a trajectory has enough snapshots for the settings.
 
         Parameters
         ----------
         trajectory : GraphSnapshotSequence
             Training trajectory.
 
-        Returns
-        -------
-        tuple
-            Observables with shape ``(T - delays + 1, N, d)``, which of them contain a
-            guess, and which are unknown. The masks are ``None`` without gaps.
-
         Raises
         ------
         ValueError
-            If the trajectory is too short.
+            If it is too short.
         """
-        count = trajectory.num_timesteps - self.delays + 1
         lags = self._instrument_lags()
         needed = self.delays + 1 + max(lags, default=0)
         if trajectory.num_timesteps < needed:
@@ -746,6 +1373,20 @@ optional
                 f"got {trajectory.num_timesteps}"
             )
             raise ValueError(msg)
+
+    def _fill_gaps(self, trajectory: GraphSnapshotSequence) -> _Filled:
+        """Read a trajectory and interpolate its missing readings.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+
+        Returns
+        -------
+        _Filled
+            The readings, and what is known about them.
+        """
         features = torch.stack([trajectory[t].x.cpu() for t in range(len(trajectory))])
         features = features.double()
         bridged = unknown = None
@@ -759,16 +1400,33 @@ optional
                 lost = lost | ~trajectory.presence_masks.cpu().bool()
             bridged = (~measured).unfold(0, self.delays, 1).any(dim=-1)
             unknown = lost.unfold(0, self.delays, 1).any(dim=-1)
-        lifted = self._lift(
+        return _Filled(features, self._complete_windows(trajectory), bridged, unknown)
+
+    def _lift_windows(self, readings: Tensor, first: int, stop: int) -> Tensor:
+        """Evaluate the observables of a range of windows.
+
+        Parameters
+        ----------
+        readings : Tensor
+            Values with shape ``(T, N, F)``.
+        first, stop : int
+            First window, and the one after the last. Window ``0`` ends with reading
+            ``delays - 1``.
+
+        Returns
+        -------
+        Tensor
+            Observables with shape ``(stop - first, N, d)``.
+        """
+        return self._lift(
             torch.cat(
                 [
-                    features[self.delays - 1 - lag :][:count]
+                    readings[self.delays - 1 - lag + first :][: stop - first]
                     for lag in range(self.delays)
                 ],
                 dim=-1,
             )
         )
-        return lifted, bridged, unknown
 
     def _warn_about_single_steps(self, regressions: Sequence[GraphRegression]) -> None:
         """Warn if levels of the nodes cannot be told from their movement.
@@ -790,8 +1448,25 @@ optional
         width = self._require_operator().latent_dim
         states = torch.cat([block.design[:, :width] for block in regressions])
         step = torch.cat([block.target for block in regressions]) - states
-        moved = step.square().mean(dim=0)
-        distorted = self.ridge * states.var(dim=0, correction=0) > _DISTORTING * moved
+        self._warn_about_level_differences(
+            states.var(dim=0, correction=0), step.square().mean(dim=0), stacklevel=5
+        )
+
+    def _warn_about_level_differences(
+        self, spread: Tensor, moved: Tensor, *, stacklevel: int = 4
+    ) -> None:
+        """Warn if nodes differ far more than they move, and each moves only once.
+
+        Parameters
+        ----------
+        spread : Tensor
+            Variance of every observable over all rows.
+        moved : Tensor
+            Mean square of its change in a step.
+        stacklevel : int, optional
+            Stack level for the warning. Default is ``4``.
+        """
+        distorted = self.ridge * spread > _DISTORTING * moved
         far = torch.nonzero((moved > 0) & distorted)[:, 0]
         if len(far):
             warnings.warn(
@@ -800,21 +1475,20 @@ optional
                 "so the ridge penalty distorts the fit. Use longer recordings, or a "
                 "smaller ridge.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=stacklevel,
             )
 
-    def _warn_about_offsets(self, regressions: Sequence[GraphRegression]) -> None:
+    def _warn_about_offsets(self, summary: DesignSummary) -> None:
         """Warn if values far from zero make the ridge penalty distort the fit.
 
         Parameters
         ----------
-        regressions : sequence of GraphRegression
-            Least-squares problems of a dictionary without a known constant.
+        summary : DesignSummary
+            Regressors of a dictionary without a known constant.
         """
         width = self._require_operator().latent_dim
-        states = torch.cat([block.design[:, :width] for block in regressions])
-        moved = _typical_sizes(regressions)[1][:width].square()
-        size = states.square().mean(dim=0)
+        moved = summary.movement[:width].square()
+        size = summary.size[:width].square()
         # The penalty relative to the movement instead of the size.
         distorted = self.ridge * size > _DISTORTING * moved
         far = torch.nonzero((moved > 0) & distorted & (size > 10 * moved))[:, 0]
@@ -824,13 +1498,14 @@ optional
                 "so the ridge penalty distorts the fit. Subtract the mean of every "
                 "node, or use dictionary='affine', which allows for a common level.",
                 UserWarning,
-                stacklevel=3,
+                stacklevel=4,
             )
 
     def _remember(
         self,
         trajectories: Sequence[GraphSnapshotSequence],
         regressions: Sequence[GraphRegression],
+        summary: DesignSummary,
     ) -> None:
         """Store what later calls need to know about the training data.
 
@@ -840,11 +1515,12 @@ optional
             Training trajectories.
         regressions : sequence of GraphRegression
             Their least-squares problems.
+        summary : DesignSummary
+            Summary of the regressors.
         """
-        operator = self._require_operator()
         channels = trajectories[0].in_channels
-        design = torch.cat([block.design for block in regressions])
-        target = torch.cat([block.target for block in regressions])[:, :channels]
+        design = torch.cat([block.design[:, :channels] for block in regressions])
+        target = torch.cat([block.target[:, :channels] for block in regressions])
         guessed = torch.cat(
             [
                 torch.zeros(len(block.design), dtype=torch.bool)
@@ -855,39 +1531,67 @@ optional
         )
         exact = ~guessed if bool((~guessed).any()) else guessed
         missed = self._one_step_errors(trajectories, regressions)[exact, :channels]
-        error = missed.square().mean(dim=0).sqrt()
-        change = (design[exact, :channels] - target[exact]).square().mean(dim=0).sqrt()
+        self._remember_training(
+            trajectories,
+            summary,
+            error=missed.square().mean(dim=0).sqrt(),
+            change=(design[exact] - target[exact]).square().mean(dim=0).sqrt(),
+        )
+
+    def _remember_training(
+        self,
+        trajectories: Sequence[GraphSnapshotSequence],
+        summary: DesignSummary,
+        *,
+        error: Tensor,
+        change: Tensor,
+    ) -> None:
+        """Store the record of the training data.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence
+            Training trajectories.
+        summary : DesignSummary
+            Summary of the regressors.
+        error : Tensor
+            Root mean square error over one step, per channel.
+        change : Tensor
+            Root mean square change in one step, per channel.
+        """
         lost = self.delays + max(self._instrument_lags(), default=0)
         possible = sum(
             (len(trajectory) - lost) * trajectory.num_nodes
             for trajectory in trajectories
         )
-        spread, moved = _typical_sizes(regressions)
+        spread, moved = summary.spread, summary.movement
         # A constant contributes its value.
-        size = design.square().mean(dim=0).sqrt()
         self._sizes = {
-            "spread": torch.where(spread > 0, spread, size),
-            "movement": torch.where(moved > 0, moved, size),
-            "variation": moved[: operator.latent_dim].clone(),
+            "spread": torch.where(spread > 0, spread, summary.size),
+            "movement": torch.where(moved > 0, moved, summary.size),
+            "variation": moved[: self._require_operator().latent_dim].clone(),
+            "center": summary.center[: self._require_operator().latent_dim].clone(),
         }
         controls = trajectories[0].control_inputs
         self._training = _Training(
             recordings=len(trajectories),
             steps=max(self._steps_of(trajectory) for trajectory in trajectories),
-            rows=len(design),
-            left_out=possible - len(design),
-            bridged=int(guessed.sum()),
+            rows=summary.rows,
+            left_out=possible - summary.rows,
+            bridged=summary.guessed,
             residual=tuple(error.tolist()),
             change=tuple(change.tolist()),
             shared_inputs=controls is not None and controls.ndim == 2,
         )
         self._known_radii = []
-        self._training_graphs = _distinct_graphs(
+        self._training_graphs = self._known_graphs(
             [
                 snapshot
                 for trajectory in trajectories
                 for snapshot in (
-                    trajectory if trajectory.is_dynamic_topology else [trajectory[0]]
+                    trajectory
+                    if graph_changes(trajectory, edge_kinds=self.edge_kinds)
+                    else [trajectory[0]]
                 )
             ],
             _MAX_TRAINING_GRAPHS,
@@ -912,11 +1616,39 @@ optional
         Tensor
             Errors with shape ``(M, d)``, one row per row of the problems.
         """
-        del trajectories
-        stacked = self._stacked_factors()
         return torch.cat(
-            [block.design @ stacked.T - block.target for block in regressions]
+            [
+                self._errors_of_rows(trajectory, block)
+                for trajectory, block in zip(trajectories, regressions, strict=True)
+            ]
         )
+
+    def _errors_of_rows(
+        self, trajectory: GraphSnapshotSequence, block: GraphRegression
+    ) -> Tensor:
+        """Return the errors of the fitted model for some rows of a trajectory.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+        block : GraphRegression
+            The rows.
+
+        Returns
+        -------
+        Tensor
+            Prediction minus target with shape ``(M, d)``.
+        """
+        factors = self._factors_by_kind()
+        if len(factors) == 1:
+            return block.design @ factors[0].T - block.target
+        kind = self._kind_of_rows(trajectory, block)
+        errors = -block.target
+        for position, matrix in enumerate(factors):
+            rows = kind == position
+            errors[rows] += block.design[rows] @ matrix.T
+        return errors
 
     def _steps_of(self, trajectory: GraphSnapshotSequence) -> int:
         """Return the length of a trajectory in steps of the model.
@@ -1007,8 +1739,93 @@ optional
             raise RuntimeError(msg)
         return self._training
 
+    def _factors_by_kind(self) -> Tensor:
+        """Return the coefficients of every node kind.
+
+        Returns
+        -------
+        Tensor
+            Coefficients with shape ``(G, d, p)``, with ``G = 1`` if nodes are not told
+            apart.
+        """
+        operator = self._require_operator()
+        if isinstance(operator, KindGraphOperator):
+            return operator.factors.detach()
+        return self._stacked_factors()[None]
+
+    def noise_levels(self) -> NoiseLevels:
+        """Return how strongly unknown influences and measurement noise act.
+
+        Both make a forecast miss, but only the first ones add up over the steps. They
+        are told apart by how the errors of successive steps are related, which assumes
+        that the model has the right terms and that both are independent from step to
+        step. :class:`~koopman_graph.uq.JointForecastUQ` turns the levels into
+        intervals, and :class:`~koopman_graph.adaptation.KoopmanObserver` uses them by
+        default.
+
+        The levels describe the errors of *this* fit. If the readings are noisy, plain
+        least squares makes modes decay too fast, and what it misses counts as a
+        disturbance, which then looks too strong: 0.134 instead of 0.1 in one of our
+        tests with noise of 0.3. Fit with ``correct_noise=True`` to measure the
+        disturbances themselves. With more delays than the system needs, with little
+        data, or if nodes forget their state within a step or two, the two kinds of
+        noise cannot be told apart. ``problem`` then says why and for which channels,
+        and their errors count as disturbances. This is not always noticed: if nodes
+        kept 5 to 20% of their state, up to 7% of the fits in our tests stated too much
+        noise with noisy sensors, and about 1% with exact ones. Noise that is too weak
+        to be seen counts as zero, and ``measurement_error`` tells how strong it could
+        be.
+
+        If a :class:`~koopman_graph.data.SeasonalProfile` was subtracted, learn it from
+        other periods than those of the fit (:ref:`how to do that <other-periods>`).
+        Data are closer to their own profile than later data will be, and the levels
+        come out too small.
+
+        Returns
+        -------
+        NoiseLevels
+            Covariances per step. Print it for a description.
+
+        Raises
+        ------
+        RuntimeError
+            If the model is not fitted, or comes from version 0.20 or earlier.
+        ValueError
+            For a model of rates, which does not estimate them.
+
+        Examples
+        --------
+        >>> import torch
+        >>> from koopman_graph import GraphDMDBaseline, GraphSnapshotSequence
+        >>> generator = torch.Generator().manual_seed(0)
+        >>> ring = torch.tensor([[0, 1, 2, 3, 1, 2, 3, 0], [1, 2, 3, 0, 0, 1, 2, 3]])
+        >>> x = torch.zeros(2000, 4, 1)
+        >>> for t in range(1999):
+        ...     x[t + 1] = 0.9 * x[t] + 0.1 * torch.randn(4, 1, generator=generator)
+        >>> x = x + 0.2 * torch.randn(x.shape, generator=generator)
+        >>> model = GraphDMDBaseline(adjacency="random_walk")
+        >>> model = model.fit(GraphSnapshotSequence.from_arrays(x, ring))
+        >>> levels = model.noise_levels()
+        >>> [round(float(value), 1) for value in levels.measurement_std]
+        [0.2]
+        """
+        self._require_operator()
+        if self.is_continuous:
+            msg = (
+                f"{type(self).__name__} does not estimate noise levels. Use "
+                "GraphDMDBaseline for evenly spaced data"
+            )
+            raise ValueError(msg)
+        if self._noise is None:
+            msg = (
+                "this model comes from version 0.20 or earlier, which did not estimate "
+                "noise levels. Fit it again"
+            )
+            raise RuntimeError(msg)
+        return self._noise
+
     def _stacked_factors(self) -> Tensor:
-        """Return all fitted matrices side by side.
+        """Return all fitted matrices side by side, for a model without kinds.
 
         Returns
         -------
@@ -1352,7 +2169,7 @@ future_presence, history
         """
         del interval
         edges, weight = _edges_of(graph)
-        return self._require_operator()(state, edges, weight, control=control)
+        return self._step_operator(graph)(state, edges, weight, control=control)
 
     def spectrum(
         self,
@@ -1389,10 +2206,54 @@ future_presence, history
             over the length of the longest training recording.
         """
         self._require_operator()
-        graph = _as_graph(edge_index, num_nodes, edge_weight)
+        graph = self._as_graph(edge_index, num_nodes, edge_weight)
         if self._training is not None:
             self._warn_if_growing([graph], self._training.steps, stacklevel=3)
         return self._spectrum_of(graph)
+
+    def _as_graph(
+        self,
+        edge_index: Tensor | Data,
+        num_nodes: int | None,
+        edge_weight: Tensor | None,
+    ) -> Data:
+        """Collect a graph in one object.
+
+        Parameters
+        ----------
+        edge_index : Tensor or Data
+            Edges, or a snapshot that contains them.
+        num_nodes : int or None
+            Number of nodes, for tensor input.
+        edge_weight : Tensor or None
+            Edge weights, for tensor input.
+
+        Returns
+        -------
+        Data
+            The graph.
+
+        Raises
+        ------
+        ValueError
+            If ``num_nodes`` is missing for tensor input, or the model needs the kinds
+            of nodes or edges, which a tensor does not tell.
+        """
+        if isinstance(edge_index, Data):
+            return edge_index
+        if self._has_kinds:
+            msg = (
+                "the model tells nodes or edges apart by their kind. Pass a snapshot "
+                "with node_type and edge_type instead of edge_index"
+            )
+            raise ValueError(msg)
+        if num_nodes is None:
+            msg = "num_nodes is required unless you pass a snapshot"
+            raise ValueError(msg)
+        graph = Data(edge_index=edge_index, num_nodes=num_nodes)
+        if edge_weight is not None:
+            graph.edge_weight = edge_weight
+        return graph
 
     def _spectrum_of(self, graph: Data) -> KoopmanSpectrum:
         """Return the spectrum on a graph without checks.
@@ -1407,6 +2268,8 @@ future_presence, history
         KoopmanSpectrum
             Eigenvalues and modes.
         """
+        if self._has_kinds:
+            return compute_spectrum(self._network_matrix(graph), self.time_step)
         edges, weight = _edges_of(graph)
         return self._require_operator().spectrum(
             edges,
@@ -1415,25 +2278,28 @@ future_presence, history
             time_step=self.time_step,
         )
 
-    def _radius(self, graph: tuple[Tensor, Tensor | None, int]) -> float:
+    def _radius(self, graph: KnownGraph) -> float:
         """Return the spectral radius on a graph, computed once per graph.
 
         Parameters
         ----------
-        graph : tuple
-            Edges, edge weights or ``None``, and number of nodes.
+        graph : KnownGraph
+            The graph.
 
         Returns
         -------
         float
             The radius.
         """
-        for *known, radius in self._known_radii:
-            if _is_same_graph(tuple(known), graph):
+        for known, radius in self._known_radii:
+            if _is_same_graph(known, graph):
                 return radius
-        edges, weight, nodes = graph
-        radius = self._compute_radius(edges, weight, nodes)
-        self._known_radii.append((edges, weight, nodes, radius))
+        if self._has_kinds:
+            step = self._require_operator().bind(graph.as_data())
+            radius = linear_step_radius(step, graph.edges, graph.nodes, graph.weight)
+        else:
+            radius = self._compute_radius(graph.edges, graph.weight, graph.nodes)
+        self._known_radii.append((graph, radius))
         del self._known_radii[:-_MAX_KNOWN_GRAPHS]
         return radius
 
@@ -1458,15 +2324,40 @@ future_presence, history
         """
         return network_spectral_radius(self._require_operator(), edges, nodes, weight)
 
-    def _step_operator(self) -> Any:
+    def _step_operator(self, graph: Data) -> Any:
         """Return an operator that advances by one step.
+
+        Parameters
+        ----------
+        graph : Data
+            Graph on which it will be used.
 
         Returns
         -------
         object
             The fitted operator, or one that behaves like it.
         """
-        return self._require_operator()
+        operator = self._require_operator()
+        return operator.bind(graph) if self._has_kinds else operator
+
+    def _known_graphs(self, snapshots: Sequence[Data], limit: int) -> list[KnownGraph]:
+        """Return the different graphs among snapshots.
+
+        Parameters
+        ----------
+        snapshots : sequence of Data
+            Snapshots.
+        limit : int
+            Largest number of graphs to return.
+
+        Returns
+        -------
+        list of KnownGraph
+            The graphs, with kinds if the model uses them.
+        """
+        return _distinct_graphs(
+            snapshots, limit, node_kinds=self.node_kinds, edge_kinds=self.edge_kinds
+        )
 
     def _training_radius(self) -> float:
         """Return the largest spectral radius on the training graphs.
@@ -1501,7 +2392,7 @@ future_presence, history
             return
         radius = max(
             self._radius(graph)
-            for graph in _distinct_graphs(graphs, _MAX_FUTURE_GRAPHS)
+            for graph in self._known_graphs(graphs, _MAX_FUTURE_GRAPHS)
         )
         warn_about_growth(
             radius,
@@ -1555,19 +2446,19 @@ future_presence, history
         if steps < 1:
             msg = f"steps must be >= 1, got {steps}"
             raise ValueError(msg)
-        graph = _as_graph(edge_index, num_nodes, edge_weight)
-        edges, weight, nodes = _distinct_graphs([graph], 1)[0]
+        graph = self._as_graph(edge_index, num_nodes, edge_weight)
+        known = self._known_graphs([graph], 1)[0]
         largest, step = amplification(
-            self._step_operator(),
-            edges,
-            nodes,
-            weight,
+            self._step_operator(graph),
+            known.edges,
+            known.nodes,
+            known.weight,
             steps=steps,
             scale=self._sizes["variation"],
         )
         return GrowthReport(
             steps=steps,
-            spectral_radius=self._radius((edges, weight, nodes)),
+            spectral_radius=self._radius(known),
             training_spectral_radius=self._training_radius(),
             amplification=largest,
             amplification_step=step,
@@ -1608,7 +2499,7 @@ future_presence, history
             all nodes.
         """
         operator = self._require_operator()
-        graph = _as_graph(edge_index, num_nodes, edge_weight)
+        graph = self._as_graph(edge_index, num_nodes, edge_weight)
         nodes = int(graph.num_nodes)
         network = self._network_matrix(graph)
         width, channels = operator.latent_dim, int(self.in_channels or 0)
@@ -1627,11 +2518,18 @@ future_presence, history
         read = torch.eye(channels, width, dtype=network.dtype)[:, kept]
         inputs = network.new_zeros(int(states.sum()), 0)
         if operator.control_dim:
-            control_matrix = operator._self.B
-            assert control_matrix is not None
-            per_node = control_matrix.detach().T[kept].contiguous()
             shared = self._require_training().shared_inputs
-            inputs = per_node.repeat(nodes, 1) if shared else torch.kron(eye, per_node)
+            if self._has_kinds:
+                own = operator.factors[:, kept, -operator.control_dim :]
+                own = own[operator.rows_of(graph, nodes)]
+                inputs = torch.cat(list(own)) if shared else torch.block_diag(*own)
+            else:
+                control_matrix = operator._self.B
+                assert control_matrix is not None
+                per_node = control_matrix.detach().T[kept].contiguous()
+                inputs = (
+                    per_node.repeat(nodes, 1) if shared else torch.kron(eye, per_node)
+                )
         return StateSpace(
             A=network[states][:, states],
             B=inputs,
@@ -1661,7 +2559,7 @@ future_presence, history
         """
         edges, weight = _edges_of(graph)
         return (
-            self._require_operator()
+            self._step_operator(graph)
             .effective_matrix(edges, int(graph.num_nodes), edge_weight=weight)
             .detach()
         )
@@ -1692,7 +2590,9 @@ future_presence, history
             "dual_random_walk": ["W", "W_in"],
         }[self.adjacency]
         labels = [""]
-        if self.filter_degree > 0:
+        if self.filter_degree > 0 and self._edge_labels is not None:
+            labels += [f"{s}[{kind}]" for kind in self._edge_labels for s in symbols]
+        elif self.filter_degree > 0:
             labels += symbols
             for symbol in symbols:
                 labels += [
@@ -1721,15 +2621,55 @@ future_presence, history
         -------
         dict
             For each measured channel, the coefficient of every term in the equation of
-            its next value. ``pandas.DataFrame(model.coefficients())`` shows it as a
-            table. :meth:`summary` explains the names.
+            its next value, with ``node_kinds=True`` one equation per kind, such as
+            ``"x0 (node kind 1)"``. ``pandas.DataFrame(model.coefficients())`` shows it
+            as a table. :meth:`summary` explains the names.
         """
         features, names = self._regressor_names(feature_names, input_names)
-        rows = self._stacked_factors()[: len(features)].tolist()
+        return self._by_equation(self._factors_by_kind(), features, names)
+
+    def _by_equation(
+        self, values: Tensor, features: Sequence[str], names: Sequence[str]
+    ) -> dict[str, dict[str, float]]:
+        """Name numbers that belong to coefficients.
+
+        Parameters
+        ----------
+        values : Tensor
+            Numbers with shape ``(G, d, p)``.
+        features, names : sequence of str
+            Names of the channels, and of the columns of the regression.
+
+        Returns
+        -------
+        dict
+            One dictionary per equation.
+        """
         return {
-            feature: dict(zip(names, row, strict=True))
-            for feature, row in zip(features, rows, strict=True)
+            equation: dict(zip(names, values[kind, channel].tolist(), strict=True))
+            for equation, kind, channel in self._equations(features)
         }
+
+    def _equations(self, features: Sequence[str]) -> list[tuple[str, int, int]]:
+        """List the equations of the measured channels.
+
+        Parameters
+        ----------
+        features : sequence of str
+            Names of the channels.
+
+        Returns
+        -------
+        list of tuple
+            Name, position of the node kind, and position of the channel.
+        """
+        if self._node_labels is None:
+            return [(name, 0, channel) for channel, name in enumerate(features)]
+        return [
+            (f"{name} (node kind {label})", kind, channel)
+            for kind, label in enumerate(self._node_labels)
+            for channel, name in enumerate(features)
+        ]
 
     def _require_deviations(self) -> Tensor:
         """Return the changes of the coefficients without each group of data.
@@ -1786,14 +2726,29 @@ future_presence, history
             If the fit was not corrected for noise, or the data do not determine the
             coefficients. The message says why.
         """
-        errors = self._require_deviations().square().sum(dim=0).sqrt()
         features, names = self._regressor_names(feature_names, input_names)
-        return {
-            feature: dict(zip(names, row, strict=True))
-            for feature, row in zip(
-                features, errors[: len(features)].tolist(), strict=True
-            )
-        }
+        return self._by_equation(self._spread_by_kind(), features, names)
+
+    def _deviations_by_kind(self) -> Tensor:
+        """Return the changes of the coefficients of every node kind.
+
+        Returns
+        -------
+        Tensor
+            Scaled changes with shape ``(groups, G, d, p)``.
+        """
+        deviations = self._require_deviations()
+        return deviations if self._has_kinds else deviations[:, None]
+
+    def _spread_by_kind(self) -> Tensor:
+        """Return the standard errors of the coefficients of every node kind.
+
+        Returns
+        -------
+        Tensor
+            Errors with shape ``(G, d, p)``.
+        """
+        return self._deviations_by_kind().square().sum(dim=0).sqrt()
 
     def _graph_filters(self, graph: Data) -> list[Tensor]:
         """Return the matrix by which each fitted factor reads the nodes.
@@ -1814,7 +2769,9 @@ future_presence, history
         eye = torch.eye(nodes, dtype=torch.float64)
         if self.filter_degree == 0:
             return [eye]
-        read = _regressors(self._reader(1), eye[:, :, None], *_edges_of(graph))
+        reader = self._reader(1)
+        groups = reader.edge_groups(graph) if self._has_kinds else None
+        read = _regressors(reader, eye[:, :, None], *_edges_of(graph), groups=groups)
         # Entry (k, n, h) is the reading of node n when only node k is 1.
         return [read[:, :, hop].T for hop in range(read.shape[2])]
 
@@ -1881,21 +2838,35 @@ future_presence, history
         if not 0.0 < level < 1.0:
             msg = f"level must be between 0 and 1, got {level}"
             raise ValueError(msg)
-        deviations = self._require_deviations()
+        deviations = self._deviations_by_kind()
+        factors = self._factors_by_kind()
         training = self._require_training()
-        graph = _as_graph(edge_index, num_nodes, edge_weight)
+        graph = self._as_graph(edge_index, num_nodes, edge_weight)
         width = self.latent_dim
         filters = self._graph_filters(graph)
         used = len(filters) * width
         # The constant is no mode, and does not affect the others.
         states = width - 1 if self.encoder.has_constant else width
         kept = torch.arange(used).reshape(len(filters), width)[:, :states].reshape(-1)
+        if self._has_kinds:
+            # A matrix for one node kind is a common one behind a filter that only
+            # these nodes pass.
+            kind = self._require_operator().rows_of(graph, int(graph.num_nodes))
+            filters = [
+                torch.where((kind == position)[:, None], one, 0.0)
+                for position in range(len(factors))
+                for one in filters
+            ]
         modes = mode_sensitivities(
-            self._stacked_factors()[:states][:, kept],
+            torch.cat([rows[:states][:, kept] for rows in factors], dim=1),
             filters,
-            single=self.adjacency != "dual_random_walk",
+            single=not self._has_kinds and self.adjacency != "dual_random_walk",
         )
-        shifts = modes.shifts(deviations[:, :states][:, :, kept])
+        shifts = modes.shifts(
+            torch.cat(
+                [part[:, :states][:, :, kept] for part in deviations.unbind(1)], dim=2
+            )
+        )
         rates = self._rates_of(modes.eigenvalues)
         if not self.is_continuous:
             shifts = shifts / (modes.eigenvalues * self.time_step)
@@ -1986,10 +2957,9 @@ future_presence, history
                 f"      {training.left_out} rows left out for missing readings, "
                 f"{training.bridged} used with a missing neighbor"
             )
-        errors = [[""] * len(names) for _ in features]
+        spread = None
         if self.correct_noise and training.problem is None:
-            spread = self._require_deviations().square().sum(dim=0).sqrt()
-            errors = [[f" ({value:.2g})" for value in row] for row in spread.tolist()]
+            spread = self._spread_by_kind()
             lines.append(
                 f"      standard errors in brackets, from {training.groups} "
                 f"{training.grouping}"
@@ -2003,7 +2973,12 @@ future_presence, history
             )
         lines += ["", self._equations_heading]
         hidden = 0
-        for index, row in enumerate(self._stacked_factors()[: len(features)]):
+        factors = self._factors_by_kind()
+        for equation, kind, channel in self._equations(features):
+            row = factors[kind, channel]
+            errors = [""] * len(names)
+            if spread is not None:
+                errors = [f" ({value:.2g})" for value in spread[kind, channel].tolist()]
             visible = torch.zeros(len(row), dtype=torch.bool)
             for measure in ("spread", "movement"):
                 shares = row.abs() * self._sizes[measure]
@@ -2016,21 +2991,29 @@ future_presence, history
             parts = [
                 f"{value:+.4g}{error} {name}"
                 for value, error, name, show in zip(
-                    row.tolist(), errors[index], names, visible.tolist(), strict=True
+                    row.tolist(), errors, names, visible.tolist(), strict=True
                 )
                 if show
             ]
-            left = self._target_name(features[index])
+            left = self._target_name(equation)
             lines.append(f"  {left} = {' '.join(parts) or '0'}")
         if hidden:
             lines.append(f"  ({hidden} terms below 0.01% are not shown)")
         if self.filter_degree > 0:
             lines += ["", _COUPLING_LEGEND[self.adjacency]]
+            if self.edge_kinds:
+                lines.append("The number in square brackets is the kind of the edges")
         lines += ["", "One-step error on the training data (root mean square):"]
         for name, error, change in zip(
             features, training.residual, training.change, strict=True
         ):
             lines.append(f"  {name}: {error:.3g}; the value changes by {change:.3g}")
+        if self._noise is not None:
+            lines += [
+                "",
+                "What the model does not explain (standard deviations):",
+                self._noise.describe(features, self._node_labels),
+            ]
         return "\n".join(lines)
 
     def regression_table(
@@ -2059,8 +3042,9 @@ future_presence, history
         dict of str to ndarray
             Columns of equal length, ready for ``pandas.DataFrame``: ``recording``,
             ``time`` (index of the snapshot that the step starts from), ``node`` (its
-            name if the sequence has ``entity_ids``), ``neighbor_missing``, ``next ...``
-            for each measured channel, and one column per term of :meth:`coefficients`.
+            name if the sequence has ``entity_ids``), ``node_kind`` with
+            ``node_kinds=True``, ``neighbor_missing``, ``next ...`` for each measured
+            channel, and one column per term of :meth:`coefficients`.
 
         Raises
         ------
@@ -2094,6 +3078,7 @@ future_presence, history
                 "recording": np.full(count, index),
                 "time": time + self.delays - 1,
                 "node": labels[node] if trajectory.entity_ids else node,
+                **self._kind_column(trajectory, node),
                 "neighbor_missing": (
                     np.zeros(count, dtype=bool) if guessed is None else guessed.numpy()
                 ),
@@ -2109,6 +3094,28 @@ future_presence, history
             for name, values in columns.items():
                 blocks.setdefault(name, []).append(values)
         return {name: np.concatenate(parts) for name, parts in blocks.items()}
+
+    def _kind_column(
+        self, trajectory: GraphSnapshotSequence, node: np.ndarray
+    ) -> dict[str, np.ndarray]:
+        """Return the kind of the node of each row, as a column of the table.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            The trajectory.
+        node : ndarray
+            Node of each row.
+
+        Returns
+        -------
+        dict
+            One column, or none if nodes are not told apart.
+        """
+        if not self.node_kinds:
+            return {}
+        kinds = read_kinds(trajectory[0], "node_type", trajectory.num_nodes)
+        return {"node_kind": kinds.numpy()[node]}
 
     def _table_rows(self, trajectory: GraphSnapshotSequence) -> GraphRegression:
         """Return the rows of the regression for one trajectory.
@@ -2152,10 +3159,20 @@ future_presence, history
             "latent_dim": operator.latent_dim,
             "control_dim": operator.control_dim,
             "training": asdict(self._require_training()),
+            "node_labels": self._node_labels,
+            "edge_labels": self._edge_labels,
         }
-        tensors = {"factors": self._stacked_factors(), **self._sizes}
+        factors = self._factors_by_kind()
+        tensors = {
+            "factors": factors if self._has_kinds else factors[0],
+            **self._sizes,
+        }
         if self._deviations is not None:
             tensors["deviations"] = self._deviations
+        if self._noise is not None:
+            for name in _NOISE_TENSORS:
+                tensors[f"noise_{name}"] = getattr(self._noise, name)
+            config["noise_problem"] = self._noise.problem
         save_file(
             {name: tensor.contiguous().clone() for name, tensor in tensors.items()},
             str(path),
@@ -2234,10 +3251,18 @@ future_presence, history
                 f"{width}"
             )
             raise ValueError(msg)
+        for name in ("node_labels", "edge_labels"):
+            labels = config.get(name)
+            setattr(model, f"_{name}", None if labels is None else tuple(labels))
         model.operator = model._build_operator(
             tensors.pop("factors"), width, config["control_dim"]
         )
         model._deviations = tensors.pop("deviations", None)
+        if "noise_process" in tensors:
+            model._noise = NoiseLevels(
+                *(tensors.pop(f"noise_{name}") for name in _NOISE_TENSORS),
+                problem=config["noise_problem"],
+            )
         model.in_channels = channels
         model.decoder = StateReadOut(channels)
         model._sizes = tensors
@@ -2350,46 +3375,22 @@ def _checked_input(control: Tensor, num_nodes: int, width: int) -> Tensor:
     return values.expand(num_nodes, width)
 
 
-def _typical_sizes(regressions: Sequence[GraphRegression]) -> tuple[Tensor, Tensor]:
-    """Return how much each regressor varies between rows, and within nodes over time.
-
-    Parameters
-    ----------
-    regressions : sequence of GraphRegression
-        Least-squares problems.
-
-    Returns
-    -------
-    tuple of Tensor
-        Standard deviations with shape ``(p,)``, ``0`` for a regressor that is the same
-        everywhere. The second one is that of a node over time, where it moves.
-    """
-    from koopman_graph.identification.graph_operator import typical_size
-
-    design = torch.cat([block.design for block in regressions])
-    moved = torch.cat([block.movement() for block in regressions])
-    center = design.mean(dim=0)
-    squares = (design - center).square().mean(dim=0)
-    spread = typical_size(squares, torch.zeros_like(squares), center)
-    return spread, typical_size(squares, moved.square().mean(dim=0), center)
-
-
 def _warn_about_dependent_inputs(
-    regressions: Sequence[GraphRegression], num_inputs: int, has_constant: bool
+    design: Tensor, summary: DesignSummary, num_inputs: int, has_constant: bool
 ) -> None:
     """Warn if inputs follow from the state in the training data.
 
     Parameters
     ----------
-    regressions : sequence of GraphRegression
-        Least-squares problems with the inputs in the last columns.
+    design : Tensor
+        Evenly chosen rows of the regression, with the inputs in the last columns.
+    summary : DesignSummary
+        Summary of all rows.
     num_inputs : int
         Number of inputs.
     has_constant : bool
         Whether the state contains a constant, which explains the mean of an input.
     """
-    design = torch.cat([block.design for block in regressions])
-    design = design[:: max(1, len(design) // _MAX_INPUT_ROWS)]
     states, inputs = design[:, :-num_inputs], design[:, -num_inputs:]
     if has_constant:
         states = states - states.mean(dim=0)
@@ -2398,7 +3399,7 @@ def _warn_about_dependent_inputs(
     solution = _linalg.lstsq(states / scale, inputs)
     left = (inputs - states / scale @ solution).square().sum(dim=0)
     # Inputs at different levels are judged by their movement.
-    moved = _typical_sizes(regressions)[1][-num_inputs:].square() * len(design)
+    moved = summary.movement[-num_inputs:].square() * len(design)
     size = torch.where(moved > 0, moved, inputs.square().sum(dim=0))
     dependent = left <= _DEPENDENT_INPUT * size
     if len(design) <= design.shape[1] or not bool(dependent.any()):
@@ -2409,7 +3410,7 @@ def _warn_about_dependent_inputs(
         "never change. The fit cannot tell their effect from that of the state, and "
         "forecasts are valid only while this relation holds.",
         UserWarning,
-        stacklevel=3,
+        stacklevel=4,
     )
 
 
@@ -2522,43 +3523,12 @@ def _graphs_of_steps(
                 f"snapshot {nodes}"
             )
             raise ValueError(msg)
+        if "node_type" in initial_graph and "node_type" not in graph:
+            # Nodes keep their kind.
+            graph = copy.copy(graph)
+            graph.node_type = initial_graph.node_type
         known.append(graph)
     return known + known[-1:] * (steps - len(known))
-
-
-def _as_graph(
-    edge_index: Tensor | Data, num_nodes: int | None, edge_weight: Tensor | None
-) -> Data:
-    """Collect a graph in one object.
-
-    Parameters
-    ----------
-    edge_index : Tensor or Data
-        Edges, or a snapshot that contains them.
-    num_nodes : int or None
-        Number of nodes, for tensor input.
-    edge_weight : Tensor or None
-        Edge weights, for tensor input.
-
-    Returns
-    -------
-    Data
-        The graph.
-
-    Raises
-    ------
-    ValueError
-        If ``num_nodes`` is missing for tensor input.
-    """
-    if isinstance(edge_index, Data):
-        return edge_index
-    if num_nodes is None:
-        msg = "num_nodes is required unless you pass a snapshot"
-        raise ValueError(msg)
-    graph = Data(edge_index=edge_index, num_nodes=num_nodes)
-    if edge_weight is not None:
-        graph.edge_weight = edge_weight
-    return graph
 
 
 def _edges_of(graph: Data) -> tuple[Tensor, Tensor | None]:
@@ -2581,43 +3551,54 @@ def _edges_of(graph: Data) -> tuple[Tensor, Tensor | None]:
     )
 
 
-def _is_same_graph(
-    left: tuple[Tensor, Tensor | None, int], right: tuple[Tensor, Tensor | None, int]
-) -> bool:
-    """Return whether two graphs have the same nodes, edges, and weights.
+def _is_same_graph(left: KnownGraph, right: KnownGraph) -> bool:
+    """Return whether two graphs have the same nodes, edges, weights, and kinds.
 
     Parameters
     ----------
-    left, right : tuple
-        Edges, edge weights or ``None``, and number of nodes.
+    left, right : KnownGraph
+        The graphs.
 
     Returns
     -------
     bool
         ``True`` if they are equal. The order of the edges does not matter.
     """
-    if left[2] != right[2] or (left[1] is None) != (right[1] is None):
+    left, right = KnownGraph(*left), KnownGraph(*right)
+    for name in ("weight", "node_type", "edge_type"):
+        if (getattr(left, name) is None) != (getattr(right, name) is None):
+            return False
+    if left.nodes != right.nodes or left.edges.shape != right.edges.shape:
         return False
-    if left[0].shape != right[0].shape:
-        return False
-    if left[0] is right[0] and left[1] is right[1]:
+    if left.node_type is not None and left.node_type is not right.node_type:
+        assert right.node_type is not None
+        if not torch.equal(left.node_type, right.node_type):
+            return False
+    if (
+        left.edges is right.edges
+        and left.weight is right.weight
+        and left.edge_type is right.edge_type
+    ):
         return True
-    edges, weights = [], []
-    for edge_index, weight, nodes in (left, right):
-        label = edge_index[0] * nodes + edge_index[1]
-        order = label.argsort(stable=True)
-        if weight is not None:
-            # Repeated edges are sorted by weight.
-            order = order[weight[order].argsort(stable=True)]
-            order = order[label[order].argsort(stable=True)]
-            weights.append(weight[order])
-        edges.append(label[order])
-    return torch.equal(*edges) and (not weights or torch.equal(*weights))
+    columns = []
+    for graph in (left, right):
+        keys = [graph.edges[0] * graph.nodes + graph.edges[1]]
+        keys += [key for key in (graph.edge_type, graph.weight) if key is not None]
+        order = torch.arange(graph.edges.shape[1])
+        # Repeated edges are sorted by kind, then by weight.
+        for key in reversed(keys):
+            order = order[key[order].argsort(stable=True)]
+        columns.append([key[order] for key in keys])
+    return all(torch.equal(*pair) for pair in zip(*columns, strict=True))
 
 
 def _distinct_graphs(
-    snapshots: Sequence[Data], limit: int
-) -> list[tuple[Tensor, Tensor | None, int]]:
+    snapshots: Sequence[Data],
+    limit: int,
+    *,
+    node_kinds: bool = False,
+    edge_kinds: bool = False,
+) -> list[KnownGraph]:
     """Return the different graphs among snapshots, evenly chosen if there are many.
 
     Parameters
@@ -2626,13 +3607,15 @@ def _distinct_graphs(
         Snapshots.
     limit : int
         Largest number of graphs to return.
+    node_kinds, edge_kinds : bool, optional
+        Whether kinds of nodes and edges matter. Default is ``False``.
 
     Returns
     -------
-    list of tuple
-        Edges, edge weights or ``None``, and number of nodes.
+    list of KnownGraph
+        The graphs.
     """
-    unique: list[tuple[Tensor, Tensor | None, int]] = []
+    unique: list[KnownGraph] = []
     seen: set[int] = set()
     candidates = []
     for snapshot in snapshots:
@@ -2645,10 +3628,13 @@ def _distinct_graphs(
     for position in positions.astype(int):
         snapshot = candidates[position]
         weight = snapshot_edge_weight(snapshot)
-        graph = (
-            snapshot.edge_index.detach().cpu(),
+        edges, nodes = snapshot.edge_index.detach().cpu(), int(snapshot.num_nodes)
+        graph = KnownGraph(
+            edges,
             None if weight is None else weight.detach().cpu().double(),
-            int(snapshot.num_nodes),
+            nodes,
+            read_kinds(snapshot, "node_type", nodes) if node_kinds else None,
+            read_kinds(snapshot, "edge_type", edges.shape[1]) if edge_kinds else None,
         )
         if not any(_is_same_graph(graph, other) for other in unique):
             unique.append(graph)

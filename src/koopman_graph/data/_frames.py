@@ -14,6 +14,7 @@ import torch
 from torch import Tensor
 
 from koopman_graph.data.missing import forward_fill
+from koopman_graph.graph_utils._kinds import whole_numbers
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -348,6 +349,8 @@ def sequence_from_frame(
     weight: str | None,
     edge_meaning: EdgeMeaning | None,
     node_scale: Any,
+    node_type: Any,
+    edge_type: str | None,
     time_unit: str,
     origin: Any,
     dtype: torch.dtype,
@@ -358,7 +361,8 @@ def sequence_from_frame(
     ----------
     cls : type
         Class of the result.
-    frame, graph, inputs, weight, edge_meaning, node_scale, time_unit, origin, dtype
+    frame, graph, inputs, weight, edge_meaning, node_scale, node_type, edge_type, \
+time_unit, origin, dtype
         As in :meth:`~koopman_graph.data.GraphSnapshotSequence.from_frame`.
 
     Returns
@@ -375,6 +379,12 @@ def sequence_from_frame(
 
     values, names, index = _read_channels(frame, None, None, "frame")
     edges, weights = _read_graph(graph, names, weight, edge_meaning)
+    edge_kinds = None
+    if edge_type is not None:
+        edge_kinds = _read_edge_kinds(graph, names, edges, edge_type, edge_meaning)
+    node_kinds = None
+    if node_type is not None:
+        node_kinds = _read_node_kinds(graph, names, node_type)
     edge_index = torch.from_numpy(edges)
     edge_weight = None if weights is None else torch.from_numpy(weights)
     if node_scale is not None:
@@ -405,8 +415,119 @@ def sequence_from_frame(
         entity_ids=[
             name.item() if isinstance(name, np.generic) else name for name in names
         ],
+        node_type=node_kinds,
+        edge_type=edge_kinds,
         dtype=dtype,
     )
+
+
+def _read_node_kinds(graph: Any, names: Sequence[Hashable], given: Any) -> Tensor:
+    """Read the kind of every node.
+
+    Parameters
+    ----------
+    graph : object
+        The graph.
+    names : sequence
+        Names of the nodes in the order of the table.
+    given : str, mapping, or pandas.Series
+        Node attribute of a networkx graph, or the kind of every name.
+
+    Returns
+    -------
+    Tensor
+        One whole number per node.
+
+    Raises
+    ------
+    TypeError
+        If the kinds do not come with names.
+    ValueError
+        If a node has no kind, or it is no whole number.
+    """
+    if isinstance(given, str):
+        if not hasattr(graph, "nodes"):
+            msg = "node_type as the name of an attribute needs a networkx graph"
+            raise TypeError(msg)
+        kinds = {
+            name: data[given] for name, data in graph.nodes(data=True) if given in data
+        }
+        if not kinds:
+            msg = f"no node has the attribute {given!r}"
+            raise ValueError(msg)
+    elif hasattr(given, "items"):
+        kinds = dict(given.items())
+    else:
+        msg = (
+            "node_type must give the kind of every node by name, as a dictionary, a "
+            "Series, or the name of a node attribute of the graph, got "
+            f"{type(given).__name__}"
+        )
+        raise TypeError(msg)
+    _same_names(names, list(kinds), "entries of node_type")
+    return whole_numbers([kinds[name] for name in names], "node_type", len(names))
+
+
+def _read_edge_kinds(
+    graph: Any,
+    names: Sequence[Hashable],
+    edges: np.ndarray,
+    attribute: str,
+    edge_meaning: EdgeMeaning | None,
+) -> Tensor:
+    """Read the kind of every edge from an attribute.
+
+    Parameters
+    ----------
+    graph : networkx graph
+        The graph.
+    names : sequence
+        Names of the nodes in the order of the table.
+    edges : ndarray
+        Edges found by :func:`_read_graph`, each from the reading node.
+    attribute : str
+        Edge attribute.
+    edge_meaning : str or None
+        Meaning of a one-way edge.
+
+    Returns
+    -------
+    Tensor
+        One whole number per edge.
+
+    Raises
+    ------
+    TypeError
+        If the graph is a matrix, which has no attributes.
+    ValueError
+        If an edge does not have the attribute, or it is no whole number.
+    """
+    if not hasattr(graph, "is_directed") or not isinstance(attribute, str):
+        msg = (
+            "edge_type must be the name of an edge attribute of a networkx graph, got "
+            f"{type(attribute).__name__} with a graph of type {type(graph).__name__}"
+        )
+        raise TypeError(msg)
+    kinds = []
+    for reader, read in edges.T:
+        first, last = names[reader], names[read]
+        if graph.is_directed() and edge_meaning == "influences":
+            first, last = last, first
+        data = graph.get_edge_data(first, last)
+        if data is None or attribute not in data:
+            msg = f"the edge from {first!r} to {last!r} has no attribute {attribute!r}"
+            raise ValueError(msg)
+        kinds.append(data[attribute])
+        if graph.is_directed() and edge_meaning is None:
+            back = (graph.get_edge_data(last, first) or {}).get(attribute)
+            if back != data[attribute]:
+                msg = (
+                    f"the edges between {first!r} and {last!r} differ in "
+                    f"{attribute!r}. Say what an edge from u to v means: "
+                    "edge_meaning='influences' or 'depends_on'"
+                )
+                raise ValueError(msg)
+    return whole_numbers(kinds, "edge_type", len(kinds))
 
 
 def _fill(values: np.ndarray, measured: np.ndarray) -> Tensor:

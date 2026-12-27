@@ -2,7 +2,7 @@ Quickstart
 ==========
 
 This page takes arrays of measurements on a network to a fitted, checked, and
-saved model. You will fit a linear model in milliseconds, train a nonlinear one
+saved model. You will fit a linear model in a fraction of a second, train a nonlinear one
 in about ten seconds, score both against the simplest possible forecast, read the
 oscillations they found, and apply them to a larger network they have never seen.
 
@@ -123,8 +123,8 @@ Fit by least squares first
 :class:`~koopman_graph.baselines.GraphDMDBaseline` uses the measurements
 themselves as observables and solves for ``K`` by least squares. This is dynamic
 mode decomposition (DMD) with one operator shared by all nodes. ``adjacency`` says
-how neighbors act; ``"random_walk"`` averages them, as in this system. The fit takes
-milliseconds and tells you what a more flexible model has to beat:
+how neighbors act; ``"random_walk"`` averages them, as in this system. The fit takes a
+fraction of a second and tells you what a more flexible model has to beat:
 
 .. code-block:: python
 
@@ -277,10 +277,10 @@ function that returns the measurements followed by further observables:
         10    0.0425    0.0654    0.2429        1.9047     0.978
         30    0.2525    0.3489    2.4251        1.3830     0.817
 
-This fit takes milliseconds and beats the network at 1 and 10 steps. That is typical: in our
+This fit takes a tenth of a second and beats the network at 1 and 10 steps. That is typical: in our
 benchmarks a well-chosen dictionary matched or beat the trained models. Train a network when
-you cannot guess the terms, or when you need typed links or a stability guarantee, and always
-compare on held-out data.
+you cannot guess the terms, or when you need a stability guarantee, and always compare on
+held-out data.
 
 Read the spectrum
 -----------------

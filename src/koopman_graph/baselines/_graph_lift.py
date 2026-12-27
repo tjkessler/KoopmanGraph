@@ -96,25 +96,26 @@ class DictionaryLift(nn.Module):
             newest[-1] = False
         return reading, ~newest
 
-    def noise_variances(self, states: Tensor, variance: float) -> Tensor:
+    def noise_variances(self, states: Tensor, variance: float | Tensor) -> Tensor:
         """Return how uncertain the noise of the readings makes each observable.
 
         Parameters
         ----------
         states : Tensor
             Readings with shape ``(N, F)``.
-        variance : float
-            Variance of the noise of each reading.
+        variance : float or Tensor
+            Variance of the noise of each channel, with shape ``(F,)``, or one for all.
 
         Returns
         -------
         Tensor
-            Variances with shape ``(N, d)``, at least that of a reading. They are exact
-            for polynomials up to the second degree: a square of a large reading is much
-            less certain than the reading. Noisy values at which a function is not
-            defined do not count.
+            Variances with shape ``(N, d)``, at least the smallest one of a reading.
+            They are exact for polynomials up to the second degree: a square of a large
+            reading is much less certain than the reading. Noisy values at which a
+            function is not defined do not count.
         """
         channels = states.shape[1]
+        variance = torch.as_tensor(variance).to(states).expand(channels)
         center = self.lift(states)
         mean = torch.zeros_like(center)
         square = torch.zeros_like(center)
@@ -138,12 +139,14 @@ class DictionaryLift(nn.Module):
             for b in (1.0, -1.0)
         ]
         for weight, point in points:
-            moved = self.lift(states + math.sqrt(variance) * point) - center
+            moved = self.lift(states + variance.sqrt() * point) - center
             # A logarithm, for example, is not defined on the other side of zero.
             moved = torch.where(torch.isfinite(moved), moved, 0.0)
             mean = mean + weight * moved
             square = square + weight * moved.square()
-        return (square - mean.square()).clamp_min(variance)
+        least = variance.min().expand(center.shape[-1]).clone()
+        least[:channels] = variance
+        return torch.maximum(square - mean.square(), least)
 
     def lift(self, states: Tensor) -> Tensor:
         """Evaluate the dictionary on node states.

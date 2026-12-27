@@ -1,11 +1,16 @@
 Installation
 ============
 
-You need Python 3.10, 3.11, or 3.12.
+You need Python 3.10 to 3.14.
 
 .. code-block:: bash
 
-   pip install koopman-graph
+   pip install git+https://github.com/tjkessler/KoopmanGraph.git
+
+These pages describe the next release, so this command installs from the repository. Version
+0.20.0 on PyPI (``pip install koopman-graph``) does not have
+:class:`~koopman_graph.uq.JointForecastUQ`, ``noise_levels``, or ``node_kinds``. It has
+`its own documentation <https://koopmangraph.readthedocs.io/en/stable/>`_.
 
 This also installs PyTorch (2.8 to 2.15) and PyTorch Geometric. Check that it works:
 
@@ -21,6 +26,11 @@ Then continue with the :doc:`quickstart`. With `uv <https://docs.astral.sh/uv/>`
 
 Upgrading
 ---------
+
+In the next version, :class:`~koopman_graph.adaptation.KoopmanObserver` takes the noise levels and
+the uncertainty of the start from the fit of a
+:class:`~koopman_graph.baselines.GraphDMDBaseline` unless you pass your own, so its estimates
+change. Files that this model saves cannot be read by earlier versions.
 
 With version 0.20, :class:`~koopman_graph.adaptation.KoopmanObserver` gives other estimates
 for a :class:`~koopman_graph.baselines.GraphDMDBaseline`. Files that this model saves
@@ -74,7 +84,8 @@ Optional extras
 
 The core package covers least squares, neural models, spectra, intervals, and training on
 several GPUs. An extra adds the packages for one more feature. Install it by name, for
-example ``pip install "koopman-graph[mpc]"``; combine several with commas.
+example ``pip install "koopman-graph[mpc] @ git+https://github.com/tjkessler/KoopmanGraph.git"``;
+combine several with commas.
 
 .. list-table::
    :header-rows: 1
@@ -116,7 +127,7 @@ example ``pip install "koopman-graph[mpc]"``; combine several with commas.
      - MDTraj
      - Read molecular dynamics trajectories.
    * - ``msm``
-     - deeptime
+     - deeptime (not on Python 3.14)
      - Compare with Markov state models.
    * - ``equivariance``
      - e3nn
@@ -177,7 +188,7 @@ the CPU for networks of tens to hundreds of nodes.
 Platforms
 ---------
 
-Every change is tested on Linux with Python 3.10, 3.11, and 3.12, and on macOS with Python
+Every change is tested on Linux with Python 3.10 to 3.14, and on macOS with Python
 3.12. Windows is not tested. If something fails there, please `report it
 <https://github.com/tjkessler/KoopmanGraph/issues/new?template=bug_report.yml>`_.
 
@@ -190,7 +201,7 @@ If the install fails
   Geometric 2.8.1 does not support. Run ``pip install -U koopman-graph "torch<2.16"``.
 * **"No matching distribution" for torch.** There is no PyTorch 2.8 for your Python
   version or platform. Check ``python --version``, and use a fresh virtual environment
-  with Python 3.10 to 3.12.
+  with Python 3.10 to 3.14.
 * **No GPU is found:** ``torch.cuda.is_available()`` is False. You have a CPU build. Run
   ``pip uninstall torch``, install the CUDA build from the PyTorch selector, and check
   that ``nvidia-smi`` sees the card.

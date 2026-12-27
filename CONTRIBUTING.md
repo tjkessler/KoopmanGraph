@@ -18,7 +18,7 @@ person maintains the project, so answers can take a while.
 
 ## Set up
 
-You need Python 3.10, 3.11, or 3.12.
+You need Python 3.10 to 3.14.
 
 ```bash
 git clone https://github.com/tjkessler/KoopmanGraph.git
@@ -116,7 +116,7 @@ each other. Read it before you move modules or change what the top level exports
 | Job | What it runs | When |
 |---|---|---|
 | `lint` | Ruff | Changes to `src/`, `tests/`, or the build files |
-| `test` | All tests on Linux, Python 3.10 to 3.12, with coverage on 3.12 | Changes to `src/`, `tests/`, `scripts/`, or `benchmarks/` |
+| `test` | All tests on Linux, Python 3.10 to 3.14, with coverage on 3.12 | Changes to `src/`, `tests/`, `scripts/`, or `benchmarks/` |
 | `test (macos-3.12)` | Tests on macOS, without the slow, multi-process, and Ray ones | As above |
 | `notebooks` | Some tutorials on a pull request, all of them on `main` | Changes to `examples/` or `src/` |
 | `docs` | Sphinx, warnings as errors | Changes to `docs/`, `README.md`, or `src/` |

@@ -118,8 +118,10 @@ time and node, and fill the gaps:
    20 of 2400 readings are missing
 
 Training, scaling, and scoring skip the masked readings. The classical baselines, such
-as :class:`~koopman_graph.baselines.DMDBaseline`, and the calibration of prediction
-intervals do not: they use the filled values and warn.
+as :class:`~koopman_graph.baselines.DMDBaseline`, and
+:class:`~koopman_graph.uq.ConformalKoopmanUQ` do not: they use the filled values and warn.
+:class:`~koopman_graph.uq.JointForecastUQ` starts its calibration forecasts from the last reading
+before a gap.
 
 The neighbors of a masked node need its value too.
 :class:`~koopman_graph.baselines.GraphDMDBaseline` ignores the fill and interpolates between
@@ -255,7 +257,13 @@ like dynamics.
 Several kinds of nodes, edges, or groups
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-* Different node or edge types:
+* Nodes or edges that follow rules of their own, with the same measured channels: give each a
+  whole number for its kind. ``from_arrays`` takes ``node_type`` in the order of the nodes and
+  ``edge_type`` in the order of ``edge_index``. ``from_frame`` takes names of attributes of the
+  networkx graph, or for the nodes a dictionary or Series by name, see below.
+  :class:`~koopman_graph.baselines.GraphDMDBaseline` uses them with ``node_kinds=True`` and
+  ``edge_kinds=True`` (:ref:`kinds`).
+* Node types with different channels, for neural models:
   :class:`~koopman_graph.data.HeteroGraphSnapshotSequence` holds PyTorch Geometric
   ``HeteroData`` snapshots for ``koopman="hetero_graph"``. Tutorial: `39, relational
   operators
@@ -263,6 +271,25 @@ Several kinds of nodes, edges, or groups
 * Interactions among more than two nodes: pass ``hyperedge_index`` to
   ``from_arrays`` and use ``koopman="hypergraph"``. Tutorial: `27, hypergraphs
   <https://github.com/tjkessler/KoopmanGraph/blob/main/examples/27_hypergraph_koopman.ipynb>`_.
+
+.. code-block:: python
+
+   import networkx as nx
+   import pandas as pd
+
+   power = pd.DataFrame({"plant": [5.0, 5.1, 5.2], "city": [3.0, 2.9, 2.9], "mill": [1.0, 1.2, 1.1]})
+   grid = nx.Graph()
+   grid.add_node("plant", sort=0)
+   grid.add_node("city", sort=1)
+   grid.add_node("mill", sort=1)
+   grid.add_edge("plant", "city", line=0)
+   grid.add_edge("city", "mill", line=1)
+   typed = GraphSnapshotSequence.from_frame(power, grid, node_type="sort", edge_type="line")
+   print(typed.entity_ids, typed[0].node_type.tolist())
+
+.. code-block:: text
+
+   ('plant', 'city', 'mill') [0, 1, 1]
 
 .. _dataset-table:
 

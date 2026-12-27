@@ -46,12 +46,14 @@ In Koopman terms, this is extended dynamic mode decomposition (EDMD) on graphs: 
 ## Install
 
 ```bash
-pip install koopman-graph
+pip install git+https://github.com/tjkessler/KoopmanGraph.git
 ```
+
+This page describes the next release. Version 0.20.0 on PyPI (`pip install koopman-graph`) does not have `JointForecastUQ`, `noise_levels`, or `node_kinds`. It has [its own documentation](https://koopmangraph.readthedocs.io/en/stable/).
 
 **Upgrading?** Earlier versions could give wrong results without a warning in some cases, for example for a node that never changes. The [changelog](https://github.com/tjkessler/KoopmanGraph/blob/main/CHANGELOG.md) lists what to fit again if you used 0.18, and what else to retrain or recompute if you used 0.16 or earlier.
 
-Python 3.10, 3.11, or 3.12. PyTorch and PyTorch Geometric are installed with it; for a specific CUDA build, [install PyTorch first](https://koopmangraph.readthedocs.io/en/latest/installation.html).
+Python 3.10 to 3.14. PyTorch and PyTorch Geometric are installed with it; for a specific CUDA build, [install PyTorch first](https://koopmangraph.readthedocs.io/en/latest/installation.html).
 
 ## Quickstart
 
@@ -141,7 +143,7 @@ Eigenvalues can also mislead, so the library helps you check them. [Residual dia
 
 ## Is it for you?
 
-**Good fit** if you have recordings from a network whose nodes follow the same rule, and want a model you can inspect: which modes exist, how fast they grow or decay, whether the fitted model is stable, and what happens on another graph. Control, state estimation, uncertainty bands, irregular sampling, and changing or typed graphs are supported too; see [what you can do](https://koopmangraph.readthedocs.io/en/latest/capabilities.html).
+**Good fit** if you have recordings from a network whose nodes follow the same rule, and want a model you can inspect: which modes exist, how fast they grow or decay, whether the fitted model is stable, and what happens on another graph. Control, state estimation, intervals for nodes and whole networks, irregular sampling, and changing or typed graphs are supported too; see [what you can do](https://koopmangraph.readthedocs.io/en/latest/capabilities.html).
 
 **Look elsewhere** if
 
@@ -157,9 +159,9 @@ Eigenvalues can also mislead, so the library helps you check them. [Residual dia
 
 <p align="center"><em>Trained on eight networks of 15 oscillators. Every model is given the natural frequency of each oscillator. Lines are medians over five unseen networks and three seeds, bands the range over seeds. Above 1, a forecast is worse than predicting zero.</em></p>
 
-- **Unseen networks.** On nonlinear Kuramoto oscillators, trained on 15 nodes and tested on 60, the stable neural operator and least squares with quadratic features do equally well. Without the stability constraint, long forecasts blow up. Transfer to new networks has been tested on simulations only.
+- **Unseen networks.** On nonlinear Kuramoto oscillators, trained on 15 nodes and tested on 60, the stable neural operator and least squares with quadratic features do equally well. Without the stability constraint, long forecasts blow up. On measured data the picture is mixed. A rule fitted to 28 recordings of platoons of 3 to 7 cars forecast 20 recordings of 9 to 11 cars better than simple rivals and about as well as a rule fitted to those. But for five cars in another order it missed the mark set beforehand on all three orders, mainly because of one drive with unusually long gaps. On coupled electronic circuits, knowing the wiring lowered the error by a few percent on three networks and raised it on the fourth ([tests, criteria, and failures](https://github.com/tjkessler/KoopmanGraph/tree/main/benchmarks/measured_networks)).
 - **Real traffic.** On 50 PEMS07 sensors, least squares with twelve lags is hard to beat over the next hour: 29.6 to 29.9 vehicles per five minutes, with or without the graph. Our compact STGCN reaches 31.0, the neural Koopman model 33.4, the weekly average 34.9, and holding the last value 51.4. Neighboring sensors add nothing here that a sensor's own history does not already hold.
-- **What we suggest.** Start with `select_graph_dmd`. It chooses the coupling, delays, and terms of the least-squares model on recordings that it holds out, with and without the graph, and avoids settings that explode on the graph you want to forecast. In our benchmarks a well-chosen dictionary matched or beat the neural models. Train one when you cannot guess the terms, or when you need what least squares does not offer: a stability guarantee or typed links.
+- **What we suggest.** Start with `select_graph_dmd`. It chooses the coupling, delays, and terms of the least-squares model on recordings that it holds out, with and without the graph, and avoids settings that explode on the graph you want to forecast. In our benchmarks a well-chosen dictionary matched or beat the neural models. Train one when you cannot guess the terms, or when you need what least squares does not offer: a stability guarantee.
 
 Settings, seeds, and records are in the [benchmark guide](https://koopmangraph.readthedocs.io/en/latest/benchmarks.html).
 

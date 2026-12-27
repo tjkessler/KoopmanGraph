@@ -1,0 +1,88 @@
+{
+ "level": 0.9,
+ "groups": [
+  {
+   "from the fit": {
+    "sensor, 5 min": 0.917,
+    "sensor, 60 min": 0.92,
+    "total, 5 min": 0.928,
+    "total, 60 min": 0.89
+   },
+   "calibrated on one week": {
+    "sensor, 5 min": 0.904,
+    "sensor, 60 min": 0.9,
+    "total, 5 min": 0.931,
+    "total, 60 min": 0.928
+   },
+   "sensors taken for independent": {
+    "sensor, 5 min": 0.917,
+    "sensor, 60 min": 0.92,
+    "total, 5 min": 0.69,
+    "total, 60 min": 0.654
+   },
+   "from the fit, profile of the same weeks": {
+    "sensor, 5 min": 0.84,
+    "sensor, 60 min": 0.859,
+    "total, 5 min": 0.851,
+    "total, 60 min": 0.803
+   }
+  },
+  {
+   "from the fit": {
+    "sensor, 5 min": 0.908,
+    "sensor, 60 min": 0.913,
+    "total, 5 min": 0.901,
+    "total, 60 min": 0.839
+   },
+   "calibrated on one week": {
+    "sensor, 5 min": 0.893,
+    "sensor, 60 min": 0.903,
+    "total, 5 min": 0.904,
+    "total, 60 min": 0.884
+   },
+   "sensors taken for independent": {
+    "sensor, 5 min": 0.908,
+    "sensor, 60 min": 0.911,
+    "total, 5 min": 0.606,
+    "total, 60 min": 0.549
+   },
+   "from the fit, profile of the same weeks": {
+    "sensor, 5 min": 0.821,
+    "sensor, 60 min": 0.837,
+    "total, 5 min": 0.824,
+    "total, 60 min": 0.761
+   }
+  },
+  {
+   "from the fit": {
+    "sensor, 5 min": 0.886,
+    "sensor, 60 min": 0.917,
+    "total, 5 min": 0.91,
+    "total, 60 min": 0.901
+   },
+   "calibrated on one week": {
+    "sensor, 5 min": 0.881,
+    "sensor, 60 min": 0.895,
+    "total, 5 min": 0.904,
+    "total, 60 min": 0.907
+   },
+   "sensors taken for independent": {
+    "sensor, 5 min": 0.886,
+    "sensor, 60 min": 0.916,
+    "total, 5 min": 0.6,
+    "total, 60 min": 0.648
+   },
+   "from the fit, profile of the same weeks": {
+    "sensor, 5 min": 0.829,
+    "sensor, 60 min": 0.863,
+    "total, 5 min": 0.809,
+    "total, 60 min": 0.812
+   }
+  }
+ ],
+ "full fit": {
+  "rows": 24686941,
+  "seconds": 166,
+  "peak memory (GB)": 1.36
+ }
+}

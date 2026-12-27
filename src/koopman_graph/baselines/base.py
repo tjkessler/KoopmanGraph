@@ -980,7 +980,8 @@ def copy_topology(initial_graph: Data) -> dict[str, Tensor]:
     Parameters
     ----------
     initial_graph : Data
-        Graph snapshot providing ``edge_index`` and optional ``edge_weight``.
+        Graph snapshot providing ``edge_index`` and optional ``edge_weight``,
+        ``node_type``, and ``edge_type``.
 
     Returns
     -------
@@ -991,6 +992,9 @@ def copy_topology(initial_graph: Data) -> dict[str, Tensor]:
     edge_weight = snapshot_edge_weight(initial_graph)
     if edge_weight is not None:
         fields["edge_weight"] = edge_weight
+    for name in ("node_type", "edge_type"):
+        if name in initial_graph:
+            fields[name] = initial_graph[name]
     return fields
 
 
