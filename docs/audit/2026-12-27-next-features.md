@@ -10,6 +10,21 @@ grow by g², in the data as in the model. That leaves the 3 false alarms. On 1,8
 The comparison is skipped with control inputs and if most snapshots lie in recordings too short to show growth. One jump in the recordings can still hide a wrong
 model. A second adversarial reviewer accepted the change in the third round.
 
+Item 2 was built on the same day as well: `sequence.part(nodes)`, `from_frame(..., allow_unrecorded=True)`, and a report of the nodes that
+count. Building it showed two defects that section 2 had missed, because its data were centered at zero and it did not use the search:
+
+- `GraphRateBaseline` follows the whole network over an interval, so the values that filled the place of a never recorded node changed the
+  rates. At a level of 300 with zeros as fill, the coupling was -0.75 instead of -0.5.
+- `select_graph_dmd` compared settings mostly at nodes whose surroundings nobody knows. In 40 cases without large hubs, the repaired search is better by a
+  factor of 1.5 or more in 20 and worse in 9, up to 40 times where both errors are small (`partly_recorded_search.py`). With large hubs, settings can only be compared on nodes with few links. A search that
+  relied on them alone was worse than before, so the library keeps the old way there and warns. `GraphRateBaseline(adjacency="laplacian")` forecast better than the chosen model in all 30 cases
+  with large hubs and in 30 of the 40 others. In all five systems, influence adds up over links.
+
+**On measured data the gain is small.** In platoons of real cars, some without a logger, keeping these cars in the graph lowered the error of the speed by at most
+about 5% against removing them, and raised it by 2% in one of four settings. Linking each car to the next recorded one ahead was better than both, by 6 to 24%
+(`partly_recorded_platoons.py`). The clear gains in section 2 are those of simulated physics with known equations. A third adversarial reviewer accepted
+the change in the third round.
+
 ## Short answer
 
 Recent papers push control, online adaptation, Bayesian updates, pairwise terms, and

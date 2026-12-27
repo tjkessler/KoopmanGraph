@@ -1,0 +1,70 @@
+IEEE 118-bus   hub   9 diffusion step x1 seed 0  search  0.00018 (laplacian, 1 hops, held-out 0.057)  rates 5.5e-05
+IEEE 118-bus   hub   9 diffusion step x1 seed 1  search  0.00018 (laplacian, 1 hops, held-out 0.026)  rates 4.1e-05
+IEEE 118-bus   hub   9 kuramoto  step x1 seed 0  search     0.12 (random_walk, 1 hops, held-out 0.032)  rates 0.014
+IEEE 118-bus   hub   9 kuramoto  step x1 seed 1  search   0.0069 (laplacian, 1 hops, held-out 0.031)  rates 0.0089
+IEEE 118-bus   hub   9 radiation step x1 seed 0  search   0.0014 (laplacian, 1 hops, held-out 0.01)  rates 0.019
+IEEE 118-bus   hub   9 radiation step x1 seed 1  search   0.0012 (laplacian, 1 hops, held-out 0.013)  rates 0.014
+IEEE 118-bus   hub   9 swing     step x1 seed 0  search    0.026 (laplacian, 1 hops, held-out 0.036)  rates 0.0036
+IEEE 118-bus   hub   9 swing     step x1 seed 1  search    0.028 (laplacian, 1 hops, held-out 0.031)  rates 0.003
+IEEE 118-bus   hub   9 circuit   step x1 seed 0  search    0.063 (random_walk, 1 hops, held-out 0.02)  rates 0.00069
+IEEE 118-bus   hub   9 circuit   step x1 seed 1  search   0.0032 (laplacian, 1 hops, held-out 0.026)  rates 0.0014
+IEEE 118-bus   hub   9 diffusion step x3 seed 0  search     0.28 (random_walk, 1 hops, held-out 0.016)  rates 3.5e-05
+IEEE 118-bus   hub   9 diffusion step x3 seed 1  search     0.26 (random_walk, 1 hops, held-out 0.023)  rates 2.3e-05
+IEEE 118-bus   hub   9 kuramoto  step x3 seed 0  search    0.011 (laplacian, 2 hops, held-out 0.011)  rates 0.0095
+IEEE 118-bus   hub   9 kuramoto  step x3 seed 1  search   0.0089 (laplacian, 1 hops, held-out 0.019)  rates 0.016
+IEEE 118-bus   hub   9 radiation step x3 seed 0  search     0.12 (random_walk, 1 hops, held-out 0.0041)  rates 0.038
+IEEE 118-bus   hub   9 radiation step x3 seed 1  search     0.21 (laplacian, 2 hops, held-out 0.005)  rates 0.039
+IEEE 118-bus   hub   9 swing     step x3 seed 0  search    0.019 (laplacian, 2 hops, held-out 0.089)  rates 0.0085
+IEEE 118-bus   hub   9 swing     step x3 seed 1  search    0.068 (laplacian, 3 hops, held-out 0.059)  rates 0.017
+IEEE 118-bus   hub   9 circuit   step x3 seed 0  search    0.001 (laplacian, 2 hops, held-out 0.015)  rates 0.0018
+IEEE 118-bus   hub   9 circuit   step x3 seed 1  search   0.0043 (laplacian, 2 hops, held-out 0.0061)  rates 0.0012
+mesh           hub  10 diffusion step x1 seed 0  search     0.77 (random_walk, 0 hops, held-out 0.02)  rates 3.1e-05
+mesh           hub  10 diffusion step x1 seed 1  search  0.00027 (laplacian, 1 hops, held-out 0.022)  rates 2.9e-05
+mesh           hub  10 kuramoto  step x1 seed 0  search   0.0051 (laplacian, 1 hops, held-out 0.018)  rates 0.011
+mesh           hub  10 kuramoto  step x1 seed 1  search     0.04 (random_walk, 1 hops, held-out 0.02)  rates 0.0095
+mesh           hub  10 radiation step x1 seed 0  search   0.0012 (laplacian, 1 hops, held-out 0.0095)  rates 0.012
+mesh           hub  10 radiation step x1 seed 1  search  0.00081 (laplacian, 1 hops, held-out 0.011)  rates 0.011
+mesh           hub  10 swing     step x1 seed 0  search    0.032 (laplacian, 1 hops, held-out 0.058)  rates 0.0023
+mesh           hub  10 swing     step x1 seed 1  search    0.028 (laplacian, 1 hops, held-out 0.05)  rates 0.0029
+mesh           hub  10 circuit   step x1 seed 0  search    0.076 (symmetric, 1 hops, held-out 0.027)  rates 0.00039
+mesh           hub  10 circuit   step x1 seed 1  search    0.057 (random_walk, 1 hops, held-out 0.024)  rates 0.00055
+mesh           hub  10 diffusion step x3 seed 0  search     0.22 (symmetric, 1 hops, held-out 0.025)  rates 3.6e-05
+mesh           hub  10 diffusion step x3 seed 1  search    0.071 (random_walk, 1 hops, held-out 0.034)  rates 1.1e-05
+mesh           hub  10 kuramoto  step x3 seed 0  search    0.024 (random_walk, 2 hops, held-out 0.015)  rates 0.011
+mesh           hub  10 kuramoto  step x3 seed 1  search    0.052 (random_walk, 1 hops, held-out 0.019)  rates 0.015
+mesh           hub  10 radiation step x3 seed 0  search     0.51 (symmetric, 1 hops, held-out 0.0046)  rates 0.027
+mesh           hub  10 radiation step x3 seed 1  search     0.41 (symmetric, 1 hops, held-out 0.0048)  rates 0.029
+mesh           hub  10 swing     step x3 seed 0  search   0.0099 (laplacian, 2 hops, held-out 0.097)  rates 0.0089
+mesh           hub  10 swing     step x3 seed 1  search    0.018 (laplacian, 2 hops, held-out 0.11)  rates 0.0088
+mesh           hub  10 circuit   step x3 seed 0  search     0.13 (symmetric, 1 hops, held-out 0.017)  rates 0.00043
+mesh           hub  10 circuit   step x3 seed 1  search     0.11 (symmetric, 1 hops, held-out 0.017)  rates 0.0007
+hubs-2.5       hub  63 diffusion step x1 seed 0  search   0.0029 (laplacian, 1 hops, held-out 0.038)  rates 5.7e-05
+hubs-2.5       hub  63 diffusion step x1 seed 1  search    0.003 (laplacian, 1 hops, held-out 0.028)  rates 5.7e-05
+hubs-2.5       hub  63 kuramoto  step x1 seed 0  search    0.022 (laplacian, 1 hops, held-out 0.034)  rates 0.01
+hubs-2.5       hub  63 kuramoto  step x1 seed 1  search    0.028 (laplacian, 1 hops, held-out 0.03)  rates 0.0076
+hubs-2.5       hub  63 radiation step x1 seed 0  search      0.2 (random_walk, 0 hops, held-out 0.023)  rates 0.014
+hubs-2.5       hub  63 radiation step x1 seed 1  search      0.3 (random_walk, 0 hops, held-out 0.022)  rates 0.019
+hubs-2.5       hub  63 swing     step x1 seed 0  search    0.092 (laplacian, 1 hops, held-out 0.13)  rates 0.022
+hubs-2.5       hub  63 swing     step x1 seed 1  search      3.2 (laplacian, 1 hops, held-out 0.18)  rates 0.0079
+hubs-2.5       hub  63 circuit   step x1 seed 0  search     0.21 (random_walk, 0 hops, held-out 0.059)  rates 0.0013
+hubs-2.5       hub  63 circuit   step x1 seed 1  search     0.21 (random_walk, 0 hops, held-out 0.056)  rates 0.0016
+hubs-2.5       hub  63 diffusion step x3 seed 0  search     0.62 (random_walk, 0 hops, held-out 0.029)  rates 3.9e-05
+hubs-2.5       hub  63 diffusion step x3 seed 1  search     0.84 (random_walk, 0 hops, held-out 0.034)  rates 1.8e-05
+hubs-2.5       hub  63 kuramoto  step x3 seed 0  search     0.96 (random_walk, 0 hops, held-out 0.012)  rates 0.02
+hubs-2.5       hub  63 kuramoto  step x3 seed 1  search     0.94 (random_walk, 0 hops, held-out 0.016)  rates 0.018
+hubs-2.5       hub  63 radiation step x3 seed 0  search     0.59 (random_walk, 1 hops, held-out 0.017)  rates 0.028
+hubs-2.5       hub  63 radiation step x3 seed 1  search     0.15 (laplacian, 1 hops, held-out 0.015)  rates 0.026
+hubs-2.5       hub  63 swing     step x3 seed 0  search      1.1 (random_walk, 0 hops, held-out 0.37)  rates 0.79
+hubs-2.5       hub  63 swing     step x3 seed 1  search      1.4 (random_walk, 0 hops, held-out 0.35)  rates 0.23
+hubs-2.5       hub  63 circuit   step x3 seed 0  search     0.29 (random_walk, 0 hops, held-out 0.042)  rates 0.0014
+hubs-2.5       hub  63 circuit   step x3 seed 1  search     0.33 (random_walk, 0 hops, held-out 0.041)  rates 0.002
+scipy 1.18.0   hub 200 diffusion step x1 seed 0  search     0.19 (random_walk, 0 hops, held-out 0.18)  rates 5e-05
+scipy 1.18.0   hub 200 diffusion step x1 seed 1  search     0.19 (random_walk, 0 hops, held-out 0.18)  rates 4.4e-05
+scipy 1.18.0   hub 200 kuramoto  step x1 seed 0  search     0.26 (random_walk, 0 hops, held-out 0.17)  rates 0.0049
+scipy 1.18.0   hub 200 kuramoto  step x1 seed 1  search     0.26 (random_walk, 0 hops, held-out 0.13)  rates 0.0067
+scipy 1.18.0   hub 200 radiation step x1 seed 0  search    0.024 (laplacian, 1 hops, held-out 0.077)  rates 0.017
+scipy 1.18.0   hub 200 radiation step x1 seed 1  search     0.12 (random_walk, 0 hops, held-out 0.076)  rates 0.017
+scipy 1.18.0   hub 200 swing     step x1 seed 0  search      1.8 (random_walk, 0 hops, held-out 0.38)  rates 0.024
+scipy 1.18.0   hub 200 swing     step x1 seed 1  search      1.6 (random_walk, 0 hops, held-out 0.41)  rates 0.051
+scipy 1.18.0   hub 200 circuit   step x1 seed 0  search     0.12 (random_walk, 0 hops, held-out 0.075)  rates 0.0027
+scipy 1.18.0   hub 200 circuit   step x1 seed 1  search     0.13 (random_walk, 0 hops, held-out 0.08)  rates 0.0022
