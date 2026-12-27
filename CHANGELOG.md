@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-27
+
 This release says how sure it is. The least-squares model now estimates how strongly unknown
 influences and sensor noise act, turns that into intervals for sensors, regions, and whole
 networks, and passes it on to the observer. Nodes and edges of different kinds can follow
@@ -2023,6 +2025,7 @@ claimed wall-time percentages.
 - Built-in benchmarks: synthetic diffusion, 2D grid, IEEE 118-bus, and METR-LA traffic loaders
 - Sphinx documentation, Jupyter tutorials, pytest suite with CI, and Apache-2.0 packaging for PyPI
 
+[0.21.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.20.0...0.21.0
 [0.20.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.19.0...0.20.0
 [0.19.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.18.0...0.19.0
 [0.18.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.17.1...0.18.0
