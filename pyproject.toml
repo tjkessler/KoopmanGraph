@@ -32,6 +32,8 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Mathematics",
@@ -109,9 +111,9 @@ dask = [
 md = [
     "mdtraj>=1.9.9",
 ]
-# Markov state models and VAMP scores (deeptime).
+# Markov state models and VAMP scores. deeptime 0.4.5 does not build on Python 3.14.
 msm = [
-    "deeptime>=0.4",
+    "deeptime>=0.4; python_version < '3.14'",
 ]
 # Optional SciPy stiff solvers for koopman_graph.datasets.reaction. Linear and
 # non-stiff reaction systems integrate in pure PyTorch without this extra.

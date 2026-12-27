@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, replace
 from typing import Literal
 
 import torch
@@ -15,6 +16,7 @@ from koopman_graph._evaluation import evaluation_mode
 from koopman_graph.adaptation.impute import graph_diffuse_impute
 from koopman_graph.adaptation.kalman import FilterResult, SmootherMoments
 from koopman_graph.baselines._graph_lift import DictionaryLift
+from koopman_graph.baselines.noise import NoiseLevels
 from koopman_graph.data import GraphSnapshotSequence, resolve_pair_delta_t
 from koopman_graph.data.construction import use_learned_graph
 from koopman_graph.data.delay_windows import apply_observation_mask_to_features
@@ -27,6 +29,7 @@ from koopman_graph.operators import (
     GraphKoopmanOperator,
     KoopmanOperator,
 )
+from koopman_graph.operators._kinds import KindGraphOperator
 from koopman_graph.operators.global_local import stack_latent_window
 from koopman_graph.operators.stochastic import suspend_process_noise
 from koopman_graph.protocols import ModeShapeModel
@@ -39,10 +42,30 @@ _LINEAR_OPERATORS = (
     ContinuousGraphKoopmanOperator,
     ContinuousKoopmanOperator,
     KoopmanOperator,
+    KindGraphOperator,
 )
 #: Variance of the constant observable. It is 1 exactly, whatever the unit of the data,
 #: but covariances with an exact zero could not be inverted.
 _KNOWN = 1e-30
+#: Smallest noise relative to the typical movement, for models that fit without error.
+_LEAST_NOISE = 1e-6
+
+
+def _cpu_weight(snapshot: Data) -> Tensor | None:
+    """Return the edge weights of a snapshot for a model on the CPU.
+
+    Parameters
+    ----------
+    snapshot : Data
+        The snapshot.
+
+    Returns
+    -------
+    Tensor or None
+        Weights in double precision.
+    """
+    weight = snapshot_edge_weight(snapshot)
+    return None if weight is None else weight.detach().cpu().double()
 
 
 @dataclass(frozen=True)
@@ -148,10 +171,21 @@ class KoopmanObserver:
 
     Notes
     -----
-    The covariances depend on the noise levels you supply. They are not estimated from
-    data, and the noise scale learned by stochastic operators is not used. The
-    measurement model is approximate for nonlinear encoders and decoders, so check the
-    estimates on readings that you hold out.
+    The covariances depend on the noise levels. A
+    :class:`~koopman_graph.baselines.GraphDMDBaseline` has estimated them from its
+    training data, and the observer uses these unless you pass your own. For other
+    models you have to supply them: the defaults know nothing about your data, and with
+    wrong ones the estimates can be worse than the readings. The noise scale learned by
+    stochastic operators is not used.
+
+    If the fit could not tell the noise of the readings from other disturbances, for
+    example because the model has more delays than needed, the observer warns. It then
+    takes readings for exact, so it only helps with missing ones. Pass
+    ``observation_noise`` if you know how noisy the sensors are. Noise that is too weak
+    to be seen in the training data counts with its standard error.
+
+    The measurement model is approximate for nonlinear encoders and decoders, so check
+    the estimates on readings that you hold out.
 
     Bilinear control is not supported.
 
@@ -186,12 +220,12 @@ class KoopmanObserver:
         self,
         model: ModeShapeModel,
         *,
-        process_noise: float = 1e-3,
-        observation_noise: float = 1e-2,
+        process_noise: float | None = None,
+        observation_noise: float | None = None,
         observation_model: ObservationModel = "latent_encode",
         graph_diffusion_warm_start: bool = False,
         diffusion_iterations: int = 8,
-        initial_covariance: float = 1.0,
+        initial_covariance: float | None = None,
     ) -> None:
         """Check and store the settings.
 
@@ -199,14 +233,18 @@ class KoopmanObserver:
         ----------
         model : ModeShapeModel
             Fitted model.
-        process_noise : float, optional
+        process_noise : float or None, optional
             Variance ``q`` added to each latent coordinate per ``time_step`` of the
             model, except to stored older readings and the constant of a dictionary.
             Continuous models use ``q Δt / time_step`` for a step of length ``Δt``.
-            Default is ``1e-3``. A larger value trusts the readings more.
-        observation_noise : float, optional
-            Variance ``r`` of each measured entry. Default is ``1e-2``. A larger value
-            trusts the prediction more.
+            A larger value trusts the readings more. ``None`` (default) uses what the
+            fit of a ``GraphDMDBaseline`` has found, for each channel and with the part
+            that is common to all nodes, and ``1e-3`` for other models, including those
+            saved by version 0.20 or earlier.
+        observation_noise : float or None, optional
+            Variance ``r`` of each measured entry. A larger value trusts the prediction
+            more. ``None`` (default) uses what the fit of a ``GraphDMDBaseline`` has
+            found for each channel, and ``1e-2`` for other models.
         observation_model : {"latent_encode", "decoder_jacobian"}, optional
             How readings are compared with the state. Default is ``"latent_encode"``.
         graph_diffusion_warm_start : bool, optional
@@ -216,8 +254,10 @@ class KoopmanObserver:
             (default) sets them to zero.
         diffusion_iterations : int, optional
             Number of averaging sweeps. Default is ``8``.
-        initial_covariance : float, optional
-            Variance ``p_0`` of the first state estimate. Default is ``1.0``.
+        initial_covariance : float or None, optional
+            Variance ``p_0`` of the first state estimate. ``None`` (default) means ten
+            times the variance of the training data for a ``GraphDMDBaseline`` with
+            known noise levels, and ``1.0`` for other models.
 
         Raises
         ------
@@ -226,13 +266,13 @@ class KoopmanObserver:
             model has bilinear control or predicts its edges in every step
             (``recursive_training=True``).
         """
-        if process_noise <= 0.0:
+        if process_noise is not None and process_noise <= 0.0:
             msg = f"process_noise must be positive, got {process_noise}"
             raise ValueError(msg)
-        if observation_noise <= 0.0:
+        if observation_noise is not None and observation_noise <= 0.0:
             msg = f"observation_noise must be positive, got {observation_noise}"
             raise ValueError(msg)
-        if initial_covariance <= 0.0:
+        if initial_covariance is not None and initial_covariance <= 0.0:
             msg = f"initial_covariance must be positive, got {initial_covariance}"
             raise ValueError(msg)
         if observation_model not in {"latent_encode", "decoder_jacobian"}:
@@ -256,12 +296,32 @@ class KoopmanObserver:
             raise ValueError(msg)
 
         self.model = model
-        self.process_noise = float(process_noise)
-        self.observation_noise = float(observation_noise)
+        self._levels: NoiseLevels | None = getattr(model, "_noise", None)
+        if self._levels is None:
+            process_noise = 1e-3 if process_noise is None else process_noise
+            observation_noise = 1e-2 if observation_noise is None else observation_noise
+            initial_covariance = (
+                1.0 if initial_covariance is None else initial_covariance
+            )
+        elif observation_noise is None and self._levels.problem is not None:
+            warnings.warn(
+                "The fit could not tell the noise of the readings from other "
+                f"disturbances: {self._levels.problem}. The observer then takes the "
+                "readings for exact. Pass observation_noise=... with the variance of "
+                "their noise if you know it.",
+                UserWarning,
+                stacklevel=2,
+            )
+        self.process_noise = None if process_noise is None else float(process_noise)
+        self.observation_noise = (
+            None if observation_noise is None else float(observation_noise)
+        )
         self.observation_model: ObservationModel = observation_model
         self.graph_diffusion_warm_start = bool(graph_diffusion_warm_start)
         self.diffusion_iterations = int(diffusion_iterations)
-        self.initial_covariance = float(initial_covariance)
+        self.initial_covariance = (
+            None if initial_covariance is None else float(initial_covariance)
+        )
         self._delays = int(getattr(model, "n_delays", 1))
 
     def filter(self, sequence: GraphSnapshotSequence) -> FilterResult:
@@ -495,12 +555,16 @@ class KoopmanObserver:
         # Readings that are stored in the state, and the constant, do not change by
         # themselves. The constant is known from the start.
         _, stored, constant = self._sources()
-        steady = stored.repeat(sequence.num_nodes).to(device)
-        drift = torch.diag((~steady).to(dtype))
+        drift = self._disturbance(sequence, stored).to(dtype=dtype, device=device)
         fixed = constant.repeat(sequence.num_nodes).to(device)
-        doubt = torch.full(
-            (state_dim,), self.initial_covariance, dtype=dtype, device=device
-        )
+        if self.initial_covariance is None:
+            spread = self.model._sizes["spread"][: self.model.latent_dim]
+            doubt = (10.0 * spread.square()).clamp_min(_KNOWN)
+            doubt = doubt.repeat(sequence.num_nodes).to(dtype=dtype, device=device)
+        else:
+            doubt = torch.full(
+                (state_dim,), self.initial_covariance, dtype=dtype, device=device
+            )
         doubt[fixed] = _KNOWN
         readings: list[Tensor] = []
 
@@ -568,6 +632,56 @@ class KoopmanObserver:
             pred_covs=pred_covs,
             transitions=transitions,
         )
+
+    def _disturbance(self, sequence: GraphSnapshotSequence, stored: Tensor) -> Tensor:
+        """Return the covariance of the disturbances of one step.
+
+        Parameters
+        ----------
+        sequence : GraphSnapshotSequence
+            Snapshots to filter.
+        stored : Tensor
+            Which latent coordinates do not change by themselves, with shape ``(d,)``.
+
+        Returns
+        -------
+        Tensor
+            Matrix with shape ``(N d, N d)``. With one noise level for all coordinates
+            it is that of unit noise, which :meth:`_process_noise_scales` multiplies.
+        """
+        nodes = sequence.num_nodes
+        moving = (~stored).double()
+        if self.process_noise is not None:
+            return torch.diag(moving.repeat(nodes))
+        assert self._levels is not None
+        koopman = self.model.koopman
+        kind = torch.zeros(nodes, dtype=torch.long)
+        if isinstance(koopman, KindGraphOperator):
+            kind = koopman.rows_of(sequence[0], nodes)
+        # A little more than nothing, so that all matrices can be inverted.
+        least = (_LEAST_NOISE * self.model._sizes["movement"][: len(moving)]).square()
+        own = self._levels.process + torch.diag(least * moving)
+        return replace(self._levels, process=own).between_nodes(kind)
+
+    def _reading_variances(self, channels: int) -> Tensor:
+        """Return the variance of the noise of each measured channel.
+
+        Parameters
+        ----------
+        channels : int
+            Number of channels.
+
+        Returns
+        -------
+        Tensor
+            Variances with shape ``(F,)``.
+        """
+        if self.observation_noise is not None:
+            return torch.full((channels,), self.observation_noise, dtype=torch.float64)
+        assert self._levels is not None
+        least = (_LEAST_NOISE * self.model._sizes["movement"][:channels]).square()
+        likely = self._levels.likely_measurement()
+        return torch.maximum(likely, least.clamp_min(_KNOWN))
 
     def _sources(self) -> tuple[Tensor, Tensor, Tensor]:
         """Tell which latent coordinates are measured, stored, and constant.
@@ -706,6 +820,8 @@ class KoopmanObserver:
             One variance per step, scaled by ``Δt / time_step`` for continuous models.
         """
         count = len(sequence) - 1
+        if self.process_noise is None:
+            return [1.0] * count
         continuous = isinstance(self.model.koopman, ContinuousKoopmanOperator) or bool(
             getattr(self.model, "is_continuous", False)
         )
@@ -754,7 +870,11 @@ class KoopmanObserver:
         for t in range(len(sequence) - 1):
             # Use the graph after the step, as in training and forecasts.
             snap = sequence[t + 1]
-            if isinstance(koopman, GraphKoopmanOperator):
+            if isinstance(koopman, KindGraphOperator):
+                a_mat = koopman.bind(snap).effective_matrix(
+                    snap.edge_index.cpu(), n_nodes, edge_weight=_cpu_weight(snap)
+                )
+            elif isinstance(koopman, GraphKoopmanOperator):
                 a_mat = koopman.effective_matrix(
                     snap.edge_index,
                     n_nodes,
@@ -831,6 +951,14 @@ class KoopmanObserver:
         # Use the graph after the step, as in training and forecasts.
         snap = sequence[t + 1]
         controlled = sequence.control_inputs is not None and self.model.control_dim > 0
+        if isinstance(koopman, KindGraphOperator):
+            control = None
+            if controlled:
+                control = sequence.control_at(t).to(z)
+                control = control.expand(len(z), -1)
+            return koopman.bind(snap)(
+                z, snap.edge_index.cpu(), _cpu_weight(snap), control=control
+            )
         window = None
         if isinstance(koopman, GlobalLocalKoopmanOperator):
             window = stack_latent_window(
@@ -1025,6 +1153,16 @@ class KoopmanObserver:
             else torch.ones(sequence.num_nodes, dtype=torch.bool, device=device)
         )
         x = self._prepare_features(snap.x.to(device=device, dtype=dtype), mask, snap)
+        center = None
+        if self.initial_covariance is None and not self.graph_diffusion_warm_start:
+            center = self.model._sizes.get("center")
+        if center is not None and not bool(mask.all()):
+            # The doubt about the start is that around a usual value, so begin there.
+            known = mask.to(device)
+            usual = center[: x.shape[-1]].to(x)
+            if bool(known.any()):
+                usual = x[known].mean(dim=0)
+            x = torch.where(known[:, None], x, usual)
         if self._delays > 1:
             x = self._window([], x)
         with torch.no_grad():
@@ -1164,16 +1302,22 @@ class KoopmanObserver:
             h_full = torch.eye(n_nodes * d, dtype=work, device=device)
             reading, stored, _ = self._sources()
             encoder = self.model.encoder
-            variances = None
-            if self._delays == 1 and isinstance(encoder, DictionaryLift):
+            if not isinstance(encoder, DictionaryLift):
+                # Every latent coordinate counts as a reading.
+                variances = self._reading_variances(1).expand(n_nodes * d)
+            elif self._delays == 1:
                 # Functions of the reading are measured as well, but less precisely.
                 reading = ~stored
                 variances = encoder.noise_variances(
-                    x.to(dtype=work), self.observation_noise
+                    x.to(dtype=work), self._reading_variances(x.shape[-1]).to(x_pred)
                 ).reshape(-1)
+            else:
+                each = torch.ones(d, dtype=torch.float64)
+                each[reading] = self._reading_variances(int(reading.sum()))
+                variances = each.repeat(n_nodes)
             measured_rows = mask[:, None] & reading.to(device)
             return self._select_observed(
-                innov_full, h_full, measured_rows.reshape(-1), variances
+                innov_full, h_full, measured_rows.reshape(-1), variances.to(x_pred)
             )
 
         # decoder_jacobian
@@ -1205,7 +1349,8 @@ class KoopmanObserver:
                 h_rows.append(grads.reshape(-1))
         h_full = torch.stack(h_rows, dim=0).to(dtype=work)
         node_expand = mask.repeat_interleave(feat_dim)
-        return self._select_observed(innov_full, h_full, node_expand)
+        variances = self._reading_variances(feat_dim).repeat(n_nodes).to(x_pred)
+        return self._select_observed(innov_full, h_full, node_expand, variances)
 
     def _select_observed(
         self,
@@ -1240,9 +1385,9 @@ class KoopmanObserver:
         if not bool(observed_rows.any()):
             msg = "observation mask has no observed entries at this timestep"
             raise ValueError(msg)
+        if variances is None:
+            variances = self._reading_variances(1).to(y_full).expand(len(y_full))
         y = y_full[observed_rows]
         h_mat = h_full[observed_rows]
-        if variances is None:
-            variances = torch.full_like(y_full, self.observation_noise)
         r_mat = torch.diag(variances[observed_rows])
         return y, h_mat, r_mat

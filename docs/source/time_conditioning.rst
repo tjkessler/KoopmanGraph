@@ -147,6 +147,35 @@ The profile assumes that every cycle is alike. Holidays, trends, and slow change
 stay in the deviations. It has seen the training data, so their deviations are smaller than
 later ones, and errors on them look too good.
 
+.. _other-periods:
+
+.. rubric:: If you need intervals or noise levels
+
+A profile follows the periods it was learned from. Their deviations from it are smaller than
+those of later data, and a model fitted to them expects errors that are too small. On PEMS07
+traffic with four weeks of training data, 90% intervals of a network total then contained 76 to
+85% of the values. Compare every week with a profile of the other weeks for the fit, and use the
+profile of all of them for forecasts, which gave 84 to 93%:
+
+.. code-block:: python
+
+   parts = []
+   for first in range(0, len(train), week):
+       others = torch.ones(len(train), nodes, dtype=torch.bool)
+       others[first : first + week] = False
+       usual_course = SeasonalProfile.fit(train, others, period=week)
+       own = train.slice(first, first + week)
+       parts.append(usual_course.transform_sequence(own, start=first))
+   careful = GraphDMDBaseline(adjacency="random_walk").fit(parts)
+   print(f"disturbances: {float(careful.noise_levels().process_std):.2f}", end=", ")
+   print(f"with one profile: {float(model.noise_levels().process_std):.2f}")
+
+.. code-block:: text
+
+   disturbances: 1.14, with one profile: 0.74
+
+The true value is 1.
+
 A known parameter
 -----------------
 

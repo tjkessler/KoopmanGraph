@@ -180,6 +180,76 @@ quiet check does not make a forecast right: it cannot see errors that stay bound
 a node without neighbors, if every training node had some. Its neighbors count as 0, which is far
 off if the data are not centered around 0 (not with ``"laplacian"``, which uses differences).
 
+.. _kinds:
+
+Nodes and edges of different kinds
+----------------------------------
+
+One rule for all nodes is the strongest assumption of the model. If you know that nodes come in
+kinds, such as generators and loads, let each kind have its own:
+
+.. code-block:: python
+
+   import torch
+   from koopman_graph import GraphDMDBaseline, GraphSnapshotSequence
+
+
+   def network(nodes, seed, steps=40):
+       """Heavy and light masses on a random ring, coupled by springs."""
+       generator = torch.Generator().manual_seed(seed)
+       heavy = (torch.rand(nodes, generator=generator) < 0.5).long()
+       first = torch.arange(nodes)
+       after = (first + 1) % nodes
+       edges = torch.stack([torch.cat([first, after]), torch.cat([after, first])])
+       pull = torch.where(heavy == 1, 0.05, 0.2)
+       x = torch.randn(1, nodes, 2, generator=generator)
+       for _ in range(steps - 1):
+           place, speed = x[-1].T
+           force = place[(first - 1) % nodes] + place[after] - 3 * place
+           now = torch.stack([place + 0.3 * speed, 0.97 * speed + pull * force], dim=1)
+           x = torch.cat([x, now[None]])
+       return GraphSnapshotSequence.from_arrays(x, edges, node_type=heavy)
+
+
+   runs = [network(12, seed) for seed in range(6)]
+   unseen = network(60, seed=99)
+   for node_kinds in (False, True):
+       model = GraphDMDBaseline(adjacency="laplacian", node_kinds=node_kinds).fit(runs)
+       forecast = torch.stack([graph.x for graph in model.predict(unseen[0], steps=30)])
+       truth = torch.stack([unseen[t].x for t in range(1, 31)])
+       error = ((forecast - truth).square().sum() / truth.square().sum()).item()
+       print(f"node_kinds={node_kinds}: relative squared error {error:.2g}")
+
+.. code-block:: text
+
+   node_kinds=False: relative squared error 1.5
+   node_kinds=True: relative squared error 2.8e-12
+
+* Kinds are whole numbers in ``node_type``. They mean the same in all recordings, and every kind
+  has to occur in the training data.
+* ``edge_kinds=True`` gives every kind of edge a matrix of its own, for example lines and
+  transformers. The kind of an edge may change in time, as for a line that is switched off. To
+  let a node react differently to neighbors of different kinds, use
+  ``edge_type = node_type[edge_index[1]]``.
+* :func:`~koopman_graph.baselines.select_graph_dmd` tries the model with and without kinds if
+  the data have them, and keeps the simpler one unless kinds clearly help.
+* Every kind is fitted to its own rows. With few nodes of a kind, its coefficients are
+  uncertain. A fit with ``correct_noise=True`` tells how much, in ``standard_errors`` and
+  ``mode_intervals``.
+* If you know the constant that makes nodes differ, such as inertia,
+  :func:`~koopman_graph.graph_utils.scale_by_node` needs no further coefficients.
+
+Large data
+----------
+
+A fit needs memory for the readings, not for all rows of the regression: from about 34 million
+numbers on, it reads the data in pieces. The result is the same up to rounding. The full PEMS07
+record, with 883 sensors, 28,224 snapshots, and 12 delays, takes less than 3 GB and one to
+three minutes.
+With all rows in memory it would need roughly 57 GB. That is still so with
+``correct_noise=True``, for rates, and in ``select_graph_dmd``, so pass a part of long recordings
+there.
+
 Inputs, missing readings, and known constants
 ---------------------------------------------
 

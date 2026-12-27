@@ -7,7 +7,9 @@ Uncertainty
 .. py:currentmodule:: None
 
 Start with conformal prediction when you have held-out sequences: it calibrates intervals to
-the coverage you ask for, however accurate the model is. It takes a ``GraphKoopmanModel``. Use an ensemble when you can afford several
+the coverage you ask for, however accurate the model is. For the total of a network or a region,
+and for a ``GraphDMDBaseline`` without held-out data, use
+:class:`~koopman_graph.uq.JointForecastUQ`. Use an ensemble when you can afford several
 fits, and the Laplace posterior for uncertainty in the operator itself.
 
 Prediction intervals
@@ -18,6 +20,8 @@ Prediction intervals
    :nosignatures:
 
    ~koopman_graph.uq.ConformalKoopmanUQ
+   ~koopman_graph.uq.JointForecastUQ
+   ~koopman_graph.uq.SumForecast
    ~koopman_graph.uq.EnsembleGraphKoopmanModel
    ~koopman_graph.uq.BayesianKoopmanUQ
    ~koopman_graph.uq.LatentGaussianKoopmanUQ

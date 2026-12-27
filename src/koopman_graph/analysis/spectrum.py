@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -459,7 +460,13 @@ def decode_mode_shapes(
 
     edges = resolve_edge_index(x_or_data, edge_index)
     edge_weight = resolve_edge_weight(x_or_data, None)
-    if model.uses_graph_koopman or model.uses_continuous_graph_koopman:
+    kinds = getattr(model, "node_kinds", False) or getattr(model, "edge_kinds", False)
+    if kinds and isinstance(x_or_data, Data):
+        # The kinds of nodes and edges are attributes of the snapshot.
+        graph = copy.copy(x_or_data)
+        graph.edge_index = edges
+        spectrum = model.spectrum(graph)
+    elif model.uses_graph_koopman or model.uses_continuous_graph_koopman:
         if isinstance(x_or_data, Data):
             num_nodes = (
                 int(x_or_data.num_nodes)

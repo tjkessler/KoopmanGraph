@@ -2161,7 +2161,7 @@ mpc = [
     { name = "scipy", version = "1.18.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 msm = [
-    { name = "deeptime" },
+    { name = "deeptime", marker = "python_full_version < '3.14'" },
 ]
 ray = [
     { name = "ray", extra = ["train"] },
@@ -2188,7 +2188,7 @@ requires-dist = [
     { name = "cvxpy", marker = "extra == 'control-lmi'", specifier = ">=1.4.0" },
     { name = "dask", extras = ["distributed"], marker = "extra == 'dask'", specifier = ">=2024.1.0" },
     { name = "dask", extras = ["distributed"], marker = "extra == 'distributed'", specifier = ">=2024.1.0" },
-    { name = "deeptime", marker = "extra == 'msm'", specifier = ">=0.4" },
+    { name = "deeptime", marker = "python_full_version < '3.14' and extra == 'msm'", specifier = ">=0.4" },
     { name = "e3nn", marker = "extra == 'equivariance'", specifier = ">=0.5.1" },
     { name = "furo", marker = "extra == 'docs'", specifier = ">=2024.8.6" },
     { name = "gymnasium", marker = "extra == 'dev'", specifier = ">=1.0.0" },

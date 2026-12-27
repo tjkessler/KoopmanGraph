@@ -13,7 +13,8 @@ from torch import Tensor
 
 _DEEPTIME_INSTALL_HINT = (
     "deeptime is required for the MSM / GraphVAMP toolchain. "
-    "Install with: pip install 'koopman-graph[msm]'"
+    "Install with: pip install 'koopman-graph[msm]'. "
+    "deeptime 0.4.5 does not build on Python 3.14; use an older Python there."
 )
 
 

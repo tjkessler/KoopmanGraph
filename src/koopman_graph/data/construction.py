@@ -22,6 +22,7 @@ from koopman_graph.data.validation import (
     coerce_hyperedge_index,
     coerce_hyperedge_weight,
 )
+from koopman_graph.graph_utils._kinds import whole_numbers
 
 if TYPE_CHECKING:
     from koopman_graph.data.containers import GraphSnapshotSequence
@@ -70,6 +71,8 @@ def build_snapshots_from_arrays(
     parameter_trajectory: ArrayLike | None = None,
     observation_masks: ArrayLike | None = None,
     presence_masks: ArrayLike | None = None,
+    node_type: ArrayLike | None = None,
+    edge_type: ArrayLike | None = None,
     dtype: torch.dtype = torch.float32,
 ) -> ConstructedSnapshots:
     """Build static-topology snapshots from node feature arrays.
@@ -104,6 +107,8 @@ def build_snapshots_from_arrays(
     presence_masks : array-like, optional
         Per-timestep entity presence mask with shape
         ``(num_timesteps, num_nodes)``.
+    node_type, edge_type : array-like, optional
+        Kinds of the nodes and edges, one whole number each.
     dtype : torch.dtype, optional
         Type to which features, weights, controls, and parameters are converted,
         tensors included. Default is ``torch.float32``. Timestamps are stored in
@@ -167,6 +172,14 @@ def build_snapshots_from_arrays(
     if hyperedge_weight is not None and hyperedge_index is None:
         msg = "hyperedge_weight requires hyperedge_index"
         raise ValueError(msg)
+    kinds = {
+        name: whole_numbers(values, name, count)
+        for name, values, count in (
+            ("node_type", node_type, int(features.shape[1])),
+            ("edge_type", edge_type, int(edges.shape[1])),
+        )
+        if values is not None
+    }
 
     hedges = None
     hedge_weights = None
@@ -193,7 +206,7 @@ def build_snapshots_from_arrays(
             fields["hyperedge_index"] = hedges.clone()
         if hedge_weights is not None:
             fields["hyperedge_weight"] = hedge_weights.clone()
-        snapshots.append(Data(**fields))
+        snapshots.append(Data(**fields, **kinds))
     return ConstructedSnapshots(
         snapshots=snapshots,
         control_inputs=controls,

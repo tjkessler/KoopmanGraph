@@ -28,19 +28,26 @@ from koopman_graph.identification.graph_operator import (
     typical_size,
 )
 
-__all__ = ["INSTRUMENT_LAGS", "CorrectedFit", "fit_with_instruments", "group_rows"]
+__all__ = [
+    "INSTRUMENT_LAGS",
+    "MIN_GROUPS",
+    "WEAK",
+    "CorrectedFit",
+    "fit_with_instruments",
+    "group_rows",
+]
 
 #: Number of earlier states used as instruments.
 INSTRUMENT_LAGS = 2
 # Recordings are the groups if there are at least this many.
-_MIN_GROUPS = 5
+MIN_GROUPS = 5
 # Otherwise the recordings are cut into about this many blocks of time ...
 _BLOCKS = 20
 # ... of at least this many steps.
 _MIN_BLOCK = 8
 # Below this F statistic, earlier readings say too little about the present ones. The
 # usual rule of thumb for instruments.
-_WEAK = 10.0
+WEAK = 10.0
 # Directions of the regressors with less than this share of the variance of the others
 # are not determined.
 _UNDETERMINED = 1e-10
@@ -122,7 +129,7 @@ def group_rows(
         Group of each row, number of groups, and what they are.
     """
     used = [index for index, block in enumerate(regressions) if len(block.design)]
-    if len(used) >= _MIN_GROUPS:
+    if len(used) >= MIN_GROUPS:
         labels = [
             torch.full((len(regressions[index].design),), place)
             for place, index in enumerate(used)
@@ -216,6 +223,7 @@ def fit_with_instruments(
     memory: int = 1,
     channels: int | None = None,
     with_errors: bool = True,
+    unchecked: bool = False,
 ) -> CorrectedFit:
     """Fit coefficients with earlier readings as instruments.
 
@@ -256,6 +264,9 @@ def fit_with_instruments(
     with_errors : bool, optional
         Whether to compute the uncertainty, and to check the assumptions. Default is
         ``True``.
+    unchecked : bool, optional
+        Whether to compute only the uncertainty and the F statistic, without checking
+        the assumptions. Default is ``False``.
 
     Returns
     -------
@@ -308,8 +319,18 @@ def fit_with_instruments(
     to_x = _linalg.lstsq(small.design, small_x)
     fitted = small.design @ to_x
     unknowns = len(kept)
-    penalty = ridge * count * torch.eye(unknowns, dtype=x.dtype)
-    padded = torch.cat([fitted, penalty.sqrt()])
+    # With kinds of edges, the averages of the constant over each kind can add up to
+    # the constant. How they share it is arbitrary and changes no forecast.
+    fixed = kept[noisy] % target.shape[1] == constant
+    arbitrary = x.new_zeros(unknowns, 0)
+    if constant is not None and int(fixed.sum()) > 1:
+        places = torch.nonzero(noisy)[:, 0][fixed]
+        arbitrary = _cancelling(x, places)
+    share_out = arbitrary @ arbitrary.T
+    penalty = ridge * count * torch.eye(unknowns, dtype=x.dtype) + count * share_out
+    small_root, large_root = math.sqrt(ridge * count), math.sqrt((1 + ridge) * count)
+    padding = small_root * torch.eye(unknowns, dtype=x.dtype)
+    padded = torch.cat([fitted, padding + (large_root - small_root) * share_out])
     reduced = _linalg.lstsq(
         padded, torch.cat([small_y, small_y.new_zeros(unknowns, small_y.shape[1])])
     )
@@ -339,7 +360,7 @@ def fit_with_instruments(
     if constant is not None:
         solution[:, constant] += middle
 
-    if not with_errors:
+    if not with_errors and not unchecked:
         return CorrectedFit(solution, None, number, grouping, math.inf, None)
     strength = _instrument_strength(
         small_x[:, noisy],
@@ -347,8 +368,17 @@ def fit_with_instruments(
         small_x[:, ~noisy],
         len(first),
     )
+    members = [torch.nonzero(label == group)[:, 0] for group in range(number)]
+    projected = first @ to_x
+    errors = y - x @ reduced
+    if unchecked:
+        spread = _leave_one_out(projected, x, errors, penalty, members)
+        return CorrectedFit(
+            solution, original(spread), number, grouping, strength, None
+        )
     gram = fitted.T @ small_x
-    power, directions = torch.linalg.eigh(0.5 * (gram + gram.T) / count)
+    gram = 0.5 * (gram + gram.T) / count + share_out
+    power, directions = torch.linalg.eigh(gram)
     problem = None
     if float(power[0]) < _UNDETERMINED * float(power[-1]):
         involved = kept[directions[:, 0].abs() > 0.1].tolist()
@@ -358,23 +388,20 @@ def fit_with_instruments(
             "Leave out terms, delays, or hops that repeat the same information, or "
             "record movements that differ more"
         )
-    elif number < _MIN_GROUPS:
+    elif number < MIN_GROUPS:
         problem = (
             f"the data form only {number} independent group(s) and at least "
-            f"{_MIN_GROUPS} are needed. Use {_MIN_GROUPS} recordings, or longer ones"
+            f"{MIN_GROUPS} are needed. Use {MIN_GROUPS} recordings, or longer ones"
         )
     if problem is not None:
         return CorrectedFit(solution, None, number, grouping, strength, problem)
 
-    members = [torch.nonzero(label == group)[:, 0] for group in range(number)]
-    projected = first @ to_x
-    errors = y - x @ reduced
     spread = _leave_one_out(projected, x, errors, penalty, members)
     measured = target.shape[1] if channels is None else channels
-    if strength < _WEAK:
+    if strength < WEAK:
         problem = (
             "earlier readings say too little about the present ones (F statistic "
-            f"{strength:.1f}, at least {_WEAK:.0f} is needed), so the noise correction "
+            f"{strength:.1f}, at least {WEAK:.0f} is needed), so the noise correction "
             "is unreliable. Sample faster, use fewer delays, hops, or terms, or "
             "record larger movements"
         )
@@ -417,6 +444,29 @@ def fit_with_instruments(
             "SeasonalProfile without a period does that if the recordings are long"
         )
     return CorrectedFit(solution, original(spread), number, grouping, strength, problem)
+
+
+def _cancelling(regressors: Tensor, places: Tensor) -> Tensor:
+    """Find combinations of some regressors that are zero in every row.
+
+    Parameters
+    ----------
+    regressors : Tensor
+        Centered regressors with shape ``(M, p)``.
+    places : Tensor
+        Positions of the regressors to combine, with shape ``(k,)``.
+
+    Returns
+    -------
+    Tensor
+        Orthonormal combinations with shape ``(p, r)``, zero for all other regressors.
+    """
+    columns = regressors[:, places]
+    power, directions = torch.linalg.eigh(columns.T @ columns)
+    directions = directions[:, power < _UNDETERMINED * power[-1]]
+    found = regressors.new_zeros(regressors.shape[1], directions.shape[1])
+    found[places] = directions
+    return found
 
 
 def _leave_one_out(
@@ -533,7 +583,7 @@ def _inputs_react(
         follows = size <= _FOLLOWS**2 * inputs.square().sum(dim=0)
         actions.append(torch.where(follows, 0.0, action))
     label, number = _short_blocks(place, memory)
-    if number < _MIN_GROUPS:
+    if number < MIN_GROUPS:
         return False
     # A relation can appear by chance for every pair of a reading and an input.
     pairs = memory * errors.shape[1] * inputs.shape[1]
@@ -704,7 +754,7 @@ def _have_own_levels(
         terms = source == observable
         largest = float(strength[terms].max())
         unmoved |= terms & (largest < _STILL)
-        visible |= largest >= _WEAK
+        visible |= largest >= WEAK
     unmoved &= visible
     doubt = (
         changes.square().sum(dim=0) > _LOOSE**2 * deviations.square().sum(dim=0)[moves]

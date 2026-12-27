@@ -4,6 +4,11 @@ Start with :class:`~koopman_graph.uq.ConformalKoopmanUQ` when you have held-out
 sequences. It measures the forecast errors of a fitted model on them and sets the width
 of the intervals from those errors, whatever the model.
 
+For the total of a network or a region, use
+:class:`~koopman_graph.uq.JointForecastUQ`. It knows which errors nodes have in common,
+from held-out sequences or from the fit of a
+:class:`~koopman_graph.baselines.GraphDMDBaseline`.
+
 The other methods model the source of the error.
 :class:`~koopman_graph.uq.EnsembleGraphKoopmanModel` trains several models and uses
 their spread. :class:`~koopman_graph.uq.BayesianKoopmanUQ` samples operators that fit
@@ -32,6 +37,7 @@ from koopman_graph.uq.ensemble import (
     IntervalForecastModel,
     empirical_coverage,
 )
+from koopman_graph.uq.joint import JointForecastUQ, SumForecast
 from koopman_graph.uq.latent_gaussian import (
     LatentGaussianForecast,
     LatentGaussianKoopmanUQ,
@@ -46,11 +52,13 @@ __all__ = [
     "EnsembleGraphKoopmanModel",
     "IntervalForecastModel",
     "JointCoverageSpec",
+    "JointForecastUQ",
     "LaplaceFactorSpec",
     "LaplacePosterior",
     "LatentGaussianForecast",
     "LatentGaussianKoopmanUQ",
     "PredictionInterval",
+    "SumForecast",
     "dense_nodewise_transition",
     "empirical_coverage",
     "energy_score",

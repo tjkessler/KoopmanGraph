@@ -244,8 +244,8 @@ data that was not used in the fit exposes modes that do not predict their own ne
    too; see :doc:`spectral_diagnostics`.
 
 **Nodes that follow different rules.** The model gives every node the same two matrices.
-If nodes differ in kind, add their properties as features, use a typed graph
-(``koopman="hetero_graph"``), or expect an average.
+If nodes come in known kinds, fit one rule per kind (:ref:`kinds`), or use a typed graph in a
+neural model (``koopman="hetero_graph"``). Otherwise expect an average.
 
 **Sampling that is too slow.** An oscillation needs more than two snapshots per period.
 Faster ones appear at a wrong, lower frequency.

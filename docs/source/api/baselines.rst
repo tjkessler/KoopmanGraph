@@ -26,6 +26,7 @@ One operator shared across the graph
    ~koopman_graph.baselines.GraphDMDSelection
    ~koopman_graph.baselines.GraphRateBaseline
    ~koopman_graph.baselines.ModeIntervals
+   ~koopman_graph.baselines.NoiseLevels
    ~koopman_graph.baselines.GrowthReport
    ~koopman_graph.baselines.GraphGrowthWarning
    ~koopman_graph.baselines.StateSpace

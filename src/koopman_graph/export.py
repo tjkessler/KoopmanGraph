@@ -121,6 +121,8 @@ def _reject_unsupported_export(model: GraphKoopmanModel) -> None:
     kind = type(model.koopman).__name__
     if kind in {"SwitchedKoopmanOperator", "MixtureKoopmanOperator"}:
         raise ValueError("export_inference_module refuses switched/mixture operators")
+    if kind == "KindGraphOperator":
+        raise ValueError("export_inference_module refuses node_kinds and edge_kinds")
     if kind == "ParametricKoopmanOperator":
         raise ValueError(
             "export_inference_module refuses parametric interpolants K(mu)"

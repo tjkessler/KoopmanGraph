@@ -20,15 +20,19 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+from typing import Any
 
 import torch
 from torch import Tensor
+from torch_geometric.data import Data
 
 from koopman_graph import _linalg
 from koopman_graph.data import GraphSnapshotSequence
 from koopman_graph.graph_utils.topology import (
     graph_laplacian_matvec,
+    random_walk_normalized_adjacency_edge_weights,
     random_walk_normalized_adjacency_matvec,
+    symmetric_normalized_adjacency_edge_weights,
     symmetric_normalized_adjacency_matvec,
 )
 from koopman_graph.identification.report import (
@@ -36,6 +40,7 @@ from koopman_graph.identification.report import (
     MetricBlock,
     StabilityBlock,
 )
+from koopman_graph.operators._kinds import graph_changes
 from koopman_graph.operators.graph import GraphKoopmanOperator
 from koopman_graph.operators.hodge import HodgeKoopmanOperator
 
@@ -84,6 +89,25 @@ class GraphRegression:
     rows: Tensor | None = None
     bridged: Tensor | None = None
     instruments: Tensor | None = None
+
+    def take(self, rows: Tensor) -> GraphRegression:
+        """Keep some of the rows.
+
+        Parameters
+        ----------
+        rows : Tensor
+            Boolean mask with shape ``(M,)``.
+
+        Returns
+        -------
+        GraphRegression
+            The problem of these rows.
+        """
+        kept = {
+            name: None if value is None else value[rows]
+            for name, value in vars(self).items()
+        }
+        return GraphRegression(**kept)
 
     def movement(self) -> Tensor:
         """Return the regressors without the mean of each node over time.
@@ -227,11 +251,97 @@ def _filters(
     ]
 
 
+def _filters_by_kind(
+    koopman: GraphKoopmanOperator,
+    edge_index: Tensor,
+    edge_weight: Tensor | None,
+    num_nodes: int,
+    groups: Sequence[Tensor],
+) -> list[Callable[[Tensor], Tensor]]:
+    """Return the graph filters of each kind of edge.
+
+    Weights are normalized with the degrees over all edges. The filters of all kinds
+    then add up to that of a model without kinds, which is a special case.
+
+    Parameters
+    ----------
+    koopman : GraphKoopmanOperator
+        Operator that sets the adjacency normalization.
+    edge_index : Tensor
+        Edges with shape ``(2, E)``.
+    edge_weight : Tensor or None
+        Edge weights with shape ``(E,)``.
+    num_nodes : int
+        Number of nodes.
+    groups : sequence of Tensor
+        Boolean masks of the edges of each kind.
+
+    Returns
+    -------
+    list of callable
+        For each kind the filters in the order of :func:`_filters`.
+    """
+    if koopman.adjacency == "laplacian":
+        return [
+            partial(
+                graph_laplacian_matvec,
+                edge_index[:, mask],
+                edge_weight=None if edge_weight is None else edge_weight[mask],
+                num_nodes=num_nodes,
+            )
+            for mask in groups
+        ]
+    options = {"num_nodes": num_nodes, "edge_weight": edge_weight}
+    options |= {"dtype": torch.float64, "device": edge_index.device}
+    reader, read = edge_index
+    if koopman.adjacency == "symmetric":
+        weights = symmetric_normalized_adjacency_edge_weights(edge_index, **options)
+        directions = [(reader, read, weights)]
+    else:
+        weights = random_walk_normalized_adjacency_edge_weights(
+            edge_index, direction="forward", **options
+        )
+        directions = [(reader, read, weights)]
+        if koopman.adjacency == "dual_random_walk":
+            weights = random_walk_normalized_adjacency_edge_weights(
+                edge_index, direction="backward", **options
+            )
+            directions.append((read, reader, weights))
+    return [
+        partial(_collect, to[mask], source[mask], value[mask])
+        for mask in groups
+        for to, source, value in directions
+    ]
+
+
+def _collect(to: Tensor, source: Tensor, weight: Tensor, values: Tensor) -> Tensor:
+    """Sum weighted values along edges.
+
+    Parameters
+    ----------
+    to, source : Tensor
+        Node that reads and node that is read, for every edge.
+    weight : Tensor
+        Weight of every edge.
+    values : Tensor
+        Values with shape ``(N, C)``.
+
+    Returns
+    -------
+    Tensor
+        Sums with the shape of ``values``.
+    """
+    terms = values[source] * weight.to(values)[:, None]
+    return torch.zeros_like(values).index_add(0, to, terms)
+
+
 def _regressors(
     koopman: GraphKoopmanOperator,
     latents: Tensor,
     edge_index: Tensor,
     edge_weight: Tensor | None,
+    *,
+    groups: Sequence[Tensor] | None = None,
 ) -> Tensor:
     """Stack the latent states and their filtered versions.
 
@@ -245,6 +355,9 @@ def _regressors(
         Edges with shape ``(2, E)``.
     edge_weight : Tensor or None
         Edge weights with shape ``(E,)``.
+    groups : sequence of Tensor or None, optional
+        Boolean masks of the edges of each kind. Every kind gets filters of its own.
+        By default all edges are alike.
 
     Returns
     -------
@@ -254,8 +367,12 @@ def _regressors(
     copies, num_nodes, width = latents.shape
     # Treat time as extra channels, so one filter call covers all snapshots.
     flat = latents.transpose(0, 1).reshape(num_nodes, copies * width)
+    if groups is None:
+        filters = _filters(koopman, edge_index, edge_weight, num_nodes)
+    else:
+        filters = _filters_by_kind(koopman, edge_index, edge_weight, num_nodes, groups)
     powers = []
-    for apply_filter in _filters(koopman, edge_index, edge_weight, num_nodes):
+    for apply_filter in filters:
         hops, current = [], flat
         for _ in range(koopman.filter_degree):
             current = apply_filter(current)
@@ -269,6 +386,41 @@ def _regressors(
         [term.reshape(num_nodes, copies, width).transpose(0, 1) for term in ordered],
         dim=-1,
     )
+
+
+def _tells_edges_apart(koopman: Any) -> bool:
+    """Return whether an operator has matrices for each kind of edge.
+
+    Parameters
+    ----------
+    koopman : object
+        Operator.
+
+    Returns
+    -------
+    bool
+        ``True`` with edge kinds.
+    """
+    return getattr(koopman, "edge_kinds", None) is not None
+
+
+def _edge_groups(koopman: Any, graph: Data) -> list[Tensor] | None:
+    """Return the edges of each kind if the operator distinguishes kinds.
+
+    Parameters
+    ----------
+    koopman : object
+        Operator.
+    graph : Data
+        Graph.
+
+    Returns
+    -------
+    list of Tensor or None
+        Boolean masks, ``None`` if all edges are alike.
+    """
+    find = getattr(koopman, "edge_groups", None)
+    return None if find is None else find(graph)
 
 
 def graph_regression(
@@ -326,20 +478,25 @@ def graph_regression(
     ValueError
         If ``inputs`` is ``True`` and the sequence has no control inputs.
     """
-    if sequence.is_dynamic_topology:
+    if graph_changes(sequence, edge_kinds=_tells_edges_apart(koopman)):
         blocks = [
             _regressors(
                 koopman,
                 latents[step : step + 1],
                 sequence[step + 1].edge_index,
                 getattr(sequence[step + 1], "edge_weight", None),
+                groups=_edge_groups(koopman, sequence[step + 1]),
             )
             for step in range(latents.shape[0] - 1)
         ]
         design = torch.cat(blocks)
     else:
         design = _regressors(
-            koopman, latents[:-1], sequence.edge_index, sequence.edge_weight
+            koopman,
+            latents[:-1],
+            sequence.edge_index,
+            sequence.edge_weight,
+            groups=_edge_groups(koopman, sequence[0]),
         )
     target = latents[1:]
     steps, num_nodes = target.shape[:2]

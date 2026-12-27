@@ -30,6 +30,7 @@ decomposition: robust and verified Koopmanism. *Journal of Fluid Mechanics*,
 
 from __future__ import annotations
 
+import copy
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -327,6 +328,11 @@ def _resolve_spectrum(
     reference = sequence[0]
     edges = resolve_edge_index(reference, edge_index)
     weights = resolve_edge_weight(reference, edge_weight)
+    if getattr(model, "node_kinds", False) or getattr(model, "edge_kinds", False):
+        # The kinds of nodes and edges are attributes of the snapshot.
+        graph = copy.copy(reference)
+        graph.edge_index, graph.edge_weight = edges, weights
+        return model.spectrum(graph)
     num_nodes = (
         int(reference.num_nodes)
         if reference.num_nodes is not None

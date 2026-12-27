@@ -199,6 +199,8 @@ class LatentGaussianKoopmanUQ:
         ValueError
             If a variance or ``n_samples`` is out of range, or the model has bilinear
             control.
+        TypeError
+            If the model is a least-squares model.
         """
         if process_noise <= 0.0:
             msg = f"process_noise must be positive, got {process_noise}"
@@ -212,6 +214,13 @@ class LatentGaussianKoopmanUQ:
         if n_samples < 1:
             msg = f"n_samples must be >= 1; got {n_samples}"
             raise ValueError(msg)
+        if not hasattr(model, "encode_rollout_origin"):
+            msg = (
+                "LatentGaussianKoopmanUQ needs a GraphKoopmanModel, got "
+                f"{type(model).__name__}. For GraphDMDBaseline use "
+                "koopman_graph.uq.JointForecastUQ, which knows its noise levels"
+            )
+            raise TypeError(msg)
         if getattr(model, "control_mode", "additive") == "bilinear":
             msg = (
                 "LatentGaussianKoopmanUQ does not support bilinear "

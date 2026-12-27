@@ -155,6 +155,10 @@ jobs:
             coverage: "false"
           - python-version: "3.12"
             coverage: "true"
+          - python-version: "3.13"
+            coverage: "false"
+          - python-version: "3.14"
+            coverage: "false"
 
     steps:
       - uses: actions/checkout@v7

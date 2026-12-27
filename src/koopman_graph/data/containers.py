@@ -225,6 +225,8 @@ class GraphSnapshotSequence:
         observation_masks: ArrayLike | None = None,
         presence_masks: ArrayLike | None = None,
         entity_ids: Sequence[str | int] | None = None,
+        node_type: ArrayLike | None = None,
+        edge_type: ArrayLike | None = None,
         allow_node_churn: bool = False,
         dtype: torch.dtype = torch.float32,
     ) -> GraphSnapshotSequence:
@@ -262,6 +264,11 @@ class GraphSnapshotSequence:
             ``(num_timesteps, num_nodes)`` (exists vs measured; see class docs).
         entity_ids : sequence of str or int, optional
             Stable key per universe row (length ``N_max``, unique).
+        node_type : array-like, optional
+            Kind of each node as a whole number, for models that tell kinds apart, such
+            as ``GraphDMDBaseline(node_kinds=True)``.
+        edge_type : array-like, optional
+            Kind of each edge as a whole number, in the order of ``edge_index``.
         allow_node_churn : bool, optional
             Permit presence drops when ``True``. Default ``False``.
         dtype : torch.dtype, optional
@@ -291,6 +298,8 @@ class GraphSnapshotSequence:
             parameter_trajectory=parameter_trajectory,
             observation_masks=observation_masks,
             presence_masks=presence_masks,
+            node_type=node_type,
+            edge_type=edge_type,
             dtype=dtype,
         )
         return cls(
@@ -314,6 +323,8 @@ class GraphSnapshotSequence:
         weight: str | None = "weight",
         edge_meaning: Literal["influences", "depends_on"] | None = None,
         node_scale: Mapping[Any, float] | pd.Series | None = None,
+        node_type: str | Mapping[Any, int] | pd.Series | None = None,
+        edge_type: str | None = None,
         time_unit: str = "s",
         origin: Any = None,
         dtype: torch.dtype = torch.float32,
@@ -348,6 +359,14 @@ class GraphSnapshotSequence:
             Known positive number per node that multiplies the influence of its
             neighbors, such as 1 / inertia. See
             :func:`~koopman_graph.graph_utils.scale_by_node`.
+        node_type : str, mapping, or pandas.Series, optional
+            Kind of each node as a whole number, for models that tell kinds apart: the
+            name of a node attribute of a networkx graph, or the kind of every name. For
+            kinds such as ``"generator"``, number them first, the same way for all
+            tables.
+        edge_type : str or None, optional
+            Edge attribute of a networkx graph with the kind of each edge as a whole
+            number. Default is none.
         time_unit : str, optional
             Unit of ``timestamps`` if the rows are dates, such as ``"s"``, ``"min"``, or
             ``"h"``. Default is ``"s"``.
@@ -397,6 +416,8 @@ class GraphSnapshotSequence:
             weight=weight,
             edge_meaning=edge_meaning,
             node_scale=node_scale,
+            node_type=node_type,
+            edge_type=edge_type,
             time_unit=time_unit,
             origin=origin,
             dtype=dtype,

@@ -47,6 +47,7 @@ from koopman_graph.baselines.hankel_dmd import HankelDMDBaseline
 from koopman_graph.baselines.havok import HAVOKBaseline
 from koopman_graph.baselines.mpedmd import MpEDMDBaseline
 from koopman_graph.baselines.mrdmd import MRDMDBaseline
+from koopman_graph.baselines.noise import NoiseLevels
 from koopman_graph.baselines.optdmd import OptDMDBaseline
 from koopman_graph.baselines.selection import GraphDMDSelection, select_graph_dmd
 from koopman_graph.baselines.state_space import StateSpace
@@ -78,6 +79,7 @@ __all__ = [
     "MTGNNBaseline",
     "ModeIntervals",
     "MpEDMDBaseline",
+    "NoiseLevels",
     "OptDMDBaseline",
     "STGCNBaseline",
     "STGODEBaseline",

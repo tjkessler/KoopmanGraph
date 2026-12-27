@@ -19,6 +19,7 @@ from torch_geometric.data import Data
 from koopman_graph.baselines._graph_lift import GraphDictionary
 from koopman_graph.baselines.base import check_training_data
 from koopman_graph.baselines.graph_dmd import (
+    _SMALLEST_RIDGE,
     GraphDMDBaseline,
     _count_inputs,
     _distinct_graphs,
@@ -35,8 +36,10 @@ from koopman_graph.data.scaling import stack_loss_masks
 from koopman_graph.graph_utils.topology import snapshot_edge_weight
 from koopman_graph.operators._growth import (
     graph_eigenvalues,
+    linear_step_radius,
     network_spectral_radius,
 )
+from koopman_graph.operators._kinds import KindGraphOperator, graph_changes
 from koopman_graph.operators.graph import GraphKoopmanOperator
 from koopman_graph.operators.graph_types import GraphAdjacency
 from koopman_graph.operators.stable import is_undirected_topology
@@ -60,8 +63,6 @@ _FIRST_SHARE = 0.5
 # Mean squared change, relative to the variance of the channel, below which the system
 # counts as at rest. Forecasts of a system at rest do not tell settings apart.
 _AT_REST = 1e-6
-# Smallest ridge weight of the fits during the search.
-_SMALLEST_RIDGE = 1e-13
 # Errors relative to repeating the last value that count as an exact forecast.
 _EXACT = 1e-9
 
@@ -76,6 +77,8 @@ class _Settings:
     ----------
     adjacency, filter_degree, delays, dictionary, ridge
         Arguments of :class:`~koopman_graph.baselines.GraphDMDBaseline`.
+    node_kinds, edge_kinds : bool or None
+        The same, ``None`` if the data do not have such kinds.
     """
 
     adjacency: GraphAdjacency
@@ -83,6 +86,8 @@ class _Settings:
     delays: int
     dictionary: GraphDictionary
     ridge: float
+    node_kinds: bool | None = None
+    edge_kinds: bool | None = None
 
     def as_arguments(self) -> dict[str, Any]:
         """Return the settings as keyword arguments.
@@ -92,13 +97,28 @@ class _Settings:
         dict
             Arguments of the model.
         """
-        return {
+        arguments: dict[str, Any] = {
             "adjacency": self.adjacency,
             "filter_degree": self.filter_degree,
             "delays": self.delays,
             "dictionary": self.dictionary,
             "ridge": self.ridge,
         }
+        for name in ("node_kinds", "edge_kinds"):
+            if getattr(self, name) is not None:
+                arguments[name] = getattr(self, name)
+        return arguments
+
+    @property
+    def has_kinds(self) -> bool:
+        """Return whether nodes or edges are told apart by their kind.
+
+        Returns
+        -------
+        bool
+            ``True`` if they are.
+        """
+        return bool(self.node_kinds or self.edge_kinds)
 
 
 @dataclass(frozen=True)
@@ -187,6 +207,8 @@ def select_graph_dmd(
     delays: Sequence[int] = (1, 2, 4),
     dictionary: Sequence[GraphDictionary] = ("affine", "quadratic"),
     ridge: Sequence[float] = (1e-8, 1e-4),
+    node_kinds: Sequence[bool] | None = None,
+    edge_kinds: Sequence[bool] | None = None,
     max_folds: int = 4,
     allow_growth: bool = False,
 ) -> GraphDMDSelection:
@@ -231,6 +253,12 @@ def select_graph_dmd(
         Values to try, see :class:`~koopman_graph.baselines.GraphDMDBaseline`.
         ``filter_degree=0`` ignores the graph. Combinations with more than 64
         observables per node are left out.
+    node_kinds, edge_kinds : sequence of bool or None, optional
+        Whether to tell nodes and edges apart by their kind. Default is to try both if
+        all recordings, and ``target`` if given, have ``node_type`` or ``edge_type``
+        with more than one kind. If these cannot be used, a warning says why. A kind
+        that occurs in the held-out recordings only cannot be forecast, so every kind
+        should be in several recordings.
     max_folds : int, optional
         Largest number of times to hold out data. Default is ``4``.
     allow_growth : bool, optional
@@ -288,6 +316,8 @@ def select_graph_dmd(
         delays=delays,
         dictionary=dictionary,
         ridge=ridge,
+        node_kinds=_kind_options("node_type", node_kinds, trajectories, target),
+        edge_kinds=_kind_options("edge_type", edge_kinds, trajectories, target),
     )
     longest_delay = max(choice.delays for choice in candidates)
     readings = [_Part.of(trajectory) for trajectory in trajectories]
@@ -320,7 +350,12 @@ def select_graph_dmd(
         [
             torch.stack(
                 [
-                    _log_error(problems.fit(choice, train), choice, held_out)
+                    _log_error(
+                        problems.fit(choice, train),
+                        choice,
+                        held_out,
+                        problems.reader(choice),
+                    )
                     for train, held_out in zip(folds, tests, strict=True)
                 ]
             )
@@ -328,9 +363,20 @@ def select_graph_dmd(
         ]
     )
     means = logs.mean(dim=1)
+    for index, choice in enumerate(candidates):
+        if choice.has_kinds and problems.lacks_data(choice):
+            means[index] = math.inf
     order = means.argsort().tolist()
     best = order[0]
     if not float(means[best]) < 0:
+        empty = [item for item in candidates if item.has_kinds]
+        if len(empty) == len(candidates) and all(map(problems.lacks_data, empty)):
+            msg = (
+                "some node kind has no usable reading in these recordings, so it can "
+                "have no rule of its own. Leave out node_kinds, or give its nodes the "
+                "number of a similar kind"
+            )
+            raise ValueError(msg)
         msg = (
             f"no setting forecasts {steps} steps better than repeating the last "
             "value. Use more data, a shorter horizon, or other channels, and leave out "
@@ -347,7 +393,10 @@ def select_graph_dmd(
             break
         everything = range(len(parts))
         if guard is None or not guard.grows(
-            candidates[index], problems.fit(candidates[index], everything), steps
+            candidates[index],
+            problems.fit(candidates[index], everything),
+            steps,
+            problems.reader(candidates[index]),
         ):
             chosen = index
             break
@@ -642,6 +691,8 @@ def _candidates(
     delays: Sequence[int],
     dictionary: Sequence[GraphDictionary],
     ridge: Sequence[float],
+    node_kinds: Sequence[bool | None] = (None,),
+    edge_kinds: Sequence[bool | None] = (None,),
 ) -> list[_Settings]:
     """List the combinations to try.
 
@@ -651,6 +702,8 @@ def _candidates(
         Recordings.
     adjacency, filter_degree, delays, dictionary, ridge
         As in :func:`select_graph_dmd`.
+    node_kinds, edge_kinds : sequence of bool or None
+        Results of :func:`_kind_options`.
 
     Returns
     -------
@@ -680,12 +733,15 @@ def _candidates(
     ridge = _options("ridge", ridge)
     channels = trajectories[0].in_channels
     result = []
-    for hops, lags, functions, weight in itertools.product(
-        filter_degree, delays, dictionary, ridge
+    for hops, lags, functions, weight, nodes, edges in itertools.product(
+        filter_degree, delays, dictionary, ridge, node_kinds, edge_kinds
     ):
+        # Edges only matter for one hop, and their kinds are not defined over several.
+        if edges and hops != 1:
+            continue
         # Without the graph, its normalization makes no difference.
         for kind in adjacency if hops else adjacency[:1]:
-            choice = _Settings(kind, hops, lags, functions, weight)
+            choice = _Settings(kind, hops, lags, functions, weight, nodes, edges)
             model = GraphDMDBaseline(**choice.as_arguments())
             probe = torch.zeros(1, channels * lags, dtype=torch.float64)
             if model._lift(probe).shape[-1] <= _MAX_OBSERVABLES:
@@ -697,6 +753,58 @@ def _candidates(
         )
         raise ValueError(msg)
     return result
+
+
+def _kind_options(
+    name: str,
+    values: Sequence[bool] | None,
+    trajectories: Sequence[GraphSnapshotSequence],
+    target: Data | GraphSnapshotSequence | Sequence[Data] | None,
+) -> list[bool | None]:
+    """Decide whether to try telling nodes or edges apart.
+
+    Parameters
+    ----------
+    name : {"node_type", "edge_type"}
+        Attribute with the kinds.
+    values : sequence of bool or None
+        What the user asked for.
+    trajectories : sequence of GraphSnapshotSequence
+        Recordings.
+    target : Data, GraphSnapshotSequence, sequence of Data, or None
+        Graphs to forecast.
+
+    Returns
+    -------
+    list
+        Values to try, ``[None]`` if there are no kinds.
+    """
+    if values is not None:
+        found = _options(name.replace("_type", "_kinds"), values)
+        return [bool(value) for value in found]
+    goals = []
+    if target is not None:
+        goals = [target] if isinstance(target, Data) else list(target)
+    known = [trajectory[0] for trajectory in trajectories]
+    if not all(name in snapshot for snapshot in [*known, *goals]):
+        return [None]
+    option = name.replace("_type", "_kinds")
+    probe = GraphDMDBaseline(filter_degree=1, **{option: True})
+    try:
+        probe._read_labels(trajectories)
+        reader = probe._reader(1)
+        for goal in goals:
+            reader.bind(goal)
+    except (TypeError, ValueError) as error:
+        warnings.warn(
+            f"{name} is not used: {error}. Pass {option}=(False,) to silence this "
+            "warning.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return [None]
+    labels = probe._node_labels if name == "node_type" else probe._edge_labels
+    return [False, True] if labels is not None and len(labels) > 1 else [None]
 
 
 def _options(name: str, values: Any) -> list[Any]:
@@ -803,8 +911,9 @@ class _Problems:
         for choice in candidates:
             key = self._key(choice)
             self._hops[key] = max(self._hops.get(key, 0), choice.filter_degree)
-        self._blocks: dict[tuple[Any, ...], list[tuple[Any, Any] | None]] = {}
-        self._joined: dict[tuple[Any, ...], tuple[Any, Any] | None] = {}
+        self._blocks: dict[tuple[Any, ...], list[list[tuple[Any, Any]] | None]] = {}
+        self._joined: dict[tuple[Any, ...], list[tuple[Any, Any] | None]] = {}
+        self._readers: dict[tuple[Any, ...], Any] = {}
         self._width: dict[tuple[Any, ...], int] = {}
 
     def _key(self, choice: _Settings) -> tuple[Any, ...]:
@@ -821,9 +930,34 @@ class _Problems:
             Coupling, delays, and dictionary, with gaps also the number of hops.
         """
         hops = choice.filter_degree if self._has_gaps else -1
-        return choice.adjacency, choice.delays, choice.dictionary, hops
+        kinds = (bool(choice.node_kinds), bool(choice.edge_kinds))
+        return choice.adjacency, choice.delays, choice.dictionary, hops, *kinds
 
-    def _build(self, choice: _Settings) -> list[tuple[Any, Any] | None]:
+    def reader(self, choice: _Settings) -> Any:
+        """Return an operator that knows the kinds of nodes and edges.
+
+        Parameters
+        ----------
+        choice : _Settings
+            A combination.
+
+        Returns
+        -------
+        KindGraphOperator or None
+            The operator, without coefficients. ``None`` if the combination does not
+            tell kinds apart.
+        """
+        if not choice.has_kinds:
+            return None
+        kinds = (bool(choice.node_kinds), bool(choice.edge_kinds))
+        key = (*kinds, choice.adjacency, choice.filter_degree)
+        if key not in self._readers:
+            model = GraphDMDBaseline(**choice.as_arguments())
+            model._read_labels(self._parts)
+            self._readers[key] = model._reader(1)
+        return self._readers[key]
+
+    def _build(self, choice: _Settings) -> list[list[tuple[Any, Any]] | None]:
         """Return the compressed rows of every part for a combination.
 
         Parameters
@@ -833,9 +967,9 @@ class _Problems:
 
         Returns
         -------
-        list of tuple or None
-            Rows made of measured values, and rows with a guessed neighbor. ``None`` for
-            a part that is too short for the delays.
+        list
+            For each part and node kind the rows made of measured values, and those with
+            a guessed neighbor. ``None`` for a part that is too short for the delays.
         """
         from koopman_graph.identification.graph_operator import RowBlock
 
@@ -844,7 +978,9 @@ class _Problems:
             return self._blocks[key]
         arguments = {**choice.as_arguments(), "filter_degree": self._hops[key]}
         model = GraphDMDBaseline(**arguments)
-        blocks: list[tuple[Any, Any] | None] = []
+        if choice.has_kinds:
+            model._read_labels(self._parts)
+        blocks: list[list[tuple[Any, Any]] | None] = []
         koopman = constant = None
         for part in self._parts:
             if len(part) <= choice.delays:
@@ -857,23 +993,34 @@ class _Problems:
             if guessed is None:
                 guessed = torch.zeros(len(problem.design), dtype=torch.bool)
             moved = problem.movement().square()
-            exact, bridged = (
-                RowBlock(
-                    problem.design[rows],
-                    problem.target[rows],
-                    moved[rows].sum(dim=0),
-                    int(rows.sum()),
-                    constant,
-                ).compress()
-                for rows in (~guessed, guessed)
-            )
-            blocks.append((exact, bridged))
+            kind = torch.zeros(len(problem.design), dtype=torch.long)
+            if choice.has_kinds:
+                kind = model._kind_of_rows(part, problem)
+            pairs = []
+            for position in range(model._num_node_kinds):
+                exact, bridged = (
+                    RowBlock(
+                        problem.design[rows],
+                        problem.target[rows],
+                        moved[rows].sum(dim=0),
+                        int(rows.sum()),
+                        constant,
+                    ).compress()
+                    for rows in (
+                        ~guessed & (kind == position),
+                        guessed & (kind == position),
+                    )
+                )
+                pairs.append((exact, bridged))
+            blocks.append(pairs)
         assert koopman is not None
         self._width[key] = koopman.latent_dim
         self._blocks[key] = blocks
         return blocks
 
-    def _join(self, choice: _Settings, parts: Sequence[int]) -> tuple[Any, Any] | None:
+    def _join(
+        self, choice: _Settings, parts: Sequence[int]
+    ) -> list[tuple[Any, Any] | None]:
         """Return the rows of some parts together, computed once per combination.
 
         Parameters
@@ -885,23 +1032,26 @@ class _Problems:
 
         Returns
         -------
-        tuple or None
-            Rows made of measured values, and rows with a guessed neighbor. ``None`` if
-            there are none.
+        list of tuple or None
+            For each node kind the rows made of measured values, and those with a
+            guessed neighbor. ``None`` if there are none.
         """
         key = (self._key(choice), tuple(parts))
         if key not in self._joined:
             built = self._build(choice)
             found = [built[index] for index in parts]
-            used = [pair for pair in found if pair is not None]
-            pair = None
-            if sum(block.count for blocks in used for block in blocks):
-                exact, guessed = (
-                    reduce(operator.add, blocks).compress()
-                    for blocks in zip(*used, strict=True)
-                )
-                pair = (exact, guessed)
-            self._joined[key] = pair
+            used = [pairs for pairs in found if pairs is not None]
+            joined: list[tuple[Any, Any] | None] = []
+            for blocks in zip(*used, strict=True):
+                pair = None
+                if sum(block.count for both in blocks for block in both):
+                    exact, guessed = (
+                        reduce(operator.add, same).compress()
+                        for same in zip(*blocks, strict=True)
+                    )
+                    pair = (exact, guessed)
+                joined.append(pair)
+            self._joined[key] = joined or [None]
         return self._joined[key]
 
     def terms(self, choice: _Settings) -> int:
@@ -915,10 +1065,10 @@ class _Problems:
         Returns
         -------
         int
-            The number.
+            The number, for all node kinds together.
         """
-        self._build(choice)
-        return len(self._columns(choice))
+        kinds = next(pairs for pairs in self._build(choice) if pairs is not None)
+        return len(kinds) * len(self._columns(choice))
 
     def can_fit(self, choice: _Settings, parts: Sequence[int]) -> bool:
         """Return whether some of the parts contain any row for a combination.
@@ -935,7 +1085,22 @@ class _Problems:
         bool
             ``False`` if missing readings or short recordings leave nothing to fit.
         """
-        return self._join(choice, parts) is not None
+        return any(pair is not None for pair in self._join(choice, parts))
+
+    def lacks_data(self, choice: _Settings) -> bool:
+        """Return whether some node kind has no row in any part.
+
+        Parameters
+        ----------
+        choice : _Settings
+            A combination.
+
+        Returns
+        -------
+        bool
+            ``True`` if it cannot be fitted to all data.
+        """
+        return None in self._join(choice, range(len(self._parts)))
 
     def _columns(self, choice: _Settings) -> list[int]:
         """Return the regressors that a combination uses.
@@ -953,6 +1118,8 @@ class _Problems:
         key = self._key(choice)
         most, hops = self._hops[key], choice.filter_degree
         directions = 2 if choice.adjacency == "dual_random_walk" else 1
+        if choice.edge_kinds:
+            directions *= len(self.reader(choice).edge_kinds)
         blocks = [0]
         if hops >= 1:
             blocks += range(1, 1 + directions)
@@ -979,20 +1146,28 @@ class _Problems:
         Returns
         -------
         Tensor
-            Coefficients with shape ``(d, terms)``.
+            Coefficients with shape ``(G, d, terms)`` for ``G`` node kinds. ``nan`` for
+            a kind without data.
         """
         from koopman_graph.identification.graph_operator import solve_rows
 
         joined = self._join(choice, parts)
         columns = self._columns(choice)
-        if joined is None:
-            width = self._width[self._key(choice)]
-            return torch.full((width, len(columns)), math.nan, dtype=torch.float64)
-        exact, guessed = (block.select(columns) for block in joined)
         channels = self._parts[0].in_channels
         # Compressed rows hold rounding errors, which must not pass for data.
         ridge = max(choice.ridge, _SMALLEST_RIDGE)
-        return solve_rows(exact, guessed, ridge=ridge, channels=channels)[0]
+        solutions = []
+        for pair in joined:
+            if pair is None:
+                width = self._width[self._key(choice)]
+                shape = (width, len(columns))
+                solutions.append(torch.full(shape, math.nan, dtype=torch.float64))
+                continue
+            exact, guessed = (block.select(columns) for block in pair)
+            solutions.append(
+                solve_rows(exact, guessed, ridge=ridge, channels=channels)[0]
+            )
+        return torch.stack(solutions)
 
 
 class _HeldOut:
@@ -1066,25 +1241,29 @@ class _HeldOut:
             total += float(error[self.scored[step]].sum())
         return total if math.isfinite(total) else math.inf
 
-    def error(self, factors: Tensor, choice: _Settings) -> float:
+    def error(self, factors: Tensor, choice: _Settings, reader: Any = None) -> float:
         """Forecast from every starting point and return the error.
 
         Parameters
         ----------
         factors : Tensor
-            Coefficients with shape ``(d, terms)``.
+            Coefficients with shape ``(G, d, terms)``, or ``(d, terms)`` for one kind.
         choice : _Settings
             Their settings.
+        reader : KindGraphOperator or None, optional
+            Tells the kinds of nodes and edges apart.
 
         Returns
         -------
         float
             Sum of squared errors, as for :attr:`reference`.
         """
-        from koopman_graph.identification.graph_operator import _regressors
-
         sequence = self.sequence
         channels = self.truth.shape[-1]
+        factors = factors if factors.ndim == 3 else factors[None]
+        kind = None
+        if len(factors) > 1:
+            kind = reader.rows_of(sequence[0], sequence.num_nodes)
         lift = GraphDMDBaseline(**choice.as_arguments())._lift
         state = lift(
             torch.cat(
@@ -1101,23 +1280,26 @@ class _HeldOut:
         controls = sequence.control_inputs
         forecast = []
         for step in range(self.steps):
-            if sequence.is_dynamic_topology:
+            if graph_changes(sequence, edge_kinds=bool(choice.edge_kinds)):
                 design = torch.cat(
                     [
-                        self._terms(coupling, state[k : k + 1], int(origin) + step + 1)
+                        self._terms(
+                            coupling, state[k : k + 1], int(origin) + step + 1, reader
+                        )
                         for k, origin in enumerate(self.origins)
                     ]
                 )
             else:
-                design = _regressors(
-                    coupling, state, sequence.edge_index.cpu(), self._weight(0)
-                )
+                design = self._terms(coupling, state, 0, reader)
             if controls is not None:
                 now = controls.cpu().double()[self.origins + step]
                 if now.ndim == 2:
                     now = now[:, None].expand(-1, state.shape[1], -1)
                 design = torch.cat([design, now], dim=-1)
-            advanced = design @ factors.T
+            if kind is None:
+                advanced = design @ factors[0].T
+            else:
+                advanced = torch.einsum("knp,ndp->knd", design, factors[kind])
             if sequence.has_presence_masks:
                 # As in ``predict``: a node keeps its state while it is absent.
                 present = sequence.presence_masks.cpu().bool()[self.origins + step + 1]
@@ -1142,7 +1324,9 @@ class _HeldOut:
         weight = snapshot_edge_weight(self.sequence[index])
         return None if weight is None else weight.cpu().double()
 
-    def _terms(self, coupling: Any, state: Tensor, index: int) -> Tensor:
+    def _terms(
+        self, coupling: Any, state: Tensor, index: int, reader: Any = None
+    ) -> Tensor:
         """Return the regressors on the graph of one snapshot.
 
         Parameters
@@ -1150,23 +1334,30 @@ class _HeldOut:
         coupling : object
             Coupling and number of hops.
         state : Tensor
-            States with shape ``(1, N, d)``.
+            States with shape ``(K, N, d)``.
         index : int
             Position of the snapshot.
+        reader : KindGraphOperator or None, optional
+            Tells the kinds of edges apart.
 
         Returns
         -------
         Tensor
-            Regressors with shape ``(1, N, q d)``.
+            Regressors with shape ``(K, N, q d)``.
         """
         from koopman_graph.identification.graph_operator import _regressors
 
-        edges = self.sequence[index].edge_index.cpu()
-        return _regressors(coupling, state, edges, self._weight(index))
+        snapshot = self.sequence[index]
+        groups = None if reader is None else reader.edge_groups(snapshot)
+        edges = snapshot.edge_index.cpu()
+        return _regressors(coupling, state, edges, self._weight(index), groups=groups)
 
 
 def _log_error(
-    factors: Tensor, choice: _Settings, held_out: Sequence[_HeldOut]
+    factors: Tensor,
+    choice: _Settings,
+    held_out: Sequence[_HeldOut],
+    reader: Any = None,
 ) -> Tensor:
     """Return the logarithm of the error relative to repeating the last value.
 
@@ -1178,6 +1369,8 @@ def _log_error(
         Their settings.
     held_out : sequence of _HeldOut
         Parts to forecast.
+    reader : KindGraphOperator or None, optional
+        Tells the kinds of nodes and edges apart.
 
     Returns
     -------
@@ -1186,7 +1379,7 @@ def _log_error(
     """
     reference = sum(part.reference for part in held_out)
     rounding = sum(part.rounding for part in held_out)
-    error = sum(part.error(factors, choice) for part in held_out)
+    error = sum(part.error(factors, choice, reader) for part in held_out)
     if not math.isfinite(error):
         return torch.tensor(math.inf, dtype=torch.float64)
     # Exact fits differ only by rounding and the ridge penalty, which must not decide.
@@ -1244,18 +1437,18 @@ class _Guard:
         target : Data, GraphSnapshotSequence, or sequence of Data
             Graphs to forecast.
         """
-        snapshots = [target] if isinstance(target, Data) else list(target)
-        self._target = _distinct_graphs(snapshots, 8)
-        self._training = _distinct_graphs(
-            [
-                snapshot
-                for trajectory in trajectories
-                for snapshot in (
-                    trajectory if trajectory.is_dynamic_topology else [trajectory[0]]
-                )
-            ],
-            16,
-        )
+        self._snapshots = [target] if isinstance(target, Data) else list(target)
+        self._known = [
+            snapshot
+            for trajectory in trajectories
+            for snapshot in (
+                trajectory
+                if graph_changes(trajectory, edge_kinds="edge_type" in trajectory[0])
+                else [trajectory[0]]
+            )
+        ]
+        self._target = _distinct_graphs(self._snapshots, 8)
+        self._training = _distinct_graphs(self._known, 16)
         self._eigenvalues: dict[tuple[str, int, bool], Tensor | None] = {}
 
     def _radius(self, operator: GraphKoopmanOperator, target: bool) -> float:
@@ -1275,7 +1468,7 @@ class _Guard:
         """
         radii = []
         for index, graph in enumerate(self._target if target else self._training):
-            edges, weight, nodes = graph
+            edges, weight, nodes = graph[:3]
             key = (operator.adjacency, index, target)
             if key not in self._eigenvalues:
                 self._eigenvalues[key] = graph_eigenvalues(
@@ -1292,7 +1485,39 @@ class _Guard:
             )
         return max(radii)
 
-    def grows(self, choice: _Settings, factors: Tensor, steps: int) -> bool:
+    def _kind_radius(self, operator: Any, choice: _Settings, target: bool) -> float:
+        """Return the largest spectral radius with matrices for each kind.
+
+        Parameters
+        ----------
+        operator : KindGraphOperator
+            The operator.
+        choice : _Settings
+            Its settings.
+        target : bool
+            Whether to use the target graphs or the training graphs.
+
+        Returns
+        -------
+        float
+            The radius.
+        """
+        graphs = _distinct_graphs(
+            self._snapshots if target else self._known,
+            8 if target else 16,
+            node_kinds=bool(choice.node_kinds),
+            edge_kinds=bool(choice.edge_kinds),
+        )
+        return max(
+            linear_step_radius(
+                operator.bind(graph.as_data()), graph.edges, graph.nodes, graph.weight
+            )
+            for graph in graphs
+        )
+
+    def grows(
+        self, choice: _Settings, factors: Tensor, steps: int, reader: Any = None
+    ) -> bool:
         """Return whether modes grow on the target and not in training.
 
         Parameters
@@ -1303,6 +1528,8 @@ class _Guard:
             Coefficients of the fit to all data.
         steps : int
             Number of steps.
+        reader : KindGraphOperator or None, optional
+            Tells the kinds of nodes and edges apart.
 
         Returns
         -------
@@ -1311,7 +1538,26 @@ class _Guard:
         """
         if choice.filter_degree == 0:
             return False
-        width = factors.shape[0]
+        width = factors.shape[1]
+        if reader is not None:
+            states = reader.terms * width
+            kinds = KindGraphOperator(
+                width,
+                adjacency=choice.adjacency,
+                filter_degree=choice.filter_degree,
+                control_dim=factors.shape[2] - states,
+                node_kinds=reader.node_kinds,
+                edge_kinds=reader.edge_kinds,
+            )
+            with torch.no_grad():
+                kinds.factors.copy_(factors)
+            return grows_beyond_training(
+                self._kind_radius(kinds, choice, True),
+                self._kind_radius(kinds, choice, False),
+                steps,
+                limit=_GUARD_LIMIT,
+            )
+        factors = factors[0]
         operator = GraphKoopmanOperator(
             width, adjacency=choice.adjacency, filter_degree=choice.filter_degree
         ).double()

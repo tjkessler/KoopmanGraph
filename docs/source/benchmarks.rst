@@ -1,9 +1,9 @@
 Benchmarks
 ==========
 
-Two experiments answer the questions most readers ask: does a model carry over to a
-network it has never seen, and how does it compare with simple alternatives on real
-data? Scripts, settings, seeds, and complete records are in
+Three experiments answer the questions most readers ask: does a model carry over to a
+network it has never seen, does that hold for measured networks, and how does it compare with
+simple alternatives on real data? Scripts, settings, seeds, and complete records are in
 `benchmarks/ <https://github.com/tjkessler/KoopmanGraph/tree/main/benchmarks>`_.
 
 **In short:** fit :class:`~koopman_graph.baselines.GraphDMDBaseline` first. It is exact on a
@@ -111,6 +111,80 @@ and compare on held-out snapshots.
 
    python benchmarks/network_transfer/run.py --quick   # a few seconds, smaller settings
    python benchmarks/network_transfer/run.py           # the table above, about ten minutes
+
+Measured networks
+-----------------
+
+In simulated networks the rule is the same everywhere. We also fitted shared rules to measured data and
+forecast networks that were held out, with criteria written down before each test. Four of nine
+criteria failed, and five were met. Three of the five belong to the test of longer platoons, which
+replaced a faulty one on largely the same recordings.
+
+.. list-table:: Speed error of the last car over 30 s, in m/s
+   :header-rows: 1
+
+   * - Rule
+     - Longer platoons
+     - Order A
+     - Order B
+     - Order C
+   * - Shared rule, fitted to other platoons
+     - 0.77
+     - 1.86
+     - 1.71
+     - 3.01
+   * - The same, fitted to the test platoons
+     - 0.79
+     - 1.36
+     - 1.08
+     - 1.99
+   * - The speed of the leader, shifted in time
+     - 1.19
+     - 2.08
+     - 2.03
+     - 2.05
+   * - All cars read the leader
+     - 1.05
+     - 1.96
+     - 1.45
+     - 2.32
+   * - Wrong order of the cars (median of five)
+     - 1.14
+     - 1.89
+     - 1.67
+     - 2.46
+   * - Without the other cars
+     - 1.71
+     - 4.89
+     - 3.86
+     - 4.76
+
+* **From short car platoons to longer ones the rule carries over.** Every car follows the one ahead,
+  and the path of the leader is given. Fitted to 28 recordings of 3 to 7 cars, the shared rule
+  forecasts 20 recordings of 9 to 11 cars 35% better than the shifted leader (95% interval 23 to 45%),
+  27% better than a rule in which all cars read the leader (9 to 40%), and about as well as a rule
+  fitted to the long platoons. Without 11 training recordings that may be later parts of longer
+  platoons, these numbers are 28% and 20%. The ridge weight matters. The search chose 0.01
+  rather than 1e-6 on training data. With all recordings, the leads are clear from 1e-4 to 0.1. Without the 11, they need at
+  least 0.01, and with 1e-6 or less there is no lead.
+* **To drives of five cars in another order it did not carry over as required.** The shared rule had to be
+  20% better than the shifted leader on three orders. It was 11 and 16% better on two, and worse on
+  the third. It did not clearly beat wrong orders of the cars either. In hindsight, the main reason is
+  one drive in which all cars kept 2.4 to 3.5 s to the car ahead instead of 1.1
+  to 1.3 s. No training drive showed such behavior, and the drive also misled the choice of the settings
+  for the other orders.
+* **On electronic circuits, knowing the wiring helps little.** 28 chaotic circuits in four wirings. A rule
+  fitted to three wirings loses at most 9% on three of them against a rule fitted to the held-out
+  wiring, and up to 22% on the fourth, over a quarter of a cycle. The true wiring lowers the error by at
+  most 7% against wrong wiring, and raises it on the fourth network.
+* **90% intervals from the fit** contained 90% of the values on longer platoons, and 64 to 75% in the other
+  orders.
+
+So test transfer on a network of your own that you hold out, as
+:func:`~koopman_graph.baselines.select_graph_dmd` does, before you rely on it. The criteria, all
+results, and the scripts are in `benchmarks/measured_networks
+<https://github.com/tjkessler/KoopmanGraph/tree/main/benchmarks/measured_networks>`_. The data have to
+be downloaded.
 
 Traffic flow
 ------------
