@@ -382,7 +382,7 @@ def test_names_missing_on_one_side_are_listed() -> None:
     table = pd.DataFrame(np.zeros((5, 3)), columns=["a", "b", "c"])
     with pytest.raises(ValueError, match="columns without a match: 'c'$"):
         GraphSnapshotSequence.from_frame(table, nx.path_graph(["a", "b"]))
-    with pytest.raises(ValueError, match="without a column: 'd'$"):
+    with pytest.raises(ValueError, match="without a column: 'd'. If these"):
         GraphSnapshotSequence.from_frame(table, nx.path_graph(["a", "b", "c", "d"]))
 
 

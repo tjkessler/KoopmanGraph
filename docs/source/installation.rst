@@ -9,7 +9,8 @@ You need Python 3.10 to 3.14.
 
 These pages describe the next release, so this command installs from the repository. Version
 0.21.0 on PyPI (``pip install koopman-graph``) does not warn if a model explodes on its own
-training graph, for example at a hub without a sensor. It has
+training graph, for example at a hub without a sensor, and has no tools for networks with sensors
+at some nodes only. It has
 `its own documentation <https://koopmangraph.readthedocs.io/en/stable/>`_.
 
 This also installs PyTorch (2.8 to 2.15) and PyTorch Geometric. Check that it works:

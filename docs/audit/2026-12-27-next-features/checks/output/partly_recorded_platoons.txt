@@ -1,0 +1,17 @@
+49 stretches to fit, 36 to forecast; root mean square errors: speed of the last car, speed of all cars, gap of all cars
+1 hops, 1 of the followers without logger, complete data            median [0.975 0.667 2.797]  range of the speed of all cars 0.667 to 0.667  rows 82704
+1 hops, 1 of the followers without logger, cars kept in the graph   median [0.993 0.678 2.815]  range of the speed of all cars 0.663 to 0.695  rows 58469
+1 hops, 1 of the followers without logger, removed, chain cut       median [1.005 0.667 2.907]  range of the speed of all cars 0.657 to 0.695  rows 68848
+1 hops, 1 of the followers without logger, removed, chain closed    median [0.888 0.625 2.788]  range of the speed of all cars 0.609 to 0.639  rows 68848
+1 hops, 2 of the followers without logger, complete data            median [0.975 0.667 2.797]  range of the speed of all cars 0.667 to 0.667  rows 82704
+1 hops, 2 of the followers without logger, cars kept in the graph   median [1.053 0.711 2.832]  range of the speed of all cars 0.701 to 0.796  rows 43477
+1 hops, 2 of the followers without logger, removed, chain cut       median [1.152 0.747 3.01 ]  range of the speed of all cars 0.678 to 0.759  rows 57940
+1 hops, 2 of the followers without logger, removed, chain closed    median [0.836 0.626 2.811]  range of the speed of all cars 0.606 to 0.666  rows 57940
+2 hops, 1 of the followers without logger, complete data            median [0.991 0.659 2.83 ]  range of the speed of all cars 0.659 to 0.659  rows 82704
+2 hops, 1 of the followers without logger, cars kept in the graph   median [1.049 0.681 2.898]  range of the speed of all cars 0.642 to 0.744  rows 50953
+2 hops, 1 of the followers without logger, removed, chain cut       median [1.158 0.72  3.004]  range of the speed of all cars 0.700 to 0.737  rows 68848
+2 hops, 1 of the followers without logger, removed, chain closed    median [0.838 0.603 2.816]  range of the speed of all cars 0.598 to 0.610  rows 68848
+2 hops, 2 of the followers without logger, complete data            median [0.991 0.659 2.83 ]  range of the speed of all cars 0.659 to 0.659  rows 82704
+2 hops, 2 of the followers without logger, cars kept in the graph   median [1.228 0.778 2.994]  range of the speed of all cars 0.655 to 0.906  rows 36441
+2 hops, 2 of the followers without logger, removed, chain cut       median [1.279 0.781 3.247]  range of the speed of all cars 0.714 to 0.814  rows 57940
+2 hops, 2 of the followers without logger, removed, chain closed    median [0.792 0.591 2.82 ]  range of the speed of all cars 0.580 to 0.603  rows 57940

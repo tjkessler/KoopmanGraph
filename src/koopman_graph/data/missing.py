@@ -10,8 +10,16 @@ explicit boolean mask (``True`` = measured) that
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import torch
 from torch import Tensor
+
+if TYPE_CHECKING:
+    from koopman_graph.data.containers import GraphSnapshotSequence
+
+# Hops over which nodes without readings get the values of those around them.
+_HOPS_TO_FILL = 4
 
 
 def missing_value_mask(
@@ -169,6 +177,102 @@ def steps_to_nearest_reading(mask: Tensor) -> Tensor:
     before = torch.where(observed, steps, -2 * count).cummax(dim=0).values
     after = torch.where(observed, steps, 3 * count).flip(0).cummin(dim=0).values.flip(0)
     return torch.minimum(steps - before, after - steps)
+
+
+def all_edges(sequence: GraphSnapshotSequence) -> Tensor:
+    """Return the edges of all snapshots of a sequence.
+
+    Parameters
+    ----------
+    sequence : GraphSnapshotSequence
+        The sequence.
+
+    Returns
+    -------
+    Tensor
+        Edges with shape ``(2, E)`` on the CPU, without repeats if the graph changes.
+    """
+    if not sequence.is_dynamic_topology:
+        return sequence.edge_index.detach().cpu()
+    distinct = {id(graph.edge_index): graph.edge_index for graph in sequence}
+    edges = [index.detach().cpu() for index in distinct.values()]
+    return torch.cat(edges, dim=1).unique(dim=1)
+
+
+def known_so_far(values: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
+    """Return what the readings up to each time say about every node.
+
+    Parameters
+    ----------
+    values : Tensor
+        Series with shape ``(num_timesteps, num_nodes, channels)``.
+    mask : Tensor
+        Boolean observation mask ``(num_timesteps, num_nodes)``.
+
+    Returns
+    -------
+    tuple of Tensor
+        The last reading of each node, or before its first one the mean of the others,
+        and which nodes have had a reading by then. Entries of ``values`` that are not
+        readings have no effect.
+    """
+    started = mask.long().cummax(dim=0).values.bool()
+    known = forward_fill(values, mask)
+    others = started[..., None].to(values)
+    mean = (others * known).sum(dim=1, keepdim=True)
+    mean = mean / others.sum(dim=1, keepdim=True).clamp_min(1.0)
+    return torch.where(started[..., None], known, mean), started
+
+
+def fill_silent_nodes(values: Tensor, recorded: Tensor, edge_index: Tensor) -> Tensor:
+    """Guess the values of nodes without any reading from the nodes around them.
+
+    A silent node next to recorded ones gets their mean, the next ones the mean of
+    those, and so on for a few hops. All others get the mean of the recorded nodes.
+
+    Parameters
+    ----------
+    values : Tensor
+        Series with shape ``(num_timesteps, num_nodes, channels)``. Those of recorded
+        nodes must be known or filled at all times.
+    recorded : Tensor
+        Which nodes have readings, with shape ``(num_nodes,)``.
+    edge_index : Tensor
+        Edges with shape ``(2, num_edges)``. Their direction does not matter.
+
+    Returns
+    -------
+    Tensor
+        ``values`` itself if there is nothing to fill or nothing to fill it with,
+        otherwise a filled copy.
+    """
+    recorded = recorded.bool().cpu()
+    if bool(recorded.all()) or not bool(recorded.any()):
+        return values
+    place, kind = values.device, values.dtype
+    result = values.detach().cpu().double()
+    result[:, ~recorded] = result[:, recorded].mean(dim=1, keepdim=True)
+    edges = edge_index.detach().cpu()
+    edges = torch.cat([edges, edges.flip(0)], dim=1).unique(dim=1)
+    known = recorded.clone()
+    for _ in range(_HOPS_TO_FILL):
+        node, read = edges[:, ~known[edges[0]] & known[edges[1]]]
+        if not len(node):
+            break
+        nodes, row = node.unique(return_inverse=True)
+        sources, column = read.unique(return_inverse=True)
+        average = torch.sparse_coo_tensor(
+            torch.stack([row, column]),
+            1.0 / torch.bincount(row)[row].double(),
+            (len(nodes), len(sources)),
+            check_invariants=False,
+        )
+        steps, _, channels = result.shape
+        read_values = result[:, sources].transpose(0, 1).flatten(1)
+        filled = torch.sparse.mm(average, read_values)
+        result[:, nodes] = filled.reshape(-1, steps, channels).transpose(0, 1)
+        known[nodes] = True
+    return result.to(device=place, dtype=kind)
 
 
 def interpolate_missing(

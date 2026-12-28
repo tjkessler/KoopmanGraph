@@ -126,7 +126,8 @@ before a gap.
 The neighbors of a masked node need its value too.
 :class:`~koopman_graph.baselines.GraphDMDBaseline` ignores the fill and interpolates between
 the readings before and after the gap. Rows that use such a value count less if they fit
-worse. A row is left out if a neighbor has no reading within 5 steps, or is absent. Neural
+worse. A row is left out if a neighbor has no reading within 5 steps, or is absent. For nodes
+that never have a reading, see :ref:`below <partly-recorded>`. Neural
 training uses zeros instead. Every *forecast* starts from the fill, so it matters there. Only
 :func:`~koopman_graph.baselines.select_graph_dmd` replaces it, with the last reading. A gap at
 the very start has no earlier reading; fill it yourself, for example with the node's mean.
@@ -137,6 +138,99 @@ spread to every weight.
 Some archives write a missing reading as 0.
 :func:`~koopman_graph.data.missing_value_mask` builds the mask from such a code, and
 ``evaluate_forecast(..., null_value=0.0)`` leaves those targets out of the score.
+
+.. _partly-recorded:
+
+Sensors at some nodes only
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Keep the nodes without a sensor in the graph. If you remove them, their neighbors seem to have
+fewer links than they have, and a fit gets the coupling wrong without a warning. Here heat
+spreads over a grid of 64 places, and 40 of them have a sensor. No heat is lost:
+
+.. code-block:: python
+
+   from koopman_graph.baselines import GraphDMDBaseline
+
+   area = nx.convert_node_labels_to_integers(nx.grid_2d_graph(8, 8))
+   flow = nx.laplacian_matrix(area).toarray()
+   heat = [rng.normal(size=64)]
+   for _ in range(40):
+       heat.append(heat[-1] - 0.1 * flow @ heat[-1])
+   sensors = sorted(rng.choice(64, 40, replace=False).tolist())
+   table = pd.DataFrame(heat)[sensors]
+
+   kept = GraphSnapshotSequence.from_frame(table, area, allow_unrecorded=True)
+   removed = GraphSnapshotSequence.from_frame(table, area.subgraph(sensors))
+   for name, data in (("kept", kept), ("removed", removed)):
+       fitted = GraphDMDBaseline(adjacency="laplacian").fit(data)
+       terms = fitted.coefficients()["x0"]
+       print(f"{name}: own {terms['x0']:.3f}, neighbors {terms['L(x0)']:.3f}")
+
+.. code-block:: text
+
+   kept: own 1.000, neighbors -0.100
+   removed: own 0.970, neighbors -0.122
+
+Without the 24 nodes, the fit invents a loss of heat. With them it is right, because
+:class:`~koopman_graph.baselines.GraphDMDBaseline` and
+:class:`~koopman_graph.baselines.GraphRateBaseline` leave out every node that depends on one
+without readings. ``summary()`` says how many that are:
+
+.. code-block:: python
+
+   print(GraphDMDBaseline(adjacency="laplacian").fit(kept).summary().splitlines()[4])
+
+.. code-block:: text
+
+         35 of 40 measured nodes left out, because they depend on a node without any reading
+
+So a connected patch of sensors tells more than the same number scattered over the network: with
+the 40 sensors in the first five rows of this grid, 32 of the 40 nodes would count.
+
+With arrays, put the readings of the recorded nodes into an array for all nodes, mark them in
+``observation_masks``, and call :meth:`~koopman_graph.data.GraphSnapshotSequence.part`. It keeps
+the recorded nodes and their neighbors, drops everything farther away, and fills the neighbors
+with a guess:
+
+.. code-block:: python
+
+   everywhere = np.zeros((41, 64, 1))
+   everywhere[:, sensors, 0] = table
+   seen = np.zeros((41, 64), dtype=bool)
+   seen[:, sensors] = True
+   links = np.array(area.to_directed().edges).T
+   whole = GraphSnapshotSequence.from_arrays(everywhere, links, observation_masks=seen)
+   part = whole.part()
+   print(part.num_nodes, part.entity_ids[:3])
+
+.. code-block:: text
+
+   63 (0, 1, 2)
+
+``whole.part(nodes)`` also cuts a piece out of a complete recording, for example to fit a small
+part of a large network. If you know that a node has links to the outside, but not to whom, link
+it to an extra node without readings.
+
+* **It costs data.** On real, noisy data the lost rows can matter as much as the wrong coupling. In
+  measured platoons of cars, some without a logger, keeping these cars changed the error of the
+  forecast speeds by +2 to -5% against removing them. Linking each car to the next recorded one
+  ahead did better than both. If few nodes are left, compare on recordings that you hold out.
+* **Large hubs** seldom have a sensor at every neighbor, so a fit sees mostly nodes with few
+  links. If the influence adds up over links, as in diffusion, circuits, and power grids, use
+  ``GraphRateBaseline(adjacency="laplacian")`` for such networks. The steps of
+  ``GraphDMDBaseline`` often grow without bound at hubs that were not in the data. ``predict``
+  warns then.
+* **The settings search**, :func:`~koopman_graph.baselines.select_graph_dmd`, compares settings on
+  the nodes that are not close to one without readings. ``print(result)`` tells how many that are.
+  The error that it reports counts all measured nodes, so it is larger than that of a forecast
+  with all sensors. If only nodes with few links are left although others have many, it warns, and
+  its choice may ignore the graph.
+* **Forecasts** start from the guess at nodes without a sensor.
+  :class:`~koopman_graph.adaptation.KoopmanObserver` estimates them from the readings before.
+* **Kinds of nodes** (``node_kinds=True``) need a reading of every kind. If no node of a kind has a
+  sensor, give these nodes the number of a similar kind.
+* **Neural models** read zeros at these nodes and train on their neighbors all the same.
 
 Graphs that change
 ~~~~~~~~~~~~~~~~~~

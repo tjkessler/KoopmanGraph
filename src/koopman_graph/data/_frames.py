@@ -13,7 +13,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from koopman_graph.data.missing import forward_fill
+from koopman_graph.data.missing import fill_silent_nodes, forward_fill
 from koopman_graph.graph_utils._kinds import whole_numbers
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 EdgeMeaning = Literal["influences", "depends_on"]
 
 _MAX_NAMES_SHOWN = 5
+_GRAPH_NODES = "nodes of the graph"
 
 
 def _pandas() -> Any:
@@ -96,6 +97,12 @@ def _same_names(
     msg = f"the table and the {what} have different names; {'; '.join(parts)}"
     if {str(name) for name in first} == {str(name) for name in second}:
         msg += ". The names differ only in type, such as 1 and '1'"
+    elif first < second and what == _GRAPH_NODES:
+        msg += (
+            ". If these nodes have no sensor, pass allow_unrecorded=True. Do not "
+            "remove them from the graph, because a fit would then get the coupling "
+            "wrong"
+        )
     raise ValueError(msg)
 
 
@@ -254,7 +261,7 @@ def _read_graph(
     links: list[tuple[Hashable, Hashable, float | None]]
     if isinstance(graph, pandas.DataFrame):
         _same_names(list(graph.columns), list(graph.index), "rows of the matrix")
-        _same_names(names, list(graph.columns), "nodes of the graph")
+        _same_names(names, list(graph.columns), _GRAPH_NODES)
         matrix = graph.loc[names, names].to_numpy(dtype=np.float64)
         if not bool(np.isfinite(matrix).all()):
             msg = "the adjacency matrix has NaN or infinite entries; use 0 for no edge"
@@ -270,7 +277,7 @@ def _read_graph(
                 "with networkx.Graph(graph)"
             )
             raise ValueError(msg)
-        _same_names(names, list(graph.nodes), "nodes of the graph")
+        _same_names(names, list(graph.nodes), _GRAPH_NODES)
         directed = graph.is_directed() and not _is_symmetric(graph, weight)
         position = {name: index for index, name in enumerate(names)}
         links = [
@@ -353,6 +360,7 @@ def sequence_from_frame(
     edge_type: str | None,
     time_unit: str,
     origin: Any,
+    allow_unrecorded: bool,
     dtype: torch.dtype,
 ) -> GraphSnapshotSequence:
     """Build a sequence from tables and a graph with the same node names.
@@ -362,7 +370,7 @@ def sequence_from_frame(
     cls : type
         Class of the result.
     frame, graph, inputs, weight, edge_meaning, node_scale, node_type, edge_type, \
-time_unit, origin, dtype
+time_unit, origin, allow_unrecorded, dtype
         As in :meth:`~koopman_graph.data.GraphSnapshotSequence.from_frame`.
 
     Returns
@@ -378,6 +386,14 @@ time_unit, origin, dtype
     from koopman_graph.graph_utils.topology import scale_by_node
 
     values, names, index = _read_channels(frame, None, None, "frame")
+    if allow_unrecorded:
+        is_matrix = isinstance(graph, _pandas().DataFrame)
+        listed = graph.columns if is_matrix else getattr(graph, "nodes", ())
+        columns = set(names)
+        without = [name for name in listed if name not in columns]
+        names = [*names, *without]
+        silent = np.full((len(values), len(without), values.shape[2]), np.nan)
+        values = np.concatenate([values, silent], axis=1)
     edges, weights = _read_graph(graph, names, weight, edge_meaning)
     edge_kinds = None
     if edge_type is not None:
@@ -405,8 +421,11 @@ time_unit, origin, dtype
     if not measured.any():
         msg = "the table has no complete reading"
         raise ValueError(msg)
+    filled = fill_silent_nodes(
+        _fill(values, measured), torch.from_numpy(measured.any(axis=0)), edge_index
+    )
     return cls.from_arrays(
-        _fill(values, measured),
+        filled,
         edge_index,
         edge_weight=edge_weight,
         control_inputs=controls,

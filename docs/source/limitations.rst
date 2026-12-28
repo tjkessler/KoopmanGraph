@@ -69,6 +69,14 @@ Data
   use :class:`~koopman_graph.adaptation.KoopmanObserver`, also with delays. It does not
   support bilinear control. ``BayesianKoopmanUQ``, ``KoopmanMPC``, ``GraphKoopmanEnv``, and
   :class:`~koopman_graph.adaptation.JointStateTopologyObserver` do not support delays.
+* **Nodes without a sensor cost their neighbors, too.** A least-squares fit can only use nodes whose
+  neighbors all have readings (:ref:`data page <partly-recorded>`). With scattered sensors, or
+  around large hubs, few are left, mostly nodes with few links. ``select_graph_dmd`` compares its
+  settings on these few. It warns if none is left, or if other measured nodes have more than three
+  times as many links, and may then ignore the graph. Neural models read zeros at nodes without a
+  sensor and still train on their neighbors, so the coupling that they learn can be wrong.
+  :meth:`~koopman_graph.data.GraphSnapshotSequence.part` does not support hyperedges or
+  heterogeneous sequences.
 * **Delay models need history.** Pass ``history=`` to ``predict``. Without it, neural, Hankel,
   and HAVOK models assume zeros, and ``GraphDMDBaseline`` repeats the first reading and warns.
   One such start can dominate an average error, so score with

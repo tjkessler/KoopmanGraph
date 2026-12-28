@@ -58,7 +58,11 @@ from koopman_graph.data import (
     interpolate_missing,
     resolve_sequence,
 )
-from koopman_graph.data.missing import steps_to_nearest_reading
+from koopman_graph.data.missing import (
+    all_edges,
+    fill_silent_nodes,
+    steps_to_nearest_reading,
+)
 from koopman_graph.data.scaling import stack_loss_masks
 from koopman_graph.graph_utils.topology import (
     node_degrees,
@@ -109,6 +113,13 @@ _MAX_VALUES_AT_ONCE = 2**25
 _VALUES_PER_PIECE = 2**22
 # Smallest ridge weight for rows that were compressed and hold rounding errors.
 _SMALLEST_RIDGE = 1e-13
+# Facts about the training data that files of version 0.21 do not have.
+_LATER_FACTS = ("recorded_growth", "measured_nodes", "unusable_nodes")
+_KEEP_SILENT_NODES = (
+    "Use fewer hops, or readings of some nodes together with all their neighbors. Do "
+    "not remove nodes without readings from the graph: the fit would then run, but get "
+    "the coupling wrong"
+)
 _NOISE_TENSORS = ("process", "shared", "measurement", "measurement_error")
 # Smallest contribution to a printed equation, relative to the predicted value.
 _VISIBLE_SHARE = 1e-4
@@ -134,7 +145,8 @@ class _Training:
     rows : int
         Number of rows of the regression.
     left_out : int
-        Rows that were not used because a reading is missing.
+        Rows that were not used because a reading is missing. Nodes without any reading
+        do not count.
     bridged : int
         Used rows with a missing neighbor.
     residual : tuple of float
@@ -156,6 +168,11 @@ class _Training:
         Why there are no reliable standard errors.
     recorded_growth : float or None
         Largest growth of the observables per step in the data. ``None`` if unknown.
+    measured_nodes : int
+        Number of nodes with at least one reading, summed over the trajectories.
+    unusable_nodes : int
+        Those of them that never give a row, because they depend on a node without any
+        reading.
     """
 
     recordings: int
@@ -172,6 +189,8 @@ class _Training:
     grouping: str = ""
     problem: str | None = None
     recorded_growth: float | None = None
+    measured_nodes: int = 0
+    unusable_nodes: int = 0
 
 
 class KnownGraph(NamedTuple):
@@ -654,7 +673,7 @@ correct_noise, node_kinds, edge_kinds
             regressions.append(regression)
         assert operator is not None
         if sum(len(block.design) for block in regressions) == 0:
-            raise ValueError(self._no_rows_message())
+            raise ValueError(self._no_rows_message(trajectories))
         constant = operator.latent_dim - 1 if self.encoder.has_constant else None
         self.in_channels = trajectories[0].in_channels
         self.decoder = StateReadOut(self.in_channels)
@@ -685,14 +704,29 @@ correct_noise, node_kinds, edge_kinds
             self._warn_about_single_steps(regressions)
         return operator
 
-    def _no_rows_message(self) -> str:
+    def _no_rows_message(
+        self, trajectories: Sequence[GraphSnapshotSequence] = ()
+    ) -> str:
         """Explain why nothing is left to fit.
+
+        Parameters
+        ----------
+        trajectories : sequence of GraphSnapshotSequence, optional
+            Training trajectories, to look for the reason.
 
         Returns
         -------
         str
             The message.
         """
+        counts = [self._count_nodes(trajectory) for trajectory in trajectories]
+        measured = sum(count for count, _ in counts)
+        if 0 < measured == sum(unusable for _, unusable in counts):
+            return (
+                f"missing readings leave no row to fit: each of the {measured} "
+                "measured nodes depends on a node without any reading. "
+                f"{_KEEP_SILENT_NODES}"
+            )
         if self.correct_noise:
             return (
                 "missing readings leave no row to fit: the noise correction needs "
@@ -703,8 +737,7 @@ correct_noise, node_kinds, edge_kinds
         return (
             "missing readings leave no row to fit: no reading is followed by "
             "another, or every measured node has a neighbor without a reading "
-            f"within {_LONGEST_BRIDGE} steps. Remove nodes without data from the "
-            "graph, or use fewer hops"
+            f"within {_LONGEST_BRIDGE} steps. {_KEEP_SILENT_NODES}"
         )
 
     def _width_of(self, trajectories: Sequence[GraphSnapshotSequence]) -> int:
@@ -839,7 +872,7 @@ correct_noise, node_kinds, edge_kinds
             for part in (running, *by_kind):
                 part.end_recording()
         if running.rows == 0:
-            raise ValueError(self._no_rows_message())
+            raise ValueError(self._no_rows_message(trajectories))
         # Compressed rows hold rounding errors, which must not pass for data.
         ridge = max(self.ridge, _SMALLEST_RIDGE)
         parts = by_kind if len(by_kind) > 1 else [running]
@@ -1113,7 +1146,8 @@ correct_noise, node_kinds, edge_kinds
             assert self._node_labels is not None
             msg = (
                 f"no row is left to fit for node kind {self._node_labels[position]}: "
-                f"{self._no_rows_message()}"
+                f"{self._no_rows_message()}. If no node of this kind has a reading, "
+                "give them the number of a similar kind"
             )
             raise ValueError(msg)
 
@@ -1406,6 +1440,11 @@ correct_noise, node_kinds, edge_kinds
         if measured is not None and not bool(measured.all()):
             measured = measured.cpu().bool()
             features = interpolate_missing(features, measured, trajectory.timestamps)
+            recorded = measured.any(dim=0)
+            if not bool(recorded.all()):
+                # No row reads a node without any reading. But rates follow the whole
+                # network over an interval, and there a wild guess would do harm.
+                features = fill_silent_nodes(features, recorded, all_edges(trajectory))
             # An absent node has no value to guess, nor has one far from any reading.
             lost = steps_to_nearest_reading(measured) > _LONGEST_BRIDGE
             if trajectory.has_presence_masks:
@@ -1572,9 +1611,10 @@ correct_noise, node_kinds, edge_kinds
             Root mean square change in one step, per channel.
         """
         lost = self.delays + max(self._instrument_lags(), default=0)
+        counts = [self._count_nodes(trajectory) for trajectory in trajectories]
         possible = sum(
-            (len(trajectory) - lost) * trajectory.num_nodes
-            for trajectory in trajectories
+            (len(trajectory) - lost) * measured
+            for trajectory, (measured, _) in zip(trajectories, counts, strict=True)
         )
         spread, moved = summary.spread, summary.movement
         # A constant contributes its value.
@@ -1595,6 +1635,8 @@ correct_noise, node_kinds, edge_kinds
             change=tuple(change.tolist()),
             shared_inputs=controls is not None and controls.ndim == 2,
             recorded_growth=self._recorded_growth(trajectories),
+            measured_nodes=sum(measured for measured, _ in counts),
+            unusable_nodes=sum(unusable for _, unusable in counts),
         )
         self._known_radii = []
         self._training_graphs = self._known_graphs(
@@ -1609,6 +1651,31 @@ correct_noise, node_kinds, edge_kinds
             ],
             _MAX_TRAINING_GRAPHS,
         )
+
+    def _count_nodes(self, trajectory: GraphSnapshotSequence) -> tuple[int, int]:
+        """Count the nodes with readings, and those that depend on one without any.
+
+        Parameters
+        ----------
+        trajectory : GraphSnapshotSequence
+            Training trajectory.
+
+        Returns
+        -------
+        tuple of int
+            Number of nodes with at least one reading, and of those among them that
+            depend on a node without any reading at every step.
+        """
+        from koopman_graph.identification.graph_operator import _sees_marked_node
+
+        mask = stack_loss_masks(trajectory)
+        if mask is None or bool(mask.any(dim=0).all()):
+            return trajectory.num_nodes, 0
+        measured = mask.bool().cpu().any(dim=0)
+        steps = len(trajectory) - 1 if trajectory.is_dynamic_topology else 1
+        reader, silent = self._reader(1), ~measured.expand(steps, -1)
+        depends = _sees_marked_node(reader, trajectory, silent)
+        return int(measured.sum()), int((depends.all(dim=0) & measured).sum())
 
     def _one_step_errors(
         self,
@@ -3068,6 +3135,13 @@ future_presence, history
                 f"      {training.left_out} rows left out for missing readings, "
                 f"{training.bridged} used with a missing neighbor"
             )
+        if training.unusable_nodes:
+            total = " (summed over recordings)" if training.recordings > 1 else ""
+            lines.append(
+                f"      {training.unusable_nodes} of {training.measured_nodes} "
+                "measured nodes left out, because they depend on a node without any "
+                f"reading{total}"
+            )
         spread = None
         if self.correct_noise and training.problem is None:
             spread = self._spread_by_kind()
@@ -3264,7 +3338,7 @@ future_presence, history
         custom = callable(self.dictionary)
         # Version 0.21 passes the entries of "training" on as arguments.
         training = asdict(self._require_training())
-        recorded = training.pop("recorded_growth")
+        later = {name: training.pop(name) for name in _LATER_FACTS}
         config = {
             **self._settings(),
             "names_time_step": getattr(self, "_names_time_step", True),
@@ -3273,7 +3347,7 @@ future_presence, history
             "latent_dim": operator.latent_dim,
             "control_dim": operator.control_dim,
             "training": training,
-            "recorded_growth": recorded,
+            **later,
             "node_labels": self._node_labels,
             "edge_labels": self._edge_labels,
         }
@@ -3384,9 +3458,8 @@ future_presence, history
         training = config["training"]
         for name in ("residual", "change"):
             training[name] = tuple(training[name])
-        model._training = _Training(
-            **training, recorded_growth=config.get("recorded_growth")
-        )
+        later = {name: config[name] for name in _LATER_FACTS if name in config}
+        model._training = _Training(**training, **later)
         return model
 
 

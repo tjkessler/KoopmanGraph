@@ -271,6 +271,8 @@ Inputs, missing readings, and known constants
   cannot be told apart from it; ``fit`` warns.
 * **Missing readings.** Mark them in ``observation_masks``. Short gaps of neighbors are bridged
   in time, and rows with longer ones are left out.
+* **Nodes without a sensor.** Keep them in the graph. Without them, the coupling comes out wrong.
+  :ref:`Sensors at some nodes only <partly-recorded>` shows how.
 * **Offsets.** The default dictionary contains one constant for all nodes, so a common offset,
   such as 50 Hz ± 0.02, needs no preparation. Subtract the mean of every node first if each
   node returns to a level of its own, because one constant cannot describe that, and with
