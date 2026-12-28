@@ -27,12 +27,9 @@ of the network.
 
 .. code-block:: bash
 
-   pip install git+https://github.com/tjkessler/KoopmanGraph.git
+   pip install koopman-graph
 
-These pages describe the next release. Version 0.21.0 on PyPI is older and has `its own
-documentation <https://koopmangraph.readthedocs.io/en/stable/>`_.
-
-Versions 0.17 and 0.19 correct results of earlier releases. If you upgrade, :ref:`check
+Versions 0.17, 0.19, and 0.22 correct results of earlier releases. If you upgrade, :ref:`check
 what to fit again or recompute <upgrading>`.
 
 Is it for you?

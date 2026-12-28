@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-28
+
+This release is for networks in which only some nodes have a sensor. Nodes without one now stay in
+the graph, so that a least-squares fit gets the coupling right, and results tell how much of the
+data could be used. It also corrects three results that such networks could spoil without a
+warning.
+
+### Migration
+
+- Fit a `GraphRateBaseline` again if a node next to the recorded ones had no reading at all. Rates
+  from version 0.20 or 0.21 can be far off then.
+- Repeat `select_graph_dmd` if some nodes had no reading at all. It can choose other settings.
+- `predict`, `spectrum`, and `growth` can now warn about models for which they were silent before,
+  once you fit these again. The forecasts of `GraphDMDBaseline` have not changed.
+
 ### Fixed
 
 - The growth check of `GraphDMDBaseline` and `GraphRateBaseline` stayed silent if the model
@@ -2069,6 +2084,7 @@ claimed wall-time percentages.
 - Built-in benchmarks: synthetic diffusion, 2D grid, IEEE 118-bus, and METR-LA traffic loaders
 - Sphinx documentation, Jupyter tutorials, pytest suite with CI, and Apache-2.0 packaging for PyPI
 
+[0.22.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.21.0...0.22.0
 [0.21.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.20.0...0.21.0
 [0.20.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.19.0...0.20.0
 [0.19.0]: https://github.com/tjkessler/KoopmanGraph/compare/0.18.0...0.19.0
