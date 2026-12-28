@@ -248,14 +248,18 @@ class _Cutter:
         for name, value in graph.to_dict().items():
             if name in ("x", "edge_index", "num_nodes"):
                 continue
-            if not isinstance(value, Tensor):
-                fields[name] = value
-            elif graph.is_node_attr(name):
-                fields[name] = self._once(value, edges, self._kept, 0)
+            if graph.is_node_attr(name):
+                rows = self._kept
             elif graph.is_edge_attr(name):
-                dim = int(graph.__cat_dim__(name, value))
-                fields[name] = self._once(value, edges, among, dim)
+                rows = among
             else:
                 fields[name] = value
+                continue
+            if isinstance(value, Tensor):
+                dim = int(graph.__cat_dim__(name, value))
+                fields[name] = self._once(value, edges, rows, dim)
+            else:
+                # Names and the like come as a list with one entry per node or edge.
+                fields[name] = [value[row] for row in rows.tolist()]
         features = graph.x.index_select(0, self._kept.to(graph.x.device))
         return Data(x=features, edge_index=links, **fields)

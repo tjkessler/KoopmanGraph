@@ -148,8 +148,52 @@ def test_names_order_and_attributes_follow_the_nodes() -> None:
     assert torch.equal(part[2].x[0], whole[2].x[2])
 
 
+def test_everything_that_belongs_to_a_node_or_edge_is_cut() -> None:
+    row = torch.tensor([[0, 1, 1, 2, 2, 3], [1, 0, 2, 1, 3, 2]])
+    present = torch.ones(3, 4, dtype=torch.bool)
+    present[1, 2] = False
+    whole = GraphSnapshotSequence.from_arrays(
+        torch.randn(3, 4, 1),
+        row,
+        control_inputs=torch.arange(3.0)[:, None],
+        presence_masks=present,
+        allow_node_churn=True,
+    )
+    for graph in whole:
+        graph.label = ["a", "b", "c", "d"]
+        graph.cable = ["ab", "ba", "bc", "cb", "cd", "dc"]
+        graph.place = torch.tensor([[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+        graph.region = "north"
+        graph.scale = torch.tensor([1.0, 2.0, 3.0])
+    part = whole.part([3])
+    assert part.entity_ids == (3, 2)
+    assert part[0].label == ["d", "c"]
+    assert part[0].cable == ["cd", "dc"]
+    assert part[0].place.tolist() == [[3.0, 3.0], [2.0, 2.0]]
+    assert part.presence_masks[:, 1].tolist() == [True, False, True]
+    # What belongs to the whole network stays as it is.
+    assert part[0].region == "north"
+    assert torch.equal(part[0].scale, whole[0].scale)
+    assert torch.equal(part.control_inputs, whole.control_inputs)
+
+
+def test_gaps_stay_marked_if_no_neighbor_has_to_be_added() -> None:
+    seen = torch.rand(31, NODES, generator=torch.Generator().manual_seed(0)) > 0.1
+    part = _whole(_heat(), observation_masks=seen).part(reversed(range(NODES)))
+    assert part.num_nodes == NODES
+    assert torch.equal(part.observation_masks, seen.flip(1))
+    # A complete recording of all nodes needs no marks at all.
+    assert _whole(_heat()).part().observation_masks is None
+
+
 def test_wrong_nodes_are_refused() -> None:
     whole = _whole(_heat())
+    nothing = torch.zeros(31, NODES, dtype=torch.bool)
+    with pytest.raises(ValueError, match="no node has a reading"):
+        _whole(_heat(), observation_masks=nothing).part()
+    groups = torch.tensor([[0, 1, 2], [0, 0, 0]])
+    with pytest.raises(ValueError, match="does not support hyperedges"):
+        _whole(_heat(), hyperedge_index=groups).part([0])
     for nodes, message in (([99], "not found: 99"), ([1, 1], "repeat"), ([], "empty")):
         with pytest.raises(ValueError, match=message):
             whole.part(nodes)
